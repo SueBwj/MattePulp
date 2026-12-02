@@ -71,9 +71,11 @@ try {
   assert.deepEqual(readValue(result), [{origin:'https://en.wikipedia.org', path:'/wiki/', scope:'directory', enabled:true}]);
   const reader = await pageFor(browser, 'https://en.wikipedia.org/wiki/Paper');
   await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
-  assert.equal(readValue(await reader.page.call('Runtime.evaluate', {expression:'document.title',returnByValue:true})).includes('Paper'), true);
   const capture = async name => { const image = await reader.page.call('Page.captureScreenshot', {format:'png'}); await writeFile(join(evidence, name), Buffer.from(image.data,'base64')); };
   await capture('before.png');
+  const pageDetails = readValue(await reader.page.call('Runtime.evaluate', {expression:`({title:document.title, url:location.href, text:document.body?.innerText.slice(0,500)})`,returnByValue:true}));
+  console.log('Reading page:', JSON.stringify(pageDetails));
+  assert.equal(pageDetails.title.includes('Paper'), true, 'The public reading page must load before testing the extension');
   const tabs = await browser.call('Target.getTargets', {filter:[{type:'tab',exclude:false}]});
   const tab = tabs.targetInfos.find(info => info.url === 'https://en.wikipedia.org/wiki/Paper' && info.embedderData?.tabActive);
   assert(tab, 'The reading tab must be active');
