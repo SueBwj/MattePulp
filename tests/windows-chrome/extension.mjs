@@ -67,17 +67,17 @@ try {
   const installed = await browser.call('Extensions.getExtensions');
   assert(installed.extensions.some(item => item.id === extension.id && item.enabled));
   const settings = await pageFor(browser, `chrome-extension://${extension.id}/popup.html`);
-  const result = await settings.page.call('Runtime.evaluate', {expression:`(async()=>{document.querySelector('#url').value='https://en.wikipedia.org/wiki/';document.querySelector('#scope').value='directory';document.querySelector('#add').requestSubmit();return await new Promise(resolve=>{const check=async()=>{const v=await chrome.storage.local.get('rules');if(v.rules?.length===1){chrome.storage.onChanged.removeListener(check);resolve(v.rules)}};chrome.storage.onChanged.addListener(check);check()})})()`, awaitPromise:true, returnByValue:true});
-  assert.deepEqual(readValue(result), [{origin:'https://en.wikipedia.org', path:'/wiki/', scope:'directory', enabled:true}]);
-  const reader = await pageFor(browser, 'https://en.wikipedia.org/wiki/Paper');
+  const result = await settings.page.call('Runtime.evaluate', {expression:`(async()=>{document.querySelector('#url').value='https://www.rfc-editor.org/rfc/';document.querySelector('#scope').value='directory';document.querySelector('#add').requestSubmit();return await new Promise(resolve=>{const check=async()=>{const v=await chrome.storage.local.get('rules');if(v.rules?.length===1){chrome.storage.onChanged.removeListener(check);resolve(v.rules)}};chrome.storage.onChanged.addListener(check);check()})})()`, awaitPromise:true, returnByValue:true});
+  assert.deepEqual(readValue(result), [{origin:'https://www.rfc-editor.org', path:'/rfc/', scope:'directory', enabled:true}]);
+  const reader = await pageFor(browser, 'https://www.rfc-editor.org/rfc/rfc9110.html');
   await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
   const capture = async name => { const image = await reader.page.call('Page.captureScreenshot', {format:'png'}); await writeFile(join(evidence, name), Buffer.from(image.data,'base64')); };
   await capture('before.png');
-  const pageDetails = readValue(await reader.page.call('Runtime.evaluate', {expression:`({title:document.title, url:location.href, text:document.body?.innerText.slice(0,500)})`,returnByValue:true}));
+  const pageDetails = readValue(await reader.page.call('Runtime.evaluate', {expression:`({title:document.title, url:location.href})`,returnByValue:true}));
   console.log('Reading page:', JSON.stringify(pageDetails));
-  assert.equal(pageDetails.title.includes('Paper'), true, 'The public reading page must load before testing the extension');
+  assert.equal(pageDetails.title.includes('RFC 9110'), true, 'The public reading page must load before testing the extension');
   const tabs = await browser.call('Target.getTargets', {filter:[{type:'tab',exclude:false}]});
-  const tab = tabs.targetInfos.find(info => info.url === 'https://en.wikipedia.org/wiki/Paper' && info.embedderData?.tabActive);
+  const tab = tabs.targetInfos.find(info => info.url === 'https://www.rfc-editor.org/rfc/rfc9110.html' && info.embedderData?.tabActive);
   assert(tab, 'The reading tab must be active');
   const shown = state(reader.page, true);
   await browser.call('Extensions.triggerAction', {id:extension.id, targetId:tab.targetId});
@@ -104,7 +104,7 @@ try {
   assert.equal(await removed, false);
   const permissions = readValue(await settings.page.call('Runtime.evaluate', {expression:'chrome.permissions.getAll()',awaitPromise:true,returnByValue:true}));
   assert.deepEqual(permissions.origins, []);
-  await writeFile(join(evidence,'observations.json'), JSON.stringify({url:'https://en.wikipedia.org/wiki/Paper',rule:'https://en.wikipedia.org/wiki/', action:'shown, hidden, shown, removed on rule deletion', pointer, zoom, highDensity, persistentOrigins:permissions.origins},null,2));
+  await writeFile(join(evidence,'observations.json'), JSON.stringify({url:'https://www.rfc-editor.org/rfc/rfc9110.html',rule:'https://www.rfc-editor.org/rfc/', action:'shown, hidden, shown, removed on rule deletion', pointer, zoom, highDensity, persistentOrigins:permissions.origins},null,2));
   console.log('Formal extension: rule saved; actual toolbar action toggled the paper layer; pointer passed through; rule deletion removed the layer; no persistent origins.');
   reader.page.close(); settings.page.close();
 } finally {
