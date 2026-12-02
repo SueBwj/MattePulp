@@ -101,6 +101,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
+浏览器扩展可用 [Windows Chrome 测试环境](tests/windows-chrome/README.md)：它用临时配置启动桌面 Chrome，并记录原生输入、两档浏览器缩放和两档渲染像素密度。
+
 ### macOS（Apple Silicon）
 
 需要 macOS 12+、Rust stable、Xcode 16+（`xcrun` 能找到 Swift 6 与 `swift-format`）：

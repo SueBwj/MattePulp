@@ -101,6 +101,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
+For browser extensions, the [Windows Chrome lab](tests/windows-chrome/README.md) runs desktop Chrome in a temporary profile and shows the browser's response to native input at two zoom levels and render scales.
+
 ### macOS (Apple Silicon)
 
 Requires macOS 12+, Rust stable, and Xcode 16+ (`xcrun` must find Swift 6 and `swift-format`):

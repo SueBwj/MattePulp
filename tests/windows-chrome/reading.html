@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MattePulp Windows Chrome lab</title>
+  <style>
+    :root { color-scheme: light; background: #f5f1e8; color: #252a32; }
+    body { margin: 0; }
+    main { width: min(38rem, 90%); margin: 1.5rem auto; }
+    header { border-bottom: 1px solid #d2cabd; padding-bottom: .75rem; font: 1rem/1.4 system-ui, sans-serif; }
+    h1 { margin: 0 0 .65rem; font: 600 1.4rem/1.2 system-ui, sans-serif; }
+    #probe-state { margin: 0 0 .35rem; }
+    #probe-state[data-active=true] { color: #175540; font-weight: 650; }
+    article { font: 1.06rem/1.55 Georgia, serif; }
+    h2 { margin-bottom: .25rem; font-size: 1.25rem; }
+    article p { margin: .45rem 0 .7rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>MattePulp Windows Chrome lab</h1>
+      <p id="probe-state" data-active="false" role="status">Extension action: loading</p>
+      <output id="metrics"></output>
+    </header>
+    <article>
+      <h2>MattePulp · Usage</h2>
+      <p>The texture covers every screen. The pointer and keyboard pass through it; it does not take focus or appear in window switching.</p>
+      <p>Four textures come from fractal noise and tile without a seam.</p>
+    </article>
+  </main>
+  <script>
+    const state = document.querySelector('#probe-state');
+    function render() {
+      const active = state.dataset.active === 'true';
+      const status = active ? 'received' : state.dataset.ready === 'true' ? 'waiting' : 'loading';
+      state.textContent = `Extension action: ${status}`;
+      const ratio = Number(window.devicePixelRatio.toFixed(2));
+      document.querySelector('#metrics').textContent = `Device pixel ratio: ${ratio}`;
+      document.title = `MattePulp Windows Chrome lab | ${status} | DPR ${ratio} | width ${window.innerWidth}`;
+    }
+    new MutationObserver(render).observe(state, { attributes: true, attributeFilter: ['data-active', 'data-ready'] });
+    new ResizeObserver(render).observe(document.documentElement);
+    render();
+  </script>
+</body>
+</html>

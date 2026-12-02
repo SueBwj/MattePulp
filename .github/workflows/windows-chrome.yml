@@ -1,0 +1,46 @@
+name: Windows Chrome lab
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/windows-chrome.yml
+      - tools/windows-chrome.ps1
+      - tests/windows-chrome/**
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download Chrome for Testing
+        id: chrome
+        shell: pwsh
+        run: |
+          $catalog = Invoke-RestMethod https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json
+          $chrome = $catalog.channels.Stable
+          $download = $chrome.downloads.chrome | Where-Object platform -eq win64
+          $zip = Join-Path $env:RUNNER_TEMP 'chrome-win64.zip'
+          Invoke-WebRequest -Uri $download.url -OutFile $zip
+          # Restricted Chrome child processes can read Program Files but not the runner's temp directory.
+          $destination = Join-Path $env:ProgramFiles 'MattePulp Chrome Lab'
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination
+          Remove-Item -LiteralPath $zip
+          "path=$(Join-Path $destination 'chrome-win64/chrome.exe')" >> $env:GITHUB_OUTPUT
+          Write-Host "Chrome for Testing $($chrome.version)"
+      - name: Exercise the Chrome desktop
+        shell: pwsh
+        env:
+          LAB_CHROME: ${{ steps.chrome.outputs.path }}
+        run: ./tests/windows-chrome/desktop.ps1 -ChromePath $env:LAB_CHROME -Evidence "$env:RUNNER_TEMP/chrome-evidence"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-chrome-observations
+          path: ${{ runner.temp }}/chrome-evidence
+          if-no-files-found: error
+          retention-days: 7

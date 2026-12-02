@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "MattePulp Lab Probe",
+  "description": "Verifies that the Windows Chrome lab can execute an unpacked extension action.",
+  "version": "1.0",
+  "action": { "default_title": "Toggle lab probe" },
+  "background": { "service_worker": "worker.js" },
+  "permissions": ["activeTab", "scripting"],
+  "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["ready.js"] }],
+  "commands": {
+    "_execute_action": { "suggested_key": { "windows": "Ctrl+Shift+Y" } }
+  }
+}
