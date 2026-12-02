@@ -8,6 +8,12 @@ chrome.runtime.onConnect.addListener(port => {
   if (port.name !== 'paper') return;
   ports.add(port);
   port.onDisconnect.addListener(() => ports.delete(port));
+  port.onMessage.addListener(async originalRules => {
+    const {rules = []} = await chrome.storage.local.get('rules');
+    if (JSON.stringify(rules) !== originalRules) {
+      try { port.postMessage('remove'); } catch { ports.delete(port); }
+    }
+  });
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.rules) {
@@ -37,7 +43,7 @@ chrome.action.onClicked.addListener(async tab => {
       })
     });
     if (!probe.result) throw new Error('Texture blocked');
-    const [result] = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: toggleOverlay, args: [tab.url, textureData]});
+    const [result] = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: toggleOverlay, args: [tab.url, textureData, JSON.stringify(rules)]});
     await chrome.action.setBadgeText({tabId: tab.id, text: ''});
     await chrome.action.setTitle({tabId: tab.id, title: result.result});
   } catch {

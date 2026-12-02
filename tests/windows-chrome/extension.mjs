@@ -95,6 +95,33 @@ try {
   await capture('after-zoom-125-density-2.png');
   await settings.page.call('Runtime.evaluate', {expression:`(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});await chrome.tabs.setZoom(tab.id,1)})()`,awaitPromise:true});
   await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
+  // User request: idle worker termination must not remove paper from an unchanged page.
+  const idleStart = Date.now();
+  const idleObservations = [];
+  for (let seconds = 5; seconds <= 70; seconds += 5) {
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, idleStart + seconds * 1000 - Date.now())));
+    const present = readValue(await reader.page.call('Runtime.evaluate', {expression:overlay, returnByValue:true}));
+    idleObservations.push({elapsedMs:Date.now() - idleStart, present});
+  }
+  await writeFile(join(evidence, 'idle.json'), JSON.stringify(idleObservations, null, 2));
+  await capture('after-idle.png');
+  assert(idleObservations.every(observation => observation.present), 'Paper must stay visible throughout 70 seconds of idle');
+  const second = await pageFor(browser, 'https://www.rfc-editor.org/rfc/rfc9110.html');
+  await browser.call('Target.activateTarget', {targetId:second.id});
+  const secondTabs = await browser.call('Target.getTargets', {filter:[{type:'tab',exclude:false}]});
+  const secondTab = secondTabs.targetInfos.find(info => info.url === 'https://www.rfc-editor.org/rfc/rfc9110.html' && info.embedderData?.tabActive);
+  assert(secondTab, 'The second reading tab must be active');
+  assert.equal(await state(second.page, false), false);
+  const secondShown = state(second.page, true);
+  await browser.call('Extensions.triggerAction', {id:extension.id, targetId:secondTab.targetId});
+  assert.equal(await secondShown, true);
+  const secondHidden = state(second.page, false);
+  await browser.call('Extensions.triggerAction', {id:extension.id, targetId:secondTab.targetId});
+  assert.equal(await secondHidden, false);
+  assert.equal(await state(reader.page, true), true);
+  await browser.call('Target.closeTarget', {targetId:second.id});
+  second.page.close();
+  await browser.call('Target.activateTarget', {targetId:reader.id});
   const hidden = state(reader.page, false);
   await browser.call('Extensions.triggerAction', {id:extension.id, targetId:tab.targetId});
   assert.equal(await hidden, false);
