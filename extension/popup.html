@@ -1,0 +1,7 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MattePulp 网页纸层</title><link rel="stylesheet" href="popup.css"></head><body>
+<header><h1>MattePulp 网页纸层</h1><p>在工具栏点击扩展图标，为当前网页显示或关闭纸层。</p></header>
+<p id="status" role="status" aria-live="polite"></p>
+<form id="add"><h2>添加网页</h2><label for="url">HTTPS 网址</label><input id="url" type="url" placeholder="https://example.com/reader/" required><label for="scope">覆盖范围</label><select id="scope"><option value="page">仅此网页</option><option value="directory">此目录及其下的网页</option></select><button type="submit">添加</button></form>
+<section><h2>已选网页</h2><ul id="rules"></ul><p id="empty">还没有添加网页。</p></section>
+<p class="hint">网址只保存在本机。含查询参数、锚点或登录信息的网址不受支持。</p>
+<script type="module" src="popup.js"></script></body></html>

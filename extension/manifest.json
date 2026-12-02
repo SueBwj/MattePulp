@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "MattePulp 网页纸层",
+  "version": "0.1.0",
+  "description": "在自选网页上按次显示纸纹。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "MattePulp"
+  },
+  "options_page": "popup.html"
+}

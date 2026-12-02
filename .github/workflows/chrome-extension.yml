@@ -1,0 +1,50 @@
+name: Chrome extension
+on:
+  push:
+    paths:
+      - .github/workflows/chrome-extension.yml
+      - extension/**
+      - tests/windows-chrome/extension.mjs
+  pull_request:
+    paths:
+      - .github/workflows/chrome-extension.yml
+      - extension/**
+      - tests/windows-chrome/extension.mjs
+permissions:
+  contents: read
+jobs:
+  extension:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download Chrome for Testing
+        id: chrome
+        shell: pwsh
+        run: |
+          $catalog = Invoke-RestMethod https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json
+          $chrome = $catalog.channels.Stable
+          $download = $chrome.downloads.chrome | Where-Object platform -eq win64
+          $zip = Join-Path $env:RUNNER_TEMP 'extension-chrome.zip'
+          Invoke-WebRequest -Uri $download.url -OutFile $zip
+          $destination = Join-Path $env:ProgramFiles 'MattePulp Extension Chrome'
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination
+          Remove-Item -LiteralPath $zip
+          "path=$(Join-Path $destination 'chrome-win64/chrome.exe')" >> $env:GITHUB_OUTPUT
+      - name: Exercise the actual extension
+        shell: pwsh
+        env:
+          LAB_CHROME: ${{ steps.chrome.outputs.path }}
+        run: node tests/windows-chrome/extension.mjs "$env:LAB_CHROME" "$env:RUNNER_TEMP/extension-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chrome-extension-observations
+          path: ${{ runner.temp }}/extension-evidence
+          if-no-files-found: warn
+          retention-days: 7

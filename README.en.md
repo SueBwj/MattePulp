@@ -26,6 +26,10 @@ Combine any of the four textures with any of the three tones. These synthetic sa
 | **Adjust intensity** | **There when needed** |
 | Four levels on Windows; a 15%-30% slider in macOS source builds. | Snooze and app exclusion, plus Schedule & Sunset in source builds. |
 
+## Chrome page overlay
+
+The source includes a separate Chrome extension that applies Classic Matte to selected HTTPS pages on demand, without the desktop app. See the [extension guide](extension/README.md) for setup and permissions.
+
 ## Download
 
 Download a published package first. The bilingual menus in this source tree are not in those packages yet.
