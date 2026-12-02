@@ -1,7 +1,19 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MattePulp 网页纸层</title><link rel="stylesheet" href="popup.css"></head><body>
 <header><h1>MattePulp 网页纸层</h1><p>在工具栏点击扩展图标，为当前网页显示或关闭纸层。</p></header>
 <p id="status" role="status" aria-live="polite"></p>
-<form id="add"><h2>添加网页</h2><label for="url">HTTPS 网址</label><input id="url" type="url" placeholder="https://example.com/reader/" required><label for="scope">覆盖范围</label><select id="scope"><option value="page">仅此网页</option><option value="directory">此目录及其下的网页</option></select><button type="submit">添加</button></form>
-<section><h2>已选网页</h2><ul id="rules"></ul><p id="empty">还没有添加网页。</p></section>
-<p class="hint">网址只保存在本机。含查询参数、锚点或登录信息的网址不受支持。</p>
+<form id="access" autocomplete="off" hidden>
+  <h2 id="access-title"></h2>
+  <p id="setup-hint" class="hint" hidden>请用至少 16 个字符的独立口令。忘记后无法找回规则。</p>
+  <p id="legacy-hint" class="hint" hidden>设置口令后，扩展会加密迁移旧测试版中保存的规则。</p>
+  <p id="unlock-hint" class="hint" hidden>重启 Chrome 或锁定后，需解锁才能使用已选网页。</p>
+  <label for="passphrase">规则口令</label><input id="passphrase" type="password" required maxlength="256" autocomplete="off">
+  <div id="confirm-row" hidden><label for="confirm">确认规则口令</label><input id="confirm" type="password" maxlength="256" autocomplete="off"></div>
+  <button id="access-submit" type="submit"></button>
+</form>
+<div id="manage" hidden>
+  <div class="session"><span>网址规则已解锁</span><button id="lock" type="button">锁定规则</button></div>
+  <form id="add" autocomplete="off"><h2>添加网页</h2><label for="url">HTTPS 网址</label><input id="url" type="url" placeholder="https://example.com/reader/" required><label for="scope">覆盖范围</label><select id="scope"><option value="page">仅此网页</option><option value="directory">此目录及其下的网页</option></select><button type="submit">添加</button></form>
+  <section><h2>已选网页</h2><ul id="rules"></ul><p id="empty">还没有添加网页。</p></section>
+</div>
+<p class="hint">网址加密保存在本机，不同步或上传。含查询参数、锚点或登录信息的网址不受支持。</p>
 <script type="module" src="popup.js"></script></body></html>

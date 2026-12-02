@@ -1,4 +1,4 @@
-export function toggleOverlay(expectedUrl, textureData, originalRules) {
+export function toggleOverlay(expectedUrl, textureData, paperRevision) {
   if (location.href !== expectedUrl) return '页面已变化，请重新点击。';
   const key = '__mattepulp_overlay_controller__';
   if (globalThis[key]) { globalThis[key](); return '已关闭当前页纸层。'; }
@@ -24,7 +24,7 @@ export function toggleOverlay(expectedUrl, textureData, originalRules) {
       port.onMessage.addListener(remove);
       // MV3 workers may stop while a page remains open; reconnect and recheck rules.
       port.onDisconnect.addListener(() => { if (!removed) connect(); });
-      port.postMessage(originalRules);
+      port.postMessage(paperRevision);
     } catch { remove(); }
   };
   window.addEventListener('popstate', remove); window.addEventListener('hashchange', remove);

@@ -28,7 +28,7 @@ Combine any of the four textures with any of the three tones. These synthetic sa
 
 ## Chrome page overlay
 
-The source includes a separate Chrome extension that applies Classic Matte to selected HTTPS pages on demand, without the desktop app. See the [extension guide](extension/README.md) for setup and permissions.
+The source includes a separate Chrome extension that applies Classic Matte to selected HTTPS pages on demand, without the desktop app. Rules are encrypted on this device. Set a separate passphrase in the extension options, and unlock rules again after Chrome restarts. See the [extension guide](extension/README.md) for setup and permissions.
 
 ## Download
 
