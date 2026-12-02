@@ -3,6 +3,7 @@ import {mkdtemp, rm, writeFile, mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 
 console.log('Research specification: on-demand paper on selected HTTPS pages');
 const chrome = process.argv[2];
@@ -102,6 +103,57 @@ try {
   const removed = state(reader.page, false);
   await settings.page.call('Runtime.evaluate', {expression:`document.querySelector('#rules li .controls button:last-child').click()`});
   assert.equal(await removed, false);
+  // Regression intent: CSP-blocked paper must not be reported as rendered.
+  const fixtureRule = await settings.page.call('Runtime.evaluate', {expression:`(async()=>{document.querySelector('#url').value='https://paper.test/read/';document.querySelector('#scope').value='directory';document.querySelector('#add').requestSubmit();return await new Promise(resolve=>{const check=async()=>{const v=await chrome.storage.local.get('rules');if(v.rules?.length===1){chrome.storage.onChanged.removeListener(check);resolve(v.rules)}};chrome.storage.onChanged.addListener(check);check()})})()`,awaitPromise:true,returnByValue:true});
+  assert.equal(readValue(fixtureRule)[0].origin, 'https://paper.test');
+  async function fixture(strict) {
+    const {targetId} = await browser.call('Target.createTarget', {url:'about:blank'});
+    const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
+    const page = await connect(targets.find(info => info.id === targetId).webSocketDebuggerUrl);
+    await page.call('Page.enable');
+    await page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
+    await page.call('Fetch.enable', {patterns:[{urlPattern:'https://paper.test/*'}]});
+    const request = page.event('Fetch.requestPaused');
+    const loaded = page.event('Page.loadEventFired');
+    const navigating = page.call('Page.navigate', {url:`https://paper.test/read/${strict ? 'strict' : 'normal'}`});
+    const {requestId} = await request;
+    const responseHeaders = [{name:'Content-Type',value:'text/html; charset=utf-8'}];
+    if (strict) responseHeaders.push({name:'Content-Security-Policy',value:"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'"});
+    await page.call('Fetch.fulfillRequest', {requestId,responseCode:200,responseHeaders,body:Buffer.from('<!doctype html><title>Reading fixture</title><h1>Reading page</h1><p>Paper texture sample text for reading.</p>').toString('base64')});
+    await navigating;
+    await loaded;
+    await browser.call('Target.activateTarget', {targetId});
+    const {targetInfos} = await browser.call('Target.getTargets', {filter:[{type:'tab',exclude:false}]});
+    const tab = targetInfos.find(info => info.url === `https://paper.test/read/${strict ? 'strict' : 'normal'}` && info.embedderData?.tabActive);
+    assert(tab);
+    const screenshot = async name => {
+      const {data} = await page.call('Page.captureScreenshot', {format:'png',clip:{x:30,y:180,width:128,height:128,scale:1}});
+      const bytes = Buffer.from(data,'base64');
+      await writeFile(join(evidence,name),bytes);
+      return createHash('sha256').update(bytes).digest('hex');
+    };
+    const before = await screenshot(`${strict ? 'strict' : 'normal'}-before.png`);
+    await browser.call('Extensions.triggerAction', {id:extension.id,targetId:tab.targetId});
+    const status = readValue(await settings.page.call('Runtime.evaluate', {expression:`(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});return await new Promise((resolve,reject)=>{const end=Date.now()+10000;const check=async()=>{const title=await chrome.action.getTitle({tabId:tab.id});if(title!=='MattePulp')return resolve({title,badge:await chrome.action.getBadgeText({tabId:tab.id})});if(Date.now()>end)return reject(Error('Action did not complete'));setTimeout(check,20)};check()})})()`,awaitPromise:true,returnByValue:true}));
+    const after = await screenshot(`${strict ? 'strict' : 'normal'}-after.png`);
+    const hasLayer = readValue(await page.call('Runtime.evaluate', {expression:overlay,returnByValue:true}));
+    if (strict) {
+      assert.equal(after,before,'A blocked texture must not change the fixture pixels');
+      assert.equal(hasLayer,false);
+      assert.equal(status.badge,'!');
+      assert.equal(status.title,'无法在此网页显示纸层。');
+    } else {
+      assert.notEqual(after,before,'A permitted texture must change the fixture pixels');
+      assert.equal(hasLayer,true);
+      assert.equal(status.badge,'');
+      assert.match(status.title,/已显示当前页纸层/);
+    }
+    console.log('CSP fixture:', JSON.stringify({strict,before,after,...status,hasLayer}));
+    page.close();
+    await browser.call('Target.closeTarget',{targetId});
+  }
+  await fixture(false);
+  await fixture(true);
   const permissions = readValue(await settings.page.call('Runtime.evaluate', {expression:'chrome.permissions.getAll()',awaitPromise:true,returnByValue:true}));
   assert.deepEqual(permissions.origins, []);
   await writeFile(join(evidence,'observations.json'), JSON.stringify({url:'https://www.rfc-editor.org/rfc/rfc9110.html',rule:'https://www.rfc-editor.org/rfc/', action:'shown, hidden, shown, removed on rule deletion', pointer, zoom, highDensity, persistentOrigins:permissions.origins},null,2));

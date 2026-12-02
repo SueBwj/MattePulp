@@ -26,6 +26,17 @@ chrome.action.onClicked.addListener(async tab => {
       await chrome.action.setTitle({tabId: tab.id, title: '当前网页不在启用的规则中。右键扩展图标并选择选项以管理规则。'});
       return;
     }
+    // The isolated extension world can load data URLs that the page's CSP blocks for CSS.
+    const [probe] = await chrome.scripting.executeScript({
+      target: {tabId: tab.id}, world: 'MAIN', args: [textureData],
+      func: texture => new Promise(resolve => {
+        const image = new Image();
+        image.onload = () => resolve(true);
+        image.onerror = () => resolve(false);
+        image.src = texture;
+      })
+    });
+    if (!probe.result) throw new Error('Texture blocked');
     const [result] = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: toggleOverlay, args: [tab.url, textureData]});
     await chrome.action.setBadgeText({tabId: tab.id, text: ''});
     await chrome.action.setTitle({tabId: tab.id, title: result.result});
