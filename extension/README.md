@@ -12,6 +12,19 @@
 
 首版不支持 Chrome 内部页面、Chrome 网上应用店、本地文件、无痕模式或手机浏览器。网站可能阻止或覆盖纸层，网页全屏或原生模态框可能位于其上方；不同站点和登录后的微信读书体验不保证兼容。
 
+## 构建商店 ZIP
+
+在仓库根目录用 Python 3 和 Git 从指定提交构建。以下以当前提交为例；复验时请传入已锁定的完整提交 ID：
+
+```sh
+python3 extension/package_upload.py "$(git rev-parse HEAD)" MattePulp-Chrome.zip
+unzip -t MattePulp-Chrome.zip
+```
+
+命令只读取该提交中的运行文件与仓库根目录的 MIT `LICENSE`，不读取未提交的改动。输出 ZIP 的根目录包含 `manifest.json`；同一提交重复构建得到相同字节。记录命令输出的扩展版本、提交 ID 和 SHA-256，并在隔离 Chrome 中从这个 ZIP 的解包目录复验。送审时使用通过复验的同一个 ZIP，而不是 GitHub 的源码压缩包。新增扩展运行文件时，也要将其加入 `package_upload.py` 的打包清单。
+
+`icon-128.png` 沿用项目的 `assets/app-icon.png`，图案缩放为 96×96，在 128×128 的透明画布上居中。
+
 ## 测试
 
 使用 Node.js 运行 `npm --prefix extension test`。加载扩展后还需要在隔离 Chrome 中验证实际页面、站内导航、权限和阅读交互。纸纹来自项目的共享纹理生成器，使用经典哑光、原色、15% 强度，并从预乘 BGRA 转换为 PNG。
