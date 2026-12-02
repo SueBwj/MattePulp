@@ -209,10 +209,10 @@ try {
   await browser.call('Target.activateTarget', {targetId:second.id});
   assert.equal(await state(second.page, false), false);
   const secondShown = state(second.page, true);
-  await browser.call('Extensions.triggerAction', {id:extension.id, targetId:secondTab.targetId});
+  await paperAction(extension.id);
   assert.equal(await secondShown, true);
   const secondHidden = state(second.page, false);
-  await browser.call('Extensions.triggerAction', {id:extension.id, targetId:secondTab.targetId});
+  await paperAction(extension.id);
   assert.equal(await secondHidden, false);
   assert.equal(await state(reader.page, true), true);
   await browser.call('Target.closeTarget', {targetId:second.id});
