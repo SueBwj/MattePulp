@@ -4,11 +4,13 @@ on:
     paths:
       - .github/workflows/chrome-extension.yml
       - extension/**
+      - LICENSE
       - tests/windows-chrome/extension.mjs
   pull_request:
     paths:
       - .github/workflows/chrome-extension.yml
       - extension/**
+      - LICENSE
       - tests/windows-chrome/extension.mjs
 permissions:
   contents: read
@@ -36,11 +38,24 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath $destination
           Remove-Item -LiteralPath $zip
           "path=$(Join-Path $destination 'chrome-win64/chrome.exe')" >> $env:GITHUB_OUTPUT
-      - name: Exercise the actual extension
+      - name: Exercise the extension from the upload ZIP
         shell: pwsh
         env:
           LAB_CHROME: ${{ steps.chrome.outputs.path }}
-        run: node tests/windows-chrome/extension.mjs "$env:LAB_CHROME" "$env:RUNNER_TEMP/extension-evidence"
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'MattePulp-Chrome.zip'
+          $lab = Join-Path $env:RUNNER_TEMP 'packaged-extension'
+          $test = Resolve-Path 'tests/windows-chrome/extension.mjs'
+          python extension/package_upload.py HEAD $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $lab 'extension')
+          Push-Location $lab
+          try {
+            node "$test" "$env:LAB_CHROME" "$env:RUNNER_TEMP/extension-evidence"
+            exit $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

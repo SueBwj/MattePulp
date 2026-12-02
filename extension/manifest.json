@@ -1,8 +1,11 @@
 {
   "manifest_version": 3,
   "name": "MattePulp 网页纸层",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "在自选网页上按次显示纸纹。",
+  "icons": {
+    "128": "icon-128.png"
+  },
   "permissions": [
     "activeTab",
     "scripting",
