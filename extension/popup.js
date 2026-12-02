@@ -90,7 +90,7 @@ $('access').addEventListener('submit', event => {
     $('passphrase').focus();
     return;
   }
-  void perform(mode === 'setup' ? 'setup' : 'unlock', {passphrase}, '网址规则已解锁。');
+  void perform(mode === 'setup' ? 'setup' : 'unlock', {passphrase}, '现在可以添加或使用已选网页。');
 });
 $('lock').addEventListener('click', () => perform('lock', undefined, '网址规则已锁定。'));
 $('add').addEventListener('submit', event => {
