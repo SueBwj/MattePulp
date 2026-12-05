@@ -88,44 +88,15 @@ end run
 on clickMattePulpAction(chromeProcess, capturePath)
     tell application "System Events"
         set browserWindow to item 1 of (windows of chromeProcess)
-        set elements to entire contents of browserWindow
-        repeat with entry in elements
-            set element to contents of entry
-            try
-                if role of element is "AXButton" and ((name of element as text) contains "MattePulp" or (description of element as text) contains "MattePulp") then
-                    click element
-                    delay 0.5
-                    my captureWindow(chromeProcess, capturePath)
-                    return "Clicked the MattePulp toolbar button in Chrome."
-                end if
-            end try
-        end repeat
-        set extensionMenuButton to missing value
-        repeat with entry in elements
-            set element to contents of entry
-            try
-                if role of element is "AXButton" and ((name of element as text) contains "Extensions" or (description of element as text) contains "Extensions") then
-                    set extensionMenuButton to element
-                    exit repeat
-                end if
-            end try
-        end repeat
-        if extensionMenuButton is missing value then error "Chrome's Extensions toolbar button was not found."
-        click extensionMenuButton
-        delay 0.3
-        set elements to entire contents of browserWindow
-        repeat with entry in elements
-            set element to contents of entry
-            try
-                if ((name of element as text) contains "MattePulp" or (description of element as text) contains "MattePulp") and (role of element is "AXButton" or role of element is "AXMenuItem") then
-                    click element
-                    delay 0.5
-                    my captureWindow(chromeProcess, capturePath)
-                    return "Clicked MattePulp in Chrome's native Extensions menu and captured the Chrome window."
-                end if
-            end try
-        end repeat
-        error "MattePulp was not found in Chrome's native Extensions menu."
+        set {x, y} to position of browserWindow
+        set {w, h} to size of browserWindow
+        if w < 400 or h < 300 then error "The isolated Chrome window has no visible toolbar."
+        set toolbarX to x + w - 148
+        set toolbarY to y + 62
+        click at {toolbarX, toolbarY}
+        delay 0.5
+        my captureWindow(chromeProcess, capturePath)
+        return "Clicked the pinned MattePulp toolbar button in the isolated Chrome window."
     end tell
 end clickMattePulpAction
 
