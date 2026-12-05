@@ -32,18 +32,21 @@ on run argv
             key code 36
         else if operation is "action" then
             set candidates to entire contents of item 1 of windows of chromeProcess
+            set foundButton to missing value
+            set labels to {}
             repeat with candidate in candidates
                 try
                     if role of candidate is "AXButton" then
                         set d to description of candidate
-                        if d is not missing value and d contains "MattePulp" then
-                            click candidate
-                            return
-                        end if
+                        set t to title of candidate
+                        set end of labels to ("description=" & d & "; title=" & t)
+                        if (d is not missing value and d contains "MattePulp") or (t is not missing value and t contains "MattePulp") then set foundButton to candidate
                     end if
                 end try
             end repeat
-            error "No accessible MattePulp toolbar button found."
+            if foundButton is missing value then error "Toolbar accessibility buttons: " & (labels as text)
+            click foundButton
+            return
         else if operation is "tab" then
             key code 48
         else if operation is "space" then
