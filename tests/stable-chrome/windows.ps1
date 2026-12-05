@@ -113,8 +113,8 @@ switch ($Action) {
     }
     'close' {
         if (-not $browser.HasExited -and (-not $browser.CloseMainWindow() -or -not $browser.WaitForExit(5000))) {
-            $browser.Kill($true)
-            $browser.WaitForExit()
+            & taskkill.exe /PID $browser.Id /T /F | Out-Null
+            if (-not $browser.WaitForExit(5000)) { throw 'Isolated Chrome did not exit.' }
         }
     }
     default { throw "Unknown action: $Action" }

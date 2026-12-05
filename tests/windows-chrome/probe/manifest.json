@@ -8,6 +8,6 @@
   "permissions": ["activeTab", "scripting"],
   "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["ready.js"] }],
   "commands": {
-    "_execute_action": { "suggested_key": { "windows": "Ctrl+Shift+Y" } }
+    "_execute_action": { "suggested_key": { "windows": "Ctrl+Shift+Y", "mac": "Command+Shift+Y" } }
   }
 }

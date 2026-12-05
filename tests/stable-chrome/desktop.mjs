@@ -203,6 +203,9 @@ try {
   assert.equal(installed.enabled, true);
   await savePage(page, 'extension-enabled.png');
   console.log(`Native folder selection returned; ${installed.name} ${installed.version} is enabled.`);
+} catch (error) {
+  console.error(error.message);
+  throw error;
 } finally {
   page?.close();
   try {
