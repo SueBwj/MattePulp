@@ -203,6 +203,27 @@ try {
   assert.equal(installed.enabled, true);
   await savePage(page, 'extension-enabled.png');
   console.log(`Native folder selection returned; ${installed.name} ${installed.version} is enabled.`);
+
+  await native('url', 'https://www.rfc-editor.org/rfc/rfc9110.html');
+  const readingTarget = await until('public reading page', async () => (await listTargets()).find(tab => tab.url?.startsWith('https://www.rfc-editor.org/rfc/rfc9110.html')));
+  const reader = await connect(readingTarget.webSocketDebuggerUrl);
+  const evaluate = async expression => {
+    const {result, exceptionDetails} = await reader.read('Runtime.evaluate', {expression, returnByValue:true, awaitPromise:true});
+    if (exceptionDetails) throw new Error('Reading page evaluation failed');
+    return result.value;
+  };
+  const overlay = `Array.from(document.documentElement.children).some(e => e.getAttribute('aria-hidden') === 'true' && e.style.position === 'fixed' && e.style.pointerEvents === 'none')`;
+  await until('reading page loaded', async () => (await evaluate('document.title')).includes('RFC 9110'));
+  assert.equal(await evaluate(overlay), false, 'Paper must start off');
+  await savePage(reader, 'reading-before.png');
+  await native('action');
+  await until('paper shown after native toolbar click', async () => await evaluate(overlay));
+  await savePage(reader, 'reading-paper.png');
+  await native('action');
+  await until('paper hidden after second native toolbar click', async () => !(await evaluate(overlay)));
+  console.log('Native toolbar clicks switched paper on and off on the reading page.');
+  reader.close();
+
 } catch (error) {
   console.error(error.message);
   throw error;

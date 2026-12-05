@@ -26,6 +26,24 @@ on run argv
             keystroke "l" using command down
             keystroke "chrome://extensions/"
             key code 36
+        else if operation is "url" then
+            keystroke "l" using command down
+            keystroke supplied
+            key code 36
+        else if operation is "action" then
+            set candidates to entire contents of item 1 of windows of chromeProcess
+            repeat with candidate in candidates
+                try
+                    if role of candidate is "AXButton" then
+                        set d to description of candidate
+                        if d is not missing value and d contains "MattePulp" then
+                            click candidate
+                            return
+                        end if
+                    end if
+                end try
+            end repeat
+            error "No accessible MattePulp toolbar button found."
         else if operation is "tab" then
             key code 48
         else if operation is "space" then
