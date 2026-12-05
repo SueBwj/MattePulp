@@ -205,7 +205,11 @@ try {
   console.log(`Native folder selection returned; ${installed.name} ${installed.version} is enabled.`);
 
   await native('url', 'https://www.rfc-editor.org/rfc/rfc9110.html');
-  const readingTarget = await until('public reading page', async () => (await listTargets()).find(tab => tab.url?.startsWith('https://www.rfc-editor.org/rfc/rfc9110.html')));
+  const readingTarget = await until('public reading page', async () => (await listTargets()).find(tab => tab.url?.startsWith('https://www.rfc-editor.org/rfc/rfc9110.html'))).catch(async error => {
+    console.log('Navigation diagnostic:', (await listTargets()).map(({type, url}) => ({type, url})));
+    await savePage(page, 'navigation-not-observed.png');
+    throw error;
+  });
   const reader = await connect(readingTarget.webSocketDebuggerUrl);
   const evaluate = async expression => {
     const {result, exceptionDetails} = await reader.read('Runtime.evaluate', {expression, returnByValue:true, awaitPromise:true});
