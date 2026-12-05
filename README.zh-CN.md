@@ -10,7 +10,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-lightgrey.svg)](#下载)
-[![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases)](https://github.com/SueBwj/MattePulp/releases)
+[![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases&filter=v*)](https://github.com/SueBwj/MattePulp/releases)
 
 [English](README.md) · **简体中文**
 
@@ -40,6 +40,10 @@
 | macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
 
 > **说明：** 已发布安装包可能落后于 `main` 分支（如需色调、定时与日落、macOS 强度滑杆等最新特性，请从源码构建）。macOS 预发布镜像为 ad-hoc 签名、未公证。
+
+### Chrome 扩展
+
+在 [Releases 页面](https://github.com/SueBwj/MattePulp/releases)找到 `chrome-extension-v0.1.3`，在 Assets 中选择 `MattePulp-Chrome-v0.1.3.zip`，不要选择 `Source code (zip)`。如果尚未列出该附件，则目前无法从此页面下载。加载到 Chrome 前须先解压，详见[安装说明](extension/README.md)。
 
 ## 使用
 
