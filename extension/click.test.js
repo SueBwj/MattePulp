@@ -19,8 +19,10 @@ test('Approved click-only plan: navigation clears paper without reading an addre
     assert.equal(showOverlay(1, true, textureData), true);
     assert.equal(attached, true);
     assert.equal(listeners.has('nav:navigate'), false);
-    const event = new Proxy({}, {get() { return forbidden(); }});
-    listeners.get('nav:currententrychange')(event);
+    const event = type => new Proxy({navigationType:type}, {get(target, key) { if (key !== 'navigationType') return forbidden(); return target[key]; }});
+    listeners.get('nav:currententrychange')(event(null));
+    assert.equal(attached, true);
+    listeners.get('nav:currententrychange')(event('push'));
     assert.equal(attached, false);
     assert.equal(showOverlay(1, true, textureData), false);
     assert.equal(prepareOverlay(1), 'prepared');
@@ -90,19 +92,20 @@ test('Approved click-only plan: toolbar entry uses only the tab id and targets o
 });
 
 for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: failed ${failedStage} clears its document preparation before retry`, {timeout: 1000}, async () => {
-  const saved = globalThis.chrome;
+  const saved = {chrome:globalThis.chrome, window:globalThis.window, document:globalThis.document};
   const calls = [], titles = [];
-  let finish;
+  let finish, attached = false;
   let completed = new Promise(resolve => { finish = resolve; });
   let fail = true;
+  globalThis.window = {navigation:{addEventListener() {}, removeEventListener() {}}, addEventListener() {}, removeEventListener() {}};
+  globalThis.document = {createElement: () => ({setAttribute() {}, style:{}, get isConnected() { return attached; }, remove() { attached = false; }}), documentElement:{append() { attached = true; }}};
   globalThis.chrome = {
     action: {onClicked: {addListener(fn) { globalThis.__testClick = fn; }}, setBadgeText: async () => {}, setTitle: async value => { titles.push(value.title); finish(); }},
     scripting: {executeScript: async request => {
       calls.push(request);
-      if (request.func.name === 'prepareOverlay') return [{documentId:'document-1', result:'prepared'}];
-      if (request.func.name === 'discardOverlay') return [{result:undefined}];
       if (fail && (failedStage === 'probe' ? request.world === 'MAIN' : request.func.name === 'showOverlay')) { fail = false; throw Error('blocked'); }
-      return [{result:true}];
+      if (request.world === 'MAIN') return [{result:true}];
+      return [{documentId:'document-1', result:request.func(...(request.args || []))}];
     }}
   };
   try {
@@ -112,8 +115,19 @@ for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: fai
     const cleanup = calls.find(request => request.func.name === 'discardOverlay');
     assert.deepEqual(cleanup.target, {tabId:42, documentIds:['document-1']});
     assert.deepEqual(cleanup.args, calls[0].args);
+    assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
     completed = new Promise(resolve => { finish = resolve; });
     globalThis.__testClick({id:42}); await completed;
     assert.match(titles[1], /已显示/);
-  } finally { delete globalThis.__testClick; globalThis.chrome = saved; }
+    assert.equal(attached, true);
+    const probeCount = calls.filter(request => request.world === 'MAIN').length;
+    completed = new Promise(resolve => { finish = resolve; });
+    globalThis.__testClick({id:42}); await completed;
+    assert.match(titles[2], /已关闭/);
+    assert.equal(attached, false);
+    assert.equal(calls.filter(request => request.world === 'MAIN').length, probeCount);
+  } finally {
+    delete globalThis.__testClick; delete globalThis.__mattepulp_overlay_controller__;
+    globalThis.chrome = saved.chrome; globalThis.window = saved.window; globalThis.document = saved.document;
+  }
 });

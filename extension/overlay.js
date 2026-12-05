@@ -5,8 +5,9 @@ export function prepareOverlay(token) {
     globalThis[key]();
     if (visible) return 'closed';
   }
+  const changed = event => { if (event.navigationType !== null) remove(); };
   const remove = () => {
-    if (window.navigation) window.navigation.removeEventListener('currententrychange', remove);
+    if (window.navigation) window.navigation.removeEventListener('currententrychange', changed);
     else { window.removeEventListener('popstate', remove); window.removeEventListener('hashchange', remove); }
     window.removeEventListener('pagehide', remove);
     if (remove.layer) remove.layer.remove();
@@ -14,7 +15,7 @@ export function prepareOverlay(token) {
   };
   remove.token = token;
   globalThis[key] = remove;
-  if (window.navigation) window.navigation.addEventListener('currententrychange', remove);
+  if (window.navigation) window.navigation.addEventListener('currententrychange', changed);
   else { window.addEventListener('popstate', remove); window.addEventListener('hashchange', remove); }
   window.addEventListener('pagehide', remove);
   return 'prepared';
