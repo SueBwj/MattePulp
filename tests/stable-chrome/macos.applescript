@@ -27,11 +27,12 @@ on run argv
             keystroke "chrome://extensions/"
             key code 36
         else if operation is "public" then
+            set the clipboard to "https://example.com/"
             keystroke "l" using command down
-            keystroke "https://example.com/"
+            keystroke "v" using command down
             key code 36
-            delay 1
-            do shell script "/usr/sbin/screencapture -x " & quoted form of capturePath
+            delay 2
+            my captureWindow(chromeProcess, capturePath)
         else if operation is "toolbar" then
             my clickMattePulpAction(chromeProcess, capturePath)
         else if operation is "tab" then
@@ -88,6 +89,17 @@ on clickMattePulpAction(chromeProcess, capturePath)
     tell application "System Events"
         set browserWindow to item 1 of (windows of chromeProcess)
         set elements to entire contents of browserWindow
+        repeat with entry in elements
+            set element to contents of entry
+            try
+                if role of element is "AXButton" and ((name of element as text) contains "MattePulp" or (description of element as text) contains "MattePulp") then
+                    click element
+                    delay 0.5
+                    my captureWindow(chromeProcess, capturePath)
+                    return "Clicked the MattePulp toolbar button in Chrome."
+                end if
+            end try
+        end repeat
         set extensionMenuButton to missing value
         repeat with entry in elements
             set element to contents of entry
@@ -108,7 +120,7 @@ on clickMattePulpAction(chromeProcess, capturePath)
                 if ((name of element as text) contains "MattePulp" or (description of element as text) contains "MattePulp") and (role of element is "AXButton" or role of element is "AXMenuItem") then
                     click element
                     delay 0.5
-                    do shell script "/usr/sbin/screencapture -x " & quoted form of capturePath
+                    my captureWindow(chromeProcess, capturePath)
                     return "Clicked MattePulp in Chrome's native Extensions menu and captured the Chrome window."
                 end if
             end try
@@ -116,6 +128,16 @@ on clickMattePulpAction(chromeProcess, capturePath)
         error "MattePulp was not found in Chrome's native Extensions menu."
     end tell
 end clickMattePulpAction
+
+on captureWindow(chromeProcess, capturePath)
+    tell application "System Events"
+        set browserWindow to item 1 of (windows of chromeProcess)
+        set {x, y} to position of browserWindow
+        set {w, h} to size of browserWindow
+    end tell
+    if w < 400 or h < 300 then error "The isolated Chrome window has no visible bounds."
+    do shell script "/usr/sbin/screencapture -x -R " & x & "," & y & "," & w & "," & h & " " & quoted form of capturePath
+end captureWindow
 
 on folderPanel(chromeProcess)
     tell application "System Events"
