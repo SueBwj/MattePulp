@@ -11,8 +11,9 @@ const exec = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === 'darwin';
 const extensions = 'chrome://extensions/';
-const [directory, evidenceDirectory] = process.argv.slice(2);
-assert(directory && evidenceDirectory, 'Usage: node desktop.mjs UNPACKED_DIRECTORY EVIDENCE_DIRECTORY');
+const [directory, evidenceDirectory, ...options] = process.argv.slice(2);
+const verifyToolbar = options.includes('--verify-toolbar');
+assert(directory && evidenceDirectory, 'Usage: node desktop.mjs UNPACKED_DIRECTORY EVIDENCE_DIRECTORY [--verify-toolbar]');
 assert(mac || process.platform === 'win32', 'Use an interactive macOS or Windows desktop.');
 const unpacked = path.resolve(directory);
 const evidence = path.resolve(evidenceDirectory);
@@ -203,6 +204,32 @@ try {
   assert.equal(installed.enabled, true);
   await savePage(page, 'extension-enabled.png');
   console.log(`Native folder selection returned; ${installed.name} ${installed.version} is enabled.`);
+  if (verifyToolbar) {
+    await native('public');
+    await until('the public test page', async () => (await listTargets()).some(tab => tab.url === 'https://example.com/'));
+    const pageTarget = (await listTargets()).find(tab => tab.url === 'https://example.com/');
+    page.close();
+    page = await connect(pageTarget.webSocketDebuggerUrl);
+    await until('the rendered public test page', async () => {
+      const { result } = await page.read('Runtime.evaluate', {expression: 'document.title', returnByValue: true});
+      return result.value === 'Example Domain';
+    });
+    const initialLayer = await page.read('Runtime.evaluate', {
+      expression: `Array.from(document.documentElement.children).some(element => element.getAttribute('aria-hidden') === 'true' && element.style.position === 'fixed' && element.style.pointerEvents === 'none')`,
+      returnByValue: true,
+    });
+    assert.equal(initialLayer.result.value, false, 'The public page must start without the paper layer.');
+    await savePage(page, 'public-page-before.png');
+    console.log(await native('toolbar', '', path.join(evidence, 'chrome-toolbar-click.png')));
+    const visible = await page.read('Runtime.evaluate', {
+      expression: `new Promise((resolve, reject) => { const shown = () => Array.from(document.documentElement.children).some(element => element.getAttribute('aria-hidden') === 'true' && element.style.position === 'fixed' && element.style.pointerEvents === 'none'); if (shown()) return resolve(true); const observer = new MutationObserver(() => { if (shown()) { observer.disconnect(); clearTimeout(timer); resolve(true); } }); observer.observe(document.documentElement, {childList: true}); const timer = setTimeout(() => { observer.disconnect(); reject(new Error('The toolbar click did not show the paper layer.')); }, 10000); })`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    assert.equal(visible.result.value, true, 'The native toolbar click must show the paper layer on the public page.');
+    await savePage(page, 'public-page-after-toolbar-click.png');
+    console.log('A native Chrome Extensions-menu click showed the paper layer on example.com.');
+  }
 } catch (error) {
   console.error(error.message);
   throw error;

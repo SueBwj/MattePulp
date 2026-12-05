@@ -26,6 +26,12 @@ on run argv
             keystroke "l" using command down
             keystroke "chrome://extensions/"
             key code 36
+        else if operation is "public" then
+            keystroke "l" using command down
+            keystroke "https://example.com/"
+            key code 36
+        else if operation is "toolbar" then
+            my clickMattePulpAction(chromeProcess, capturePath)
         else if operation is "tab" then
             key code 48
         else if operation is "space" then
@@ -75,6 +81,39 @@ on run argv
         end if
     end tell
 end run
+
+on clickMattePulpAction(chromeProcess, capturePath)
+    tell application "System Events"
+        set browserWindow to item 1 of (windows of chromeProcess)
+        set elements to entire contents of browserWindow
+        set extensionMenuButton to missing value
+        repeat with entry in elements
+            set element to contents of entry
+            try
+                if role of element is "AXButton" and ((name of element as text) contains "Extensions" or (description of element as text) contains "Extensions") then
+                    set extensionMenuButton to element
+                    exit repeat
+                end if
+            end try
+        end repeat
+        if extensionMenuButton is missing value then error "Chrome's Extensions toolbar button was not found."
+        click extensionMenuButton
+        delay 0.3
+        set elements to entire contents of browserWindow
+        repeat with entry in elements
+            set element to contents of entry
+            try
+                if ((name of element as text) contains "MattePulp" or (description of element as text) contains "MattePulp") and (role of element is "AXButton" or role of element is "AXMenuItem") then
+                    click element
+                    delay 0.5
+                    do shell script "/usr/sbin/screencapture -x " & quoted form of capturePath
+                    return "Clicked MattePulp in Chrome's native Extensions menu and captured the Chrome window."
+                end if
+            end try
+        end repeat
+        error "MattePulp was not found in Chrome's native Extensions menu."
+    end tell
+end clickMattePulpAction
 
 on folderPanel(chromeProcess)
     tell application "System Events"
