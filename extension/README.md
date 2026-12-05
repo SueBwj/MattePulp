@@ -2,6 +2,18 @@
 
 这是独立于桌面程序的 Chrome 扩展。点击工具栏图标，即可在当前网页显示或关闭经典哑光纸纹，无需配置规则或运行桌面程序。
 
+## Installation and use
+
+On Windows or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
+
+1. Open [GitHub Releases](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.3`, and download `MattePulp-Chrome-v0.1.3.zip` under Assets, not `Source code (zip)`. If the asset is not listed, it is not yet available there.
+2. Extract the ZIP to a folder you will keep. Chrome cannot load the ZIP directly; keep the extracted folder in place.
+3. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder directly containing `manifest.json`. If Chrome cannot find the manifest, check which folder you selected.
+4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. Click its icon to show the paper layer and click again to hide it. Activate other tabs separately; the layer does not automatically return after a refresh, navigation, or restart.
+5. An exclamation mark on the icon means the layer cannot be shown on that page. Hover over the icon for details.
+
+The extension does not update automatically: download, extract, and manually load each new version. If you installed an older source version, remove it and completely restart Chrome before installing the new one. The extension ID and old settings may not be retained. If a managed browser disables developer mode, contact its administrator rather than bypassing the restriction.
+
 ## 安装和使用
 
 适用于能够开启开发者模式的 Windows 或 macOS 桌面 Chrome，无需安装桌面程序或构建工具。
