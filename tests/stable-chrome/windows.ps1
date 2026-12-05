@@ -24,6 +24,8 @@ public static class NativeDialog {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect bounds, int size);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
 }
@@ -89,7 +91,6 @@ function Save-Picker([string]$Path) {
     }
 }
 
-$ctrl = 0x11
 $enter = 0x0D
 switch ($Action) {
     'open' {
@@ -113,18 +114,29 @@ switch ($Action) {
         'Observed the isolated Chrome native folder dialog (#32770).'
     }
     'choose' {
-        Set-Clipboard -Value $Value
-        Press-Key $true 0x4C $ctrl
-        Press-Key $true 0x56 $ctrl
-        Press-Key $true $enter
-        Save-Picker $Capture
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-        $panel = [Windows.Automation.AutomationElement]::FromHandle((Wait-BrowserForeground $true))
+        $handle = Wait-BrowserForeground $true
+        $panel = [Windows.Automation.AutomationElement]::FromHandle($handle)
+        $typeProperty = [Windows.Automation.AutomationElement]::ControlTypeProperty
+        $edits = $panel.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new($typeProperty, [Windows.Automation.ControlType]::Edit))
+        $field = $edits | Where-Object { $_.Current.Name.TrimEnd(':') -eq 'Folder' } | Select-Object -First 1
+        if (-not $field) { throw 'Could not locate the native Folder field.' }
+        $field.SetFocus()
+        $edit = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $edit.SetValue($Value)
+        if ($edit.Current.Value -ne $Value) { throw 'The native Folder field did not accept the path.' }
+        Save-Picker $Capture
+        $buttonType = [Windows.Automation.PropertyCondition]::new($typeProperty, [Windows.Automation.ControlType]::Button)
+        $buttonName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Select Folder')
         $select = $panel.FindFirst([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Select Folder'))
-        if (-not $select) { throw 'Could not locate the native Select Folder button.' }
-        if (-not (Get-BrowserForeground $true)) { throw 'The picker lost focus before confirmation.' }
-        $select.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            [Windows.Automation.AndCondition]::new($buttonType, $buttonName))
+        if (-not $select -or -not $select.Current.IsEnabled) { throw 'The native Select Folder button is not enabled.' }
+        $target = $select.GetClickablePoint()
+        if ((Get-BrowserForeground $true) -ne $handle) { throw 'The picker lost focus before confirmation.' }
+        if (-not [NativeDialog]::SetCursorPos([int]$target.X, [int]$target.Y)) { throw 'Could not move to Select Folder.' }
+        [NativeDialog]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        [NativeDialog]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
         [void](Wait-BrowserForeground $false)
     }
     'close' {
