@@ -48,7 +48,7 @@ on run argv
                     set t to title of candidate as text
                 end try
                 if r starts with "AX" then set end of labels to (r & ":" & d & ":" & t & " | ")
-                if d contains "MattePulp" or t contains "MattePulp" then set foundButton to candidate
+                if d contains "MattePulp" or t contains "MattePulp" or d contains "当前页纸层" or t contains "当前页纸层" then set foundButton to candidate
             end repeat
             if foundButton is missing value then error "Toolbar accessibility elements: " & (labels as text)
             click foundButton
