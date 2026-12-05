@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-param([string]$Action, [string]$Target, [string]$Value)
+param([string]$Action, [string]$Target, [string]$Value, [string]$Capture)
 
 $ErrorActionPreference = 'Stop'
 if ($Action -eq 'version') {
@@ -21,7 +21,8 @@ public static class NativeDialog {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect bounds, int size);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
 }
 '@
@@ -48,50 +49,60 @@ function Wait-BrowserForeground([bool]$Dialog) {
     throw "Did not observe the isolated Chrome foreground window (native folder dialog: $Dialog)."
 }
 
-function Send-Keys([bool]$Dialog, [string]$Keys) {
+function Press-Key([bool]$Dialog, [byte]$Key, [byte]$Modifier = 0) {
     if (-not (Get-BrowserForeground $Dialog)) { throw 'Isolated Chrome lost focus; no keys were sent.' }
-    $keyboard.SendKeys($Keys)
+    if ($Modifier) { [NativeDialog]::keybd_event($Modifier, 0, 0, [UIntPtr]::Zero) }
+    [NativeDialog]::keybd_event($Key, 0, 0, [UIntPtr]::Zero)
+    [NativeDialog]::keybd_event($Key, 0, 2, [UIntPtr]::Zero)
+    if ($Modifier) { [NativeDialog]::keybd_event($Modifier, 0, 2, [UIntPtr]::Zero) }
 }
 
-function Encode-Keys([string]$Text) {
-    [regex]::Replace($Text, '[+^%~()\[\]{}]', '{$0}')
+function Save-Picker([string]$Path) {
+    $handle = Wait-BrowserForeground $true
+    Add-Type -AssemblyName System.Drawing
+    [void][NativeDialog]::SetProcessDPIAware()
+    $bounds = [NativeDialog+Rect]::new()
+    # The extended frame omits invisible borders that would expose other windows.
+    if ([NativeDialog]::DwmGetWindowAttribute($handle, 9, [ref]$bounds, 16) -ne 0) {
+        throw 'Could not read visible picker bounds.'
+    }
+    $image = [Drawing.Bitmap]::new(($bounds.Right - $bounds.Left), ($bounds.Bottom - $bounds.Top))
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $image.Size)
+        if ((Get-BrowserForeground $true) -ne $handle) { throw 'The picker lost focus during capture.' }
+        $image.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $graphics.Dispose()
+        $image.Dispose()
+    }
 }
 
+$ctrl = 0x11
+$alt = 0x12
+$enter = 0x0D
 switch ($Action) {
     'open' {
         if (-not $keyboard.AppActivate($browser.Id)) { throw 'Could not activate isolated Chrome.' }
         [void](Wait-BrowserForeground $false)
-        Send-Keys $false '^l'
-        Send-Keys $false 'chrome://extensions/{ENTER}'
+        Set-Clipboard -Value 'chrome://extensions/'
+        Press-Key $false 0x4C $ctrl
+        Press-Key $false 0x56 $ctrl
+        Press-Key $false $enter
     }
-    'tab' { Send-Keys $false '{TAB}' }
-    'space' { Send-Keys $false ' ' }
-    { $_ -in 'capture', 'picker' } {
-        $isDialog = $Action -eq 'picker'
-        $handle = Wait-BrowserForeground $isDialog
-        Add-Type -AssemblyName System.Drawing
-        [void][NativeDialog]::SetProcessDPIAware()
-        $bounds = [NativeDialog+Rect]::new()
-        if (-not [NativeDialog]::GetWindowRect($handle, [ref]$bounds)) { throw 'Could not read dialog bounds.' }
-        $image = [Drawing.Bitmap]::new(($bounds.Right - $bounds.Left), ($bounds.Bottom - $bounds.Top))
-        $graphics = [Drawing.Graphics]::FromImage($image)
-        try {
-            $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $image.Size)
-            if ((Get-BrowserForeground $isDialog) -ne $handle) { throw 'The test window lost focus during capture.' }
-            $image.Save($Value, [Drawing.Imaging.ImageFormat]::Png)
-        } finally {
-            $graphics.Dispose()
-            $image.Dispose()
-        }
-        if ($isDialog) { 'Observed the isolated Chrome native folder dialog (#32770).' }
+    'tab' { Press-Key $false 0x09 }
+    'space' { Press-Key $false 0x20 }
+    'picker' {
+        Save-Picker $Value
+        'Observed the isolated Chrome native folder dialog (#32770).'
     }
     'choose' {
-        Send-Keys $true '%n'
-        Send-Keys $true '^a'
-        Send-Keys $true ((Encode-Keys $Value) + '{ENTER}')
-        if (Get-BrowserForeground $true) {
-            Send-Keys $true '%s'
-        }
+        Set-Clipboard -Value $Value
+        Press-Key $true 0x4C $ctrl
+        Press-Key $true 0x56 $ctrl
+        Press-Key $true $enter
+        Save-Picker $Capture
+        Press-Key $true 0x53 $alt
         [void](Wait-BrowserForeground $false)
     }
     'close' {

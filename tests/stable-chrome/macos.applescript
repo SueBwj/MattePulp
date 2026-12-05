@@ -2,6 +2,8 @@ on run argv
     set operation to item 1 of argv
     set targetPid to item 2 of argv as integer
     set supplied to item 3 of argv
+    set capturePath to item 4 of argv
+    if operation is "choose" then set the clipboard to (supplied & "/")
     if operation is "close" then
         do shell script "/bin/kill -TERM " & targetPid
         return
@@ -25,17 +27,9 @@ on run argv
             key code 48
         else if operation is "space" then
             key code 49
-        else if operation is "picker" or operation is "capture" then
-            if operation is "picker" then
-                set panel to my folderPanel(chromeProcess)
-            else
-                set panel to window 1 of chromeProcess
-            end if
-            set {x, y} to position of panel
-            set {w, h} to size of panel
-            if w < 200 or h < 150 then error "The isolated window has no visible bounds."
-            do shell script "/usr/sbin/screencapture -x -R " & x & "," & y & "," & w & "," & h & " " & quoted form of supplied
-            if operation is "picker" then return "Observed the isolated Chrome native folder sheet."
+        else if operation is "picker" then
+            my savePicker(my folderPanel(chromeProcess), supplied)
+            return "Observed the isolated Chrome native folder sheet."
         else if operation is "choose" then
             set panel to my folderPanel(chromeProcess)
             keystroke "g" using {command down, shift down}
@@ -50,7 +44,7 @@ on run argv
                 delay 0.1
             end repeat
             if navigationSheet is missing value then error "Go to Folder did not appear inside the native picker."
-            keystroke supplied
+            keystroke "v" using command down
             key code 36
             repeat 40 times
                 if not (frontmost of chromeProcess) then error "Chrome lost focus before folder selection."
@@ -58,6 +52,7 @@ on run argv
                 delay 0.1
             end repeat
             if (count of sheets of panel) is not 0 then error "Go to Folder did not close."
+            my savePicker(panel, capturePath)
             click button "Select" of panel
         else
             error "Unknown native operation: " & operation
@@ -79,3 +74,12 @@ on folderPanel(chromeProcess)
         error "Did not observe a native folder sheet in the isolated Chrome window."
     end tell
 end folderPanel
+
+on savePicker(panel, capturePath)
+    tell application "System Events"
+        set {x, y} to position of panel
+        set {w, h} to size of panel
+    end tell
+    if w < 200 or h < 150 then error "The native picker has no visible bounds."
+    do shell script "/usr/sbin/screencapture -x -R " & x & "," & y & "," & w & "," & h & " " & quoted form of capturePath
+end savePicker

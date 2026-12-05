@@ -44,10 +44,10 @@ async function until(label, read, ms = 10000) {
   throw new Error(`Did not observe ${label}.`);
 }
 
-function native(action, argument = '') {
+function native(action, argument = '', detail = '') {
   const program = mac ? 'osascript' : 'pwsh';
   const args = mac ? [path.join(here, 'macos.applescript')] : ['-NoProfile', '-File', path.join(here, 'windows.ps1')];
-  return exec(program, [...args, action, String(browser.pid), argument], { timeout: 16000 })
+  return exec(program, [...args, action, String(browser.pid), argument, detail], { timeout: 16000 })
     .then(({ stdout }) => stdout.trim());
 }
 
@@ -91,6 +91,7 @@ async function readPage(page) {
       const developer = toolbar?.getElementById('devMode');
       const load = toolbar?.getElementById('loadUnpacked');
       const list = manager?.querySelector('extensions-item-list')?.shadowRoot;
+      const loadError = manager?.getElementById('load-error')?.shadowRoot?.getElementById('dialog');
       const focus = [];
       let active = document.activeElement;
       while (active) {
@@ -102,6 +103,7 @@ async function readPage(page) {
         developer: developer?.checked,
         loadVisible: !!load?.getClientRects().length,
         focus,
+        loadError: loadError?.open ? loadError.innerText : '',
         entries: [...(list?.querySelectorAll('extensions-item') ?? [])].map(item => ({
           name: item.data.name, version: item.data.version,
           enabled: item.shadowRoot?.getElementById('enableToggle')?.checked,
@@ -158,8 +160,6 @@ try {
       const parsed = URL.canParse(url) ? new URL(url) : null;
       return [type, parsed ? `${parsed.protocol}//${parsed.host}` : 'no URL'];
     }) ?? []);
-    try { await native('capture', path.join(evidence, 'startup-window.png')); }
-    catch (captureError) { console.log(`No isolated startup window capture: ${captureError.message}`); }
     throw error;
   });
   page = await connect(target.webSocketDebuggerUrl);
@@ -180,10 +180,14 @@ try {
   await focus(page, 'loadUnpacked');
   await native('space');
   console.log(await native('picker', path.join(evidence, 'folder-picker.png')));
-  await native('choose', unpacked);
+  await native('choose', unpacked, path.join(evidence, 'folder-selected.png'));
   const installed = await until('the chosen extension in the manager', async () => {
     const state = await readPage(page);
+    if (state.loadError) throw new Error(`Chrome's extension load error: ${state.loadError}`);
     return state.entries.find(item => item.name === manifest.name);
+  }).catch(async error => {
+    await savePage(page, 'install-not-observed.png');
+    throw error;
   });
   assert.equal(installed.version, manifest.version);
   assert.equal(installed.enabled, true);
