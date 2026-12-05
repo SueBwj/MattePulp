@@ -48,7 +48,7 @@ jobs:
             exit 1
           fi
           cat "$evidence/no-click.log"
-          grep -F 'AssertionError [ERR_ASSERTION]: The native toolbar click must show the paper layer.' "$evidence/no-click.log"
+          grep -F 'AssertionError [ERR_ASSERTION]: The native toolbar click must show the paper layer on the public page.' "$evidence/no-click.log"
       - name: Load the downloaded package and click its toolbar action in normal Chrome
         shell: bash
         run: |
