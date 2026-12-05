@@ -1,133 +1,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareOverlay, showOverlay, discardOverlay} from './overlay.js';
+import {toggleOverlay} from './overlay.js';
 import {textureData} from './texture.js';
 
-test('Approved click-only plan: navigation clears paper without reading an address', () => {
+test('Approved single isolated action: toggling, committed navigation and cancellation never read addresses', async () => {
+  const saved = {window:globalThis.window, document:globalThis.document, raf:globalThis.requestAnimationFrame, cancel:globalThis.cancelAnimationFrame, location:Object.getOwnPropertyDescriptor(globalThis,'location')};
   const listeners = new Map();
   const forbidden = () => { throw Error('unexpected address access'); };
-  const oldWindow = globalThis.window, oldDocument = globalThis.document, oldLocation = globalThis.location;
-  const navigation = new Proxy({addEventListener: (name, fn) => listeners.set('nav:' + name, fn), removeEventListener: name => listeners.delete('nav:' + name)}, {get(target, key) { if (!(key in target)) return forbidden(); return target[key]; }});
-  globalThis.window = new Proxy({navigation, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name)}, {get(target, key) { if (!(key in target)) return forbidden(); return target[key]; }});
-  Object.defineProperty(globalThis, 'location', {configurable: true, get: forbidden});
-  let attached = false;
-  globalThis.document = new Proxy({createElement: () => ({setAttribute() {}, style: {}, get isConnected() { return attached; }, remove() { attached = false; }}), documentElement: {append() { attached = true; }}}, {
-    get(target, key) { if (!(key in target)) return forbidden(); return target[key]; }
-  });
+  const navigation = new Proxy({addEventListener:(name,fn)=>listeners.set('nav:'+name,fn),removeEventListener:name=>listeners.delete('nav:'+name)}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
+  globalThis.window = new Proxy({navigation,addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
+  Object.defineProperty(globalThis,'location',{configurable:true,get:forbidden});
+  let nodes = new Set(), allowed = true, defer = false, frames = [], probes = 0;
+  globalThis.requestAnimationFrame = fn => { if (defer) frames.push(fn); else queueMicrotask(fn); return frames.length; };
+  globalThis.cancelAnimationFrame = () => {};
+  const make = tag => ({tag,style:{},setAttribute() {},get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return allowed ? 512 : 0; },get offsetHeight() { return allowed ? 512 : 0; }});
+  globalThis.document = new Proxy({createElement:make,documentElement:{append(node) { nodes.add(node); }}}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
+  const event = type => new Proxy({navigationType:type},{get(target,key) { if (key !== 'navigationType') return forbidden(); return target[key]; }});
   try {
-    assert.equal(prepareOverlay(1), 'prepared');
-    assert.equal(showOverlay(1, true, textureData), true);
-    assert.equal(attached, true);
-    assert.equal(listeners.has('nav:navigate'), false);
-    const event = type => new Proxy({navigationType:type}, {get(target, key) { if (key !== 'navigationType') return forbidden(); return target[key]; }});
-    listeners.get('nav:currententrychange')(event(null));
-    assert.equal(attached, true);
-    listeners.get('nav:currententrychange')(event('push'));
-    assert.equal(attached, false);
-    assert.equal(showOverlay(1, true, textureData), false);
-    assert.equal(prepareOverlay(1), 'prepared');
-    assert.equal(prepareOverlay(2), 'closed');
-    assert.equal(prepareOverlay(3), 'prepared');
-    assert.equal(showOverlay(1, true, textureData), false);
-    assert.equal(showOverlay(3, false, ''), false);
-    assert.equal(prepareOverlay(1), 'prepared');
-    assert.equal(showOverlay(1, true, textureData), true);
-    attached = false;
-    assert.equal(prepareOverlay(4), 'prepared');
-    discardOverlay(1);
-    assert.equal(showOverlay(4, true, textureData), true);
-    assert.equal(prepareOverlay(4), 'closed');
-    assert.equal(attached, false);
+    assert.equal(await toggleOverlay(textureData),'shown');
+    assert.equal(nodes.size,1);
+    listeners.get('nav:currententrychange')(event(null)); assert.equal(nodes.size,1);
+    listeners.get('nav:currententrychange')(event('push')); assert.equal(nodes.size,0);
+    allowed = false; assert.equal(await toggleOverlay(textureData),'failed'); assert.equal(nodes.size,0);
+    allowed = true; assert.equal(await toggleOverlay(textureData),'shown');
+    const beforeClose = probes;
+    assert.equal(await toggleOverlay(textureData),'closed'); assert.equal(probes,beforeClose); assert.equal(nodes.size,0);
+    assert.equal(await toggleOverlay(textureData),'shown');
+    nodes.clear(); assert.equal(await toggleOverlay(textureData),'shown'); assert.equal(nodes.size,1);
+    assert.equal(await toggleOverlay(textureData),'closed');
+    defer = true;
+    const opening = toggleOverlay(textureData);
+    listeners.get('pagehide')();
+    assert.equal(await opening,'cancelled'); assert.equal(nodes.size,0);
   } finally {
     delete globalThis.__mattepulp_overlay_controller__;
-    globalThis.window = oldWindow; globalThis.document = oldDocument;
-    Object.defineProperty(globalThis, 'location', {configurable: true, writable: true, value: oldLocation});
+    globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel;
+    if (saved.location) Object.defineProperty(globalThis,'location',saved.location); else delete globalThis.location;
   }
 });
 
-test('Approved click-only plan: toolbar entry uses only the tab id and targets one document', {timeout: 1000}, async () => {
-  let click;
-  const calls = [];
-  let finish;
-  const completed = new Promise(resolve => { finish = resolve; });
-  const original = globalThis.chrome;
-  globalThis.chrome = new Proxy({
-    action: {onClicked: {addListener(fn) { click = fn; }}, setBadgeText: async value => calls.push(['badge', value]), setTitle: async value => { calls.push(['title', value]); finish(); }},
-    scripting: {executeScript: async request => {
-      calls.push(['script', request]);
-      if (calls.filter(([kind]) => kind === 'script').length === 1) return [{documentId: 'document-1', result: 'prepared'}];
-      if (calls.filter(([kind]) => kind === 'script').length === 2) return [{result: true}];
-      return [{result: true}];
-    }}
-  }, {get(target, key) { if (!(key in target)) throw Error(`unexpected Chrome API ${String(key)}`); return target[key]; }});
+test('Approved single isolated action: toolbar uses only tab id and one top-frame injection', {timeout:1000}, async () => {
+  const saved=globalThis.chrome, calls=[];
+  let click, finish;
+  const completed=new Promise(resolve=>{finish=resolve;});
+  globalThis.chrome=new Proxy({action:{onClicked:{addListener(fn){click=fn;}},setBadgeText:async value=>calls.push(['badge',value]),setTitle:async value=>{calls.push(['title',value]);finish();}},scripting:{executeScript:async request=>{calls.push(['script',request]);return [{result:'shown'}];}}},{get(target,key){if(!(key in target))throw Error(`unexpected Chrome API ${String(key)}`);return target[key];}});
   try {
-    await import('./background.js');
-    assert.deepEqual(calls, [], 'Installation alone must not inject or update a page');
-    const tab = new Proxy({id: 42}, {get(target, key) { if (key !== 'id') throw Error(`unexpected tab property ${String(key)}`); return target[key]; }});
-    click(tab);
+    await import('./background.js'); assert.deepEqual(calls,[]);
+    click(new Proxy({id:42},{get(target,key){if(key!=='id')throw Error(`unexpected tab property ${String(key)}`);return target[key];}}));
     await completed;
-    const scripts = calls.filter(([kind]) => kind === 'script').map(([, value]) => value);
-    assert.equal(scripts.length, 3);
-    assert.deepEqual(scripts[0].target, {tabId: 42, frameIds: [0]});
-    assert.deepEqual(scripts[1].target, {tabId: 42, documentIds: ['document-1']});
-    assert.deepEqual(scripts[2].target, {tabId: 42, documentIds: ['document-1']});
-    assert.equal(calls.find(([kind]) => kind === 'badge')[1].text, '');
-    const savedImage = globalThis.Image;
-    const savedLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
-    try {
-      Object.defineProperty(globalThis, 'location', {configurable: true, get() { throw Error('unexpected address access'); }});
-      let supplied;
-      globalThis.Image = class { set src(value) { supplied = value; this.onload(); } };
-      assert.equal(await scripts[1].func(...scripts[1].args), true);
-      assert.equal(supplied, textureData);
-      globalThis.Image = class { set src(value) { supplied = value; this.onerror(); } };
-      assert.equal(await scripts[1].func(...scripts[1].args), false);
-      assert.equal(supplied, textureData);
-    } finally {
-      globalThis.Image = savedImage;
-      if (savedLocation) Object.defineProperty(globalThis, 'location', savedLocation);
-      else delete globalThis.location;
-    }
-  } finally { globalThis.chrome = original; }
+    const scripts=calls.filter(([kind])=>kind==='script').map(([,value])=>value);
+    assert.equal(scripts.length,1); assert.deepEqual(scripts[0].target,{tabId:42,frameIds:[0]});
+    assert.equal(scripts[0].world,'ISOLATED'); assert.equal(scripts[0].func,toggleOverlay); assert.deepEqual(scripts[0].args,[textureData]);
+    assert.equal(calls.find(([kind])=>kind==='badge')[1].text,'');
+  } finally { globalThis.chrome=saved; }
 });
 
-for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: failed ${failedStage} clears its document preparation before retry`, {timeout: 1000}, async () => {
-  const saved = {chrome:globalThis.chrome, window:globalThis.window, document:globalThis.document};
-  const calls = [], titles = [];
-  let finish, attached = false;
-  let completed = new Promise(resolve => { finish = resolve; });
-  let fail = true;
-  globalThis.window = {navigation:{addEventListener() {}, removeEventListener() {}}, addEventListener() {}, removeEventListener() {}};
-  globalThis.document = {createElement: () => ({setAttribute() {}, style:{}, get isConnected() { return attached; }, remove() { attached = false; }}), documentElement:{append() { attached = true; }}};
-  globalThis.chrome = {
-    action: {onClicked: {addListener(fn) { globalThis.__testClick = fn; }}, setBadgeText: async () => {}, setTitle: async value => { titles.push(value.title); finish(); }},
-    scripting: {executeScript: async request => {
-      calls.push(request);
-      if (fail && (failedStage === 'probe' ? request.world === 'MAIN' : request.func.name === 'showOverlay')) { fail = false; throw Error('blocked'); }
-      if (request.world === 'MAIN') return [{result:true}];
-      return [{documentId:'document-1', result:request.func(...(request.args || []))}];
-    }}
+for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: failed ${failedStage} clears its document preparation before retry`, async () => {
+  const saved = {window:globalThis.window, document:globalThis.document, raf:globalThis.requestAnimationFrame, cancel:globalThis.cancelAnimationFrame};
+  const nodes = new Set();
+  let failing = true, probes = 0;
+  globalThis.window = {navigation:{addEventListener() {},removeEventListener() {}},addEventListener() {},removeEventListener() {}};
+  globalThis.requestAnimationFrame = fn => { queueMicrotask(fn); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.document = {
+    createElement: tag => ({style:{},setAttribute() { this.layer = true; },get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return failing && failedStage === 'probe' ? 0 : 512; },get offsetHeight() { return failing && failedStage === 'probe' ? 0 : 512; }}),
+    documentElement: {append(node) { if (failing && failedStage === 'draw' && node.layer) throw Error('draw blocked'); nodes.add(node); }}
   };
   try {
-    await import(`./background.js?failure-test-${failedStage}`);
-    globalThis.__testClick({id:42}); await completed;
-    assert.equal(titles[0], '无法在此网页显示纸层。');
-    const cleanup = calls.find(request => request.func.name === 'discardOverlay');
-    assert.deepEqual(cleanup.target, {tabId:42, documentIds:['document-1']});
-    assert.deepEqual(cleanup.args, calls[0].args);
+    if (failedStage === 'probe') assert.equal(await toggleOverlay(textureData), 'failed');
+    else await assert.rejects(toggleOverlay(textureData), /draw blocked/);
+    assert.equal(nodes.size, 0);
     assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
-    completed = new Promise(resolve => { finish = resolve; });
-    globalThis.__testClick({id:42}); await completed;
-    assert.match(titles[1], /已显示/);
-    assert.equal(attached, true);
-    const probeCount = calls.filter(request => request.world === 'MAIN').length;
-    completed = new Promise(resolve => { finish = resolve; });
-    globalThis.__testClick({id:42}); await completed;
-    assert.match(titles[2], /已关闭/);
-    assert.equal(attached, false);
-    assert.equal(calls.filter(request => request.world === 'MAIN').length, probeCount);
+    failing = false;
+    assert.equal(await toggleOverlay(textureData), 'shown');
+    assert.equal(nodes.size, 1);
+    const probesBeforeClose = probes;
+    assert.equal(await toggleOverlay(textureData), 'closed');
+    assert.equal(nodes.size, 0);
+    assert.equal(probes, probesBeforeClose);
   } finally {
-    delete globalThis.__testClick; delete globalThis.__mattepulp_overlay_controller__;
-    globalThis.chrome = saved.chrome; globalThis.window = saved.window; globalThis.document = saved.document;
+    delete globalThis.__mattepulp_overlay_controller__;
+    globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel;
   }
 });

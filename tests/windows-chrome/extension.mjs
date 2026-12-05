@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, rm, writeFile, mkdir, readFile} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile, mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import assert from 'node:assert/strict';
@@ -58,14 +58,18 @@ async function connect(url) {
   let next = 0;
   const pending = new Map();
   const events = new Map();
+  const contexts = [];
   socket.onmessage = ({data}) => {
     const message = JSON.parse(data);
+    if (message.method === 'Runtime.executionContextCreated') contexts.push(message.params.context);
+    if (message.method === 'Runtime.executionContextsCleared') contexts.length = 0;
     if (message.method && events.has(message.method)) { events.get(message.method)(message.params); events.delete(message.method); }
     if (!message.id || !pending.has(message.id)) return;
     const [resolve, reject] = pending.get(message.id); pending.delete(message.id);
     if (message.error) reject(new Error(message.error.message)); else resolve(message.result);
   };
   return {
+    contexts,
     event: name => new Promise(resolve => events.set(name, resolve)),
     call: (method, params = {}, sessionId) => new Promise((resolve, reject) => { const id = ++next; pending.set(id, [resolve, reject]); socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})})); }),
     close: () => socket.close()
@@ -195,38 +199,43 @@ try {
   const cacheRestored = await within(evalIn(reader.page, `new Promise(resolve=>{if(window.__mattepulpRestored!==undefined)resolve(window.__mattepulpRestored);else addEventListener('pageshow', event=>resolve(event.persisted),{once:true})})`), 'BFCache pageshow');
   assert.equal(cacheRestored, true, 'Back navigation must restore the prior document from BFCache');
   assert.equal(await evalIn(reader.page, overlay), false);
+  await reader.page.call('Runtime.enable');
   const wakeShown = state(reader.page, true); await paperAction(extension.id); await wakeShown;
   const wakeHidden = state(reader.page, false); await paperAction(extension.id); await wakeHidden;
+  const isolated = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
+  assert(isolated, 'The action must create an extension isolated context in the current document');
+  readValue(await reader.page.call('Runtime.evaluate', {contextId:isolated.id, expression:`globalThis.__rafOriginal = [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame]; globalThis.__scheduled = new Promise(resolve => {globalThis.requestAnimationFrame = callback => {globalThis.__frame = callback; resolve(true); return 1}; globalThis.cancelAnimationFrame = () => {}})`}));
   const allTargets = await browser.call('Target.getTargets');
   const service = allTargets.targetInfos.find(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`));
-  assert(service, 'The extension worker must be available to pause the in-flight action');
+  assert(service, 'The extension worker must be available to record the in-flight action');
   const {sessionId} = await browser.call('Target.attachToTarget', {targetId:service.targetId, flatten:true});
   debugSession = sessionId;
-  await browser.call('Debugger.enable', {}, sessionId);
   await browser.call('Runtime.enable', {}, sessionId);
-  readValue(await browser.call('Runtime.evaluate', {expression:`(()=>{const original=chrome.scripting.executeScript;globalThis.__mattepulpTrace=[];chrome.scripting.executeScript=async function(request){const entry={target:request.target,stage:request.func.name};globalThis.__mattepulpTrace.push(entry);const result=await original.call(this,request);if(result[0]?.documentId)entry.documentId=result[0].documentId;return result}})()`}, sessionId));
-  const background = await readFile(resolve('extension/background.js'), 'utf8');
-  const probeLine = background.split('\n').findIndex(line => line.includes('const [probe] = await chrome.scripting.executeScript'));
-  assert(probeLine >= 0, 'The probe stage must be available for the race check');
-  const breakpoint = await browser.call('Debugger.setBreakpointByUrl', {url:`chrome-extension://${extension.id}/background.js`,lineNumber:probeLine}, sessionId);
-  assert(breakpoint.locations.length, 'The breakpoint must bind after the preparation stage');
-  const paused = browser.event('Debugger.paused');
-  const clicking = paperAction(extension.id);
-  await within(paused, 'Injection breakpoint'); await within(clicking, 'Toolbar action');
+  readValue(await browser.call('Runtime.evaluate', {expression:`(()=>{const original=chrome.scripting.executeScript;globalThis.__mattepulpTrace=[];chrome.scripting.executeScript=async function(request){const entry={target:request.target,stage:request.func.name,world:request.world};globalThis.__mattepulpTrace.push(entry);const result=await original.call(this,request);if(result[0]?.documentId)entry.documentId=result[0].documentId;return result}})()`}, sessionId));
+  await paperAction(extension.id);
+  await within(reader.page.call('Runtime.evaluate', {contextId:isolated.id,expression:'globalThis.__scheduled',awaitPromise:true,returnByValue:true}), 'Original document probe scheduled');
+  await evalIn(reader.page, 'window.__mattepulpRestored = undefined');
+  const raceHistory = await reader.page.call('Page.getNavigationHistory');
+  const raceEntry = raceHistory.entries[raceHistory.currentIndex].id;
   const replaced = reader.page.event('Page.loadEventFired');
   await reader.page.call('Page.navigate', {url:'https://www.rfc-editor.org/rfc/rfc9111.html'}); await within(replaced, 'Document replacement');
-  await browser.call('Debugger.removeBreakpoint', {breakpointId:breakpoint.breakpointId}, sessionId);
-  await browser.call('Debugger.resume', {}, sessionId);
-  await status(worker, '/无法/');
   const trace = readValue(await browser.call('Runtime.evaluate', {expression:'globalThis.__mattepulpTrace',returnByValue:true}, sessionId));
-  assert.equal(trace[0].stage, 'prepareOverlay');
-  assert.equal(trace.filter(entry => entry.stage === 'prepareOverlay').length, 1, 'The old action must not prepare again');
-  assert.equal(new Set(trace.map(entry => entry.stage)).size, trace.length, 'No injection stage may be retried');
+  assert.equal(trace.length, 1, 'The old action must not inject again after replacement');
+  assert.equal(trace[0].stage, 'toggleOverlay');
+  assert.equal(trace[0].world, 'ISOLATED');
   assert.deepEqual(trace[0].target.frameIds, [0]);
-  assert(trace[0].documentId, 'The preparation must return its original document id');
-  for (const entry of trace.slice(1)) assert.deepEqual(entry.target.documentIds, [trace[0].documentId]);
   assert.equal(await evalIn(reader.page, overlay), false, 'The old click must not draw on a replacement document');
-  await browser.call('Debugger.disable', {}, sessionId);
+  const raceBack = reader.page.event('Page.frameNavigated');
+  await reader.page.call('Page.navigateToHistoryEntry', {entryId:raceEntry}); await within(raceBack, 'Return to interrupted document');
+  const restoredRace = await within(evalIn(reader.page, `new Promise(resolve=>{if(window.__mattepulpRestored!==undefined)resolve(window.__mattepulpRestored);else addEventListener('pageshow', event=>resolve(event.persisted),{once:true})})`), 'Interrupted document pageshow');
+  assert.equal(restoredRace, true, 'The interrupted document must return from BFCache');
+  assert.equal(await evalIn(reader.page, overlay), false, 'The interrupted paper must not return from BFCache');
+  const originalWorld = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
+  assert(originalWorld, 'The restored document must retain its isolated context');
+  assert.equal(readValue(await reader.page.call('Runtime.evaluate', {contextId:originalWorld.id, expression:'globalThis.__mattepulp_overlay_controller__ === undefined',returnByValue:true})), true, 'The interrupted controller must be removed');
+  await reader.page.call('Runtime.evaluate', {contextId:originalWorld.id, expression:'[globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame] = globalThis.__rafOriginal'});
+  assert.equal(readValue(await browser.call('Runtime.evaluate', {expression:'globalThis.__mattepulpTrace.length',returnByValue:true}, sessionId)), 1, 'Returning must not reinject the old action');
+  console.log('Interrupted action:', JSON.stringify({calls:trace.length, world:trace[0].world, replacementLayer:false, backFromCache:restoredRace, restoredController:false}));
   await browser.call('Target.detachFromTarget', {sessionId}); debugSession = undefined;
   const freshClick = state(reader.page, true); await paperAction(extension.id); await freshClick;
   const freshClose = state(reader.page, false); await paperAction(extension.id); await freshClose;
@@ -277,7 +286,7 @@ try {
   const installed = await browser.call('Extensions.getExtensions');
   if (!installed.extensions.some(item => item.id === extension.id && item.enabled)) await browser.call('Extensions.loadUnpacked', {path:resolve('extension')});
   const targetsAfterRestart = await fetch(browserHttp + '/json/list').then(r => r.json());
-  const restoredTarget = targetsAfterRestart.find(item => item.type === 'page' && item.url.includes('/rfc/rfc9111.html'));
+  const restoredTarget = targetsAfterRestart.find(item => item.type === 'page' && item.url.includes('/rfc/rfc9110.html'));
   assert(restoredTarget, 'The previously open reading tab must be restored by Chrome');
   const restored = await connect(restoredTarget.webSocketDebuggerUrl);
   assert.equal(await evalIn(restored, overlay), false);
