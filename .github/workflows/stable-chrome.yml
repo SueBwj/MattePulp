@@ -1,8 +1,6 @@
 name: Stable Chrome install UI
 on:
   workflow_dispatch:
-  push:
-    branches: [tmp/check-stable-chrome-*]
   pull_request:
     paths:
       - .github/workflows/stable-chrome.yml
