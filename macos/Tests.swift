@@ -1,13 +1,5 @@
 import AppKit
 
-func hasASCIILetter(_ text: String) -> Bool {
-  text.contains { $0.isASCII && $0.isLetter }
-}
-
-func hasCJK(_ text: String) -> Bool {
-  text.contains { ("\u{4E00}"..."\u{9FFF}").contains($0) }
-}
-
 @MainActor
 func viewTree(_ view: NSView) -> [NSView] {
   [view] + view.subviews.flatMap(viewTree)
@@ -168,16 +160,6 @@ func settingsTests(_ scratch: URL) throws {
   try omitted.save(to: url)
   let omittedText = String(decoding: try Data(contentsOf: url), as: UTF8.self)
   require(!omittedText.contains("\"language\""), "unset language is not written")
-  let chinese = MenuText.make(.zhHans)
-  let english = MenuText.make(.en)
-  require(
-    chinese.commandLabels.allSatisfy { !hasASCIILetter($0) }, "Chinese commands stay Chinese")
-  require(english.commandLabels.allSatisfy { !hasCJK($0) }, "English commands stay English")
-  let expectedIntensities = Settings.intensityRange.map { "\($0)%" }
-  require(chinese.intensities == expectedIntensities, "Chinese intensity steps")
-  require(english.intensities == expectedIntensities, "English intensity steps")
-  require(chinese.intensityTitle(17) == "强度 - 17%", "Chinese intensity menu row")
-  require(english.intensityTitle(17) == "Intensity - 17%", "English intensity menu row")
   var settings = Settings()
   settings.texture = "unknown"
   settings.intensity = 99
@@ -418,6 +400,79 @@ func writeToneComposite(
     try bitmap.representation(using: .png, properties: [:])!.write(
       to: evidence.appendingPathComponent(name))
   }
+}
+
+@MainActor
+func nativeMenuTests(resources: URL, scratch: URL) throws {
+  let directory = scratch.appendingPathComponent("native-menu")
+  let controller = try AppController(settingsDirectory: directory, resources: resources)
+  var settings = Settings()
+  settings.enabled = false
+  settings.intensity = 17
+  settings.language = "zh-Hans"
+  try settings.save(to: controller.settingsURL)
+  try controller.start(presentUI: false)
+  defer { controller.shutdown() }
+  let menu = NSMenu()
+  func refresh() { controller.populateMenu(menu, foreground: nil) }
+  func checkMenu(
+    toggle: String, texture: String, textures: [String], intensity: String,
+    snooze5: String, snooze15: String, resume: String, quit: String
+  ) {
+    refresh()
+    let toggleItem = menu.item(withTitle: toggle)!
+    require(
+      toggleItem.action == #selector(AppController.toggle) && toggleItem.state == .off,
+      "approved reduction: native toggle title, action and state")
+    let textureMenu = menu.item(withTitle: texture)!.submenu!
+    require(textureMenu.items.map(\.title) == textures, "approved reduction: native texture titles")
+    require(
+      textureMenu.items.map(\.state) == [.on, .off, .off, .off],
+      "approved reduction: native texture selection")
+    require(
+      textureMenu.items.map(\.tag) == [0, 1, 2, 3]
+        && textureMenu.items.allSatisfy { $0.action == #selector(AppController.selectTexture(_:)) },
+      "approved reduction: native texture actions")
+    require(
+      menu.item(withTitle: intensity)?.action == #selector(AppController.openIntensity(_:)),
+      "approved reduction: native intensity row action")
+    require(
+      menu.item(withTitle: snooze5)?.action == #selector(AppController.snooze(_:))
+        && menu.item(withTitle: snooze5)?.tag == 5
+        && menu.item(withTitle: snooze15)?.action == #selector(AppController.snooze(_:))
+        && menu.item(withTitle: snooze15)?.tag == 15
+        && menu.item(withTitle: resume) == nil,
+      "approved reduction: native snooze actions before snoozing")
+    require(
+      menu.item(withTitle: quit)?.action == #selector(AppController.quit),
+      "approved reduction: native quit action")
+    menu.performActionForItem(at: menu.indexOfItem(withTitle: snooze5))
+    refresh()
+    require(
+      menu.item(withTitle: resume)?.action == #selector(AppController.resume),
+      "approved reduction: native resume action appears while snoozed")
+    menu.performActionForItem(at: menu.indexOfItem(withTitle: resume))
+    refresh()
+    require(menu.item(withTitle: resume) == nil, "approved reduction: native resume clears snooze")
+  }
+  checkMenu(
+    toggle: "启用纸张纹理", texture: "纹理", textures: ["经典哑光", "织物纹理", "羊皮纸", "薄纱雾面"],
+    intensity: "强度 - 17%", snooze5: "暂停 5 分钟", snooze15: "暂停 15 分钟", resume: "立即恢复",
+    quit: "退出柔纸")
+  menu.item(withTitle: "语言")!.submenu!.performActionForItem(at: 1)
+  checkMenu(
+    toggle: "Enable paper texture", texture: "Texture",
+    textures: ["Classic Matte", "Whisper Weave", "Sunbaked Parchment", "Vellum Mist"],
+    intensity: "Intensity - 17%", snooze5: "Snooze 5 minutes", snooze15: "Snooze 15 minutes",
+    resume: "Resume now", quit: "Quit MattePulp")
+  let slider = IntensitySliderView(intensity: 17).slider
+  require(
+    slider.minValue == 15 && slider.maxValue == 30 && slider.numberOfTickMarks == 16
+      && slider.allowsTickMarkValuesOnly, "approved reduction: native slider bounds and ticks")
+  require(
+    (0..<16).allSatisfy { slider.tickMarkValue(at: $0) == Double(15 + $0) },
+    "approved reduction: native slider one-percent steps")
+  print("PASS: approved reduction native menus and slider")
 }
 
 @MainActor
@@ -1700,6 +1755,7 @@ struct Tests {
     try textureTests(resources: resources, evidence: evidence)
     try toneTextureTests(resources: resources, evidence: evidence)
     try toneMenuTests(resources: resources, scratch: scratch)
+    try nativeMenuTests(resources: resources, scratch: scratch)
     try renderSyntheticLanguagePickerSnapshots(to: evidence)
     if fixturesOnly {
       app.setActivationPolicy(.prohibited)
