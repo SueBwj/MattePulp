@@ -1,0 +1,33 @@
+name: Candidate package macOS install
+on:
+  push:
+    branches: [tmp/mattepulp-macos-candidate]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and verify the candidate bytes
+        run: |
+          python3 extension/package_upload.py 432ec595c1972271fcd2f7f0052fa6c32182f018 "$RUNNER_TEMP/candidate.zip"
+          echo 'd5cc1106846b79ebfa399a959ad848508b688b1d57f6c8d779acd4d26e65c10c  '"$RUNNER_TEMP/candidate.zip" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/candidate"
+          unzip -q "$RUNNER_TEMP/candidate.zip" -d "$RUNNER_TEMP/candidate"
+      - name: Install candidate through ordinary Chrome
+        run: node tests/stable-chrome/desktop.mjs "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/candidate-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-macos-install
+          path: ${{ runner.temp }}/candidate-evidence
+          if-no-files-found: ignore
+          retention-days: 7
