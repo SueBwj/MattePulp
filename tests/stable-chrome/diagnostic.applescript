@@ -1,4 +1,13 @@
 on run argv
+    local diagnosticRecords
+    if item 1 of argv is "record-self-test" then
+        tell application "System Events"
+            set diagnosticRecords to {"window=RFC 9110: HTTP Semantics - Google Chrome; focus=AXTextField:Address and search bar" & linefeed}
+            set end of diagnosticRecords to ("AXPopUpButton | Extensions | Extensions" & linefeed)
+            set end of diagnosticRecords to ("AXButton | Reload | Reload" & linefeed)
+            return diagnosticRecords as text
+        end tell
+    end if
     set operation to item 1 of argv
     set targetPid to item 2 of argv as integer
     set supplied to item 3 of argv
@@ -60,7 +69,7 @@ on run argv
             set {w, h} to size of activeWindow
             if w < 200 or h < 150 then error "Test window has invalid bounds."
             do shell script "/usr/sbin/screencapture -x -R " & x & "," & y & "," & w & "," & h & " " & quoted form of supplied
-            set lines to {"window=" & (name of activeWindow as text) & "; focus=" & focusRole & ":" & focusDescription & linefeed}
+            set diagnosticRecords to {"window=" & (name of activeWindow as text) & "; focus=" & focusRole & ":" & focusDescription & linefeed}
             set itemsInWindow to entire contents of activeWindow
             repeat with itemInWindow in itemsInWindow
                 set itemRole to ""
@@ -75,9 +84,9 @@ on run argv
                 try
                     set itemTitle to title of itemInWindow as text
                 end try
-                if itemRole starts with "AX" then set end of lines to (itemRole & " | " & itemDescription & " | " & itemTitle & linefeed)
+                if itemRole starts with "AX" then set end of diagnosticRecords to (itemRole & " | " & itemDescription & " | " & itemTitle & linefeed)
             end repeat
-            return lines as text
+            return diagnosticRecords as text
         else if operation is "action" then
             set candidates to entire contents of item 1 of windows of chromeProcess
             set foundButton to missing value
