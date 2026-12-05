@@ -18,6 +18,8 @@ using System.Text;
 using System.Runtime.InteropServices;
 public static class NativeDialog {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -30,12 +32,21 @@ $keyboard = New-Object -ComObject WScript.Shell
 
 function Get-BrowserForeground([bool]$Dialog) {
     $handle = [NativeDialog]::GetForegroundWindow()
-    $owner = 0
-    [void][NativeDialog]::GetWindowThreadProcessId($handle, [ref]$owner)
-    if ($owner -ne $browser.Id) { return }
     $class = [Text.StringBuilder]::new(100)
     [void][NativeDialog]::GetClassName($handle, $class, $class.Capacity)
-    if (($class.ToString() -eq '#32770') -eq $Dialog) { return $handle }
+    if (($class.ToString() -eq '#32770') -ne $Dialog) { return }
+    if ($Dialog) {
+        $title = [Text.StringBuilder]::new(100)
+        [void][NativeDialog]::GetWindowText($handle, $title, $title.Capacity)
+        if ($title.ToString().TrimEnd('.') -ne 'Select the extension directory') { return }
+    }
+    for ($window = $handle; $window -ne [IntPtr]::Zero; $window = [NativeDialog]::GetWindow($window, 4)) {
+        $owner = 0
+        [void][NativeDialog]::GetWindowThreadProcessId($window, [ref]$owner)
+        if ($owner -eq $browser.Id) { return $handle }
+        # Chrome can create the picker in a utility process but passes its browser window as owner.
+        if (-not $Dialog) { return }
+    }
 }
 
 function Wait-BrowserForeground([bool]$Dialog) {
@@ -79,7 +90,6 @@ function Save-Picker([string]$Path) {
 }
 
 $ctrl = 0x11
-$alt = 0x12
 $enter = 0x0D
 switch ($Action) {
     'open' {
@@ -108,7 +118,13 @@ switch ($Action) {
         Press-Key $true 0x56 $ctrl
         Press-Key $true $enter
         Save-Picker $Capture
-        Press-Key $true 0x53 $alt
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        $panel = [Windows.Automation.AutomationElement]::FromHandle((Wait-BrowserForeground $true))
+        $select = $panel.FindFirst([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Select Folder'))
+        if (-not $select) { throw 'Could not locate the native Select Folder button.' }
+        if (-not (Get-BrowserForeground $true)) { throw 'The picker lost focus before confirmation.' }
+        $select.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         [void](Wait-BrowserForeground $false)
     }
     'close' {
