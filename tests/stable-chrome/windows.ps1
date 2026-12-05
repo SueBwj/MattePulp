@@ -66,8 +66,9 @@ switch ($Action) {
     }
     'tab' { Send-Keys $false '{TAB}' }
     'space' { Send-Keys $false ' ' }
-    'picker' {
-        $handle = Wait-BrowserForeground $true
+    { $_ -in 'capture', 'picker' } {
+        $isDialog = $Action -eq 'picker'
+        $handle = Wait-BrowserForeground $isDialog
         Add-Type -AssemblyName System.Drawing
         [void][NativeDialog]::SetProcessDPIAware()
         $bounds = [NativeDialog+Rect]::new()
@@ -76,13 +77,13 @@ switch ($Action) {
         $graphics = [Drawing.Graphics]::FromImage($image)
         try {
             $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $image.Size)
-            if ((Get-BrowserForeground $true) -ne $handle) { throw 'The dialog lost focus during capture.' }
+            if ((Get-BrowserForeground $isDialog) -ne $handle) { throw 'The test window lost focus during capture.' }
             $image.Save($Value, [Drawing.Imaging.ImageFormat]::Png)
         } finally {
             $graphics.Dispose()
             $image.Dispose()
         }
-        'Observed the isolated Chrome native folder dialog (#32770).'
+        if ($isDialog) { 'Observed the isolated Chrome native folder dialog (#32770).' }
     }
     'choose' {
         Send-Keys $true '%n'

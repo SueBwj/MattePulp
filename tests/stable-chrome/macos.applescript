@@ -10,6 +10,11 @@ on run argv
         set chromeProcess to first application process whose unix id is targetPid
         if operation is "open" then
             set frontmost of chromeProcess to true
+            repeat 40 times
+                if (count of windows of chromeProcess) > 0 and (frontmost of chromeProcess) then exit repeat
+                delay 0.1
+            end repeat
+            if (count of windows of chromeProcess) is 0 then error "Isolated Chrome has no window."
         end if
         if not (frontmost of chromeProcess) then error "Isolated Chrome is not frontmost; no keys were sent."
         if operation is "open" then
@@ -20,13 +25,17 @@ on run argv
             key code 48
         else if operation is "space" then
             key code 49
-        else if operation is "picker" then
-            set panel to my folderPanel(chromeProcess)
+        else if operation is "picker" or operation is "capture" then
+            if operation is "picker" then
+                set panel to my folderPanel(chromeProcess)
+            else
+                set panel to window 1 of chromeProcess
+            end if
             set {x, y} to position of panel
             set {w, h} to size of panel
-            if w < 200 or h < 150 then error "The native picker has no visible bounds."
+            if w < 200 or h < 150 then error "The isolated window has no visible bounds."
             do shell script "/usr/sbin/screencapture -x -R " & x & "," & y & "," & w & "," & h & " " & quoted form of supplied
-            return "Observed the isolated Chrome native folder sheet."
+            if operation is "picker" then return "Observed the isolated Chrome native folder sheet."
         else if operation is "choose" then
             set panel to my folderPanel(chromeProcess)
             keystroke "g" using {command down, shift down}

@@ -145,10 +145,21 @@ try {
     return Number(file?.split('\n')[0]);
   });
   const endpoint = `http://127.0.0.1:${port}`;
+  const listTargets = async () => (await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
+  await until('an initial browser tab before sending keys', async () => (await listTargets()).some(tab => tab.type === 'page'));
   await native('open');
+  let targets;
   const target = await until('Extensions opened by native address-bar input', async () => {
-    const targets = await (await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
-    return targets.find(tab => tab.type === 'page' && tab.url === extensions);
+    targets = await listTargets();
+    return targets.find(tab => tab.url?.replace(/\/$/, '') === extensions.slice(0, -1));
+  }).catch(async error => {
+    console.log('Isolated browser targets:', targets?.map(({ type, url }) => {
+      const parsed = URL.canParse(url) ? new URL(url) : null;
+      return [type, parsed ? `${parsed.protocol}//${parsed.host}` : 'no URL'];
+    }) ?? []);
+    try { await native('capture', path.join(evidence, 'startup-window.png')); }
+    catch (captureError) { console.log(`No isolated startup window capture: ${captureError.message}`); }
+    throw error;
   });
   page = await connect(target.webSocketDebuggerUrl);
   const before = await until('Extensions controls', async () => {
