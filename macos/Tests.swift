@@ -22,6 +22,23 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String) {
 }
 
 @MainActor
+private func foregroundSessionFailure() -> String? {
+  guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+    return "no Quartz GUI session; run the native journey from a logged-in macOS desktop"
+  }
+  // The lock flag is optional and undocumented; only an explicit true establishes a lock.
+  if session["CGSSessionScreenIsLocked"] as? Bool == true {
+    return "macOS screen is locked; unlock it before running the native journey"
+  }
+  if session["kCGSessionLoginDoneKey"] as? Bool == false
+    || session["kCGSSessionOnConsoleKey"] as? Bool == false || NSScreen.screens.isEmpty
+  {
+    return "no active macOS desktop; run the native journey in a logged-in session with a display"
+  }
+  return nil
+}
+
+@MainActor
 func loginItemTests(resources: URL, scratch: URL) throws {
   let app = "com.suebwj.sue-paper"
   let other = "com.example.other"
@@ -857,7 +874,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       window.makeKeyAndOrderFront(nil)
       fixture = window
       NSApp.activate(ignoringOtherApps: true)
-      awaitForeground(ProcessInfo.processInfo.processIdentifier) {
+      awaitForeground(ProcessInfo.processInfo.processIdentifier, phase: "activate test window") {
         self.fixture?.makeKeyAndOrderFront(nil)
         require(NSApp.keyWindow === self.fixture, "synthetic fixture establishes keyboard focus")
         do {
@@ -1497,7 +1514,9 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       process.currentDirectoryURL = scratch
       try process.run()
       foregroundFixture = process
-      awaitForeground(process.processIdentifier) { self.excludeFixture() }
+      awaitForeground(process.processIdentifier, phase: "activate the exclusion fixture") {
+        self.excludeFixture()
+      }
     } catch { require(false, "exclusion lifecycle: \(error)") }
   }
 
@@ -1524,18 +1543,26 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   }
 
   func awaitForeground(
-    _ pid: pid_t, visible: Bool? = nil, attempts: Int = 25, action: @escaping @MainActor () -> Void
+    _ pid: pid_t, phase: String, visible: Bool? = nil, attempts: Int = 25,
+    action: @escaping @MainActor () -> Void
   ) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
       let visibilityMatches =
         visible.map { expected in
           self.controller.overlays.allSatisfy { $0.isVisible == expected }
         } ?? true
-      if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && visibilityMatches {
+      let foregroundMatches = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+      if foregroundMatches && visibilityMatches {
         action()
+      } else if attempts == 0 {
+        let reason =
+          foregroundSessionFailure()
+          ?? (foregroundMatches
+            ? "overlay visibility did not update" : "expected process did not become frontmost")
+        require(false, "could not \(phase): \(reason)")
       } else {
-        require(attempts > 0, "task-owned foreground fixture activation timed out")
-        self.awaitForeground(pid, visible: visible, attempts: attempts - 1, action: action)
+        self.awaitForeground(
+          pid, phase: phase, visible: visible, attempts: attempts - 1, action: action)
       }
     }
   }
@@ -1570,14 +1597,17 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
           require(self.controller.intensityPanel == nil, "panel closes while excluded")
           NSApp.activate(ignoringOtherApps: true)
-          self.awaitForeground(ProcessInfo.processInfo.processIdentifier, visible: true) {
+          self.awaitForeground(
+            ProcessInfo.processInfo.processIdentifier, phase: "return to the included test window",
+            visible: true
+          ) {
             require(
               self.controller.overlays.allSatisfy(\.isVisible),
               "activation notification restores for included app")
             let pid = self.foregroundFixture!.processIdentifier
             NSRunningApplication(processIdentifier: pid)?.activate(
               options: [.activateIgnoringOtherApps])
-            self.awaitForeground(pid, visible: false) {
+            self.awaitForeground(pid, phase: "return to the excluded fixture", visible: false) {
               require(
                 self.controller.overlays.allSatisfy { !$0.isVisible },
                 "activation notification hides for excluded app")
@@ -1593,7 +1623,9 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               self.foregroundFixture?.waitUntilExit()
               self.foregroundFixture = nil
               NSApp.activate(ignoringOtherApps: true)
-              self.awaitForeground(ProcessInfo.processInfo.processIdentifier) {
+              self.awaitForeground(
+                ProcessInfo.processInfo.processIdentifier, phase: "return for fullscreen testing"
+              ) {
                 self.exerciseFullscreen()
               }
             }
@@ -1655,9 +1687,13 @@ struct Tests {
     let resources = URL(fileURLWithPath: CommandLine.arguments[1])
     let scratch = URL(fileURLWithPath: CommandLine.arguments[2])
     let evidence = URL(fileURLWithPath: CommandLine.arguments[3])
+    let fixturesOnly = CommandLine.arguments.last == "--fixtures-only"
     let skipForeground =
       ProcessInfo.processInfo.environment["SUE_PAPER_SKIP_FOREGROUND_TESTS"] == "1"
     let app = NSApplication.shared
+    if !fixturesOnly && !skipForeground, let reason = foregroundSessionFailure() {
+      require(false, reason)
+    }
     try loginItemTests(resources: resources, scratch: scratch)
     try settingsTests(scratch)
     try scheduleTests(fixture: URL(fileURLWithPath: CommandLine.arguments[4]), scratch: scratch)
@@ -1665,7 +1701,7 @@ struct Tests {
     try toneTextureTests(resources: resources, evidence: evidence)
     try toneMenuTests(resources: resources, scratch: scratch)
     try renderSyntheticLanguagePickerSnapshots(to: evidence)
-    if CommandLine.arguments.last == "--fixtures-only" {
+    if fixturesOnly {
       app.setActivationPolicy(.prohibited)
       let fixture = TestDelegate(resources: resources, scratch: scratch, skipForegroundTests: true)
       try fixture.exerciseLanguagePicker()
