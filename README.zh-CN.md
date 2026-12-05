@@ -1,0 +1,100 @@
+<div align="center">
+
+<img src="assets/app-icon.png" width="96" alt="MattePulp 图标">
+
+# MattePulp（柔纸）
+
+**让屏幕的光，柔和一点。**
+
+一款轻量、可穿透点击的 Windows / macOS 桌面纸纹覆盖工具。
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-lightgrey.svg)](#下载)
+[![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases)](https://github.com/SueBwj/MattePulp/releases)
+
+[English](README.md) · **简体中文**
+
+[特性](#特性) · [下载](#下载) · [使用](#使用) · [源码构建](#源码构建) · [许可](#许可)
+
+</div>
+
+<br>
+
+![阅读场景的原屏与经典哑光纸纹对比](showcase/reading-comparison.png)
+<p align="center"><sub>右侧叠加经典哑光纸纹（原色，15% 强度）。</sub></p>
+
+## 特性
+
+- **无缝覆盖，自由穿透** — 通过分形噪声生成的纸纹可无缝平铺于每块屏幕；鼠标与键盘操作直接穿透，不抢占焦点，也不出现在窗口切换列表中。
+- **多种纹理与色调** — 内置 4 种纸张纹理与 3 种色调（原色、浅暖、暖纸），支持 15%–30% 强度调节。
+- **智能控制** — 支持临时打盹、前景应用排除、登录时启动，以及基于本地时间或经纬度日出日落的**定时与日落**自动规则。
+- **原生轻量，注重隐私** — 基于 Windows 原生（Rust / Win32）与 macOS 原生（AppKit）实现，macOS 端无需辅助功能或屏幕录制权限。
+- **双语界面** — 默认跟随系统语言，支持在中文与 English 之间随时切换。
+- **可选 Chrome 扩展** — 无需运行桌面端，即可在指定 HTTPS 网页按需叠加经典哑光纸纹。详见 [Chrome 扩展说明](extension/README.md) 与 [隐私政策](PRIVACY.md)。
+
+## 下载
+
+| 平台 | 版本 | 下载 |
+|---|---|---|
+| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [sue-paper-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
+| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
+
+> **说明：** 已发布安装包可能落后于 `main` 分支（如需色调、定时与日落、macOS 强度滑杆等最新特性，请从源码构建）。macOS 预发布镜像为 ad-hoc 签名、未公证。
+
+## 使用
+
+- **Windows：** 解压后运行 `sue-paper.exe`，右键系统托盘图标即可调整纹理、色调、强度、打盹、应用排除与定时规则。配置文件位于 `%APPDATA%\Sue-Paper\settings.json`。
+- **macOS：** 打开 `.dmg` 并启动 **MattePulp**，点击菜单栏图标进行配置。配置文件位于 `~/Library/Application Support/Sue-Paper/settings.json`，显示范围细节见 [macOS 说明](macos/README.md#display-behavior)。
+
+### 纹理一览
+
+| 纹理 | 设置 ID | 观感 |
+|---|---|---|
+| **经典哑光** | `ClassicMatte` | 干净柔和，适合日常阅读 |
+| **织物纹理** | `WhisperWeave` | 细密织纹，柔化刺眼亮色 |
+| **羊皮纸** | `Parchment` | 偏暖色调，纸张颗粒更重 |
+| **薄纱雾面** | `VellumMist` | 轻盈柔和的薄雾质感 |
+
+### 自动化
+
+- **定时与日落：** 支持 24 小时制每日定时（`HH:mm`）与基于本地保存经纬度的日落至日出自动开启（采用 [NOAA 公开太阳方程](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) 估算），可单独或组合启用。手动关闭、打盹与应用排除始终优先。
+- **登录时启动：** 可在托盘或菜单栏直接开关。Windows 端建议先将 `sue-paper.exe` 放在长期保留的目录后再启用。
+
+## 源码构建
+
+### Windows
+
+需要 Rust stable（`x86_64-pc-windows-gnu` 或 MSVC）：
+
+```powershell
+./build-release.ps1
+```
+
+代码检查与测试：
+
+```sh
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+```
+
+### macOS（Apple Silicon）
+
+需要 macOS 12+、Rust stable 及 Xcode 16+（Swift 6）：
+
+```sh
+./build-macos.sh /tmp/mattepulp-build
+./test-macos.sh /tmp/mattepulp-build
+open /tmp/mattepulp-build/Sue-Paper.app
+```
+
+更多细节见 [macos/README.md](macos/README.md)。
+
+## 致谢
+
+- 数字哑光表面的灵感来自 [Paperman](https://paperman.cc)。
+
+## 许可
+
+本仓库的源代码与文档采用 [MIT 许可](LICENSE)（`Copyright (c) 2026 SueBwj`）。
+应用图标、截图与品牌素材不包含在 MIT 授权范围内，第三方依赖遵循其各自原有许可。
