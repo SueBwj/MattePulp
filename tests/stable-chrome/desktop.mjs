@@ -62,7 +62,7 @@ async function connect(url) {
   let sequence = 0;
   return {
     close: () => socket.close(),
-    async read(method, params) {
+    async read(method, params, timeoutMs = 4000) {
       const id = ++sequence;
       return new Promise((resolve, reject) => {
         function receive(event) {
@@ -76,7 +76,7 @@ async function connect(url) {
         const timer = setTimeout(() => {
           socket.removeEventListener('message', receive);
           reject(new Error(`Chrome did not answer ${method}.`));
-        }, 4000);
+        }, timeoutMs);
         socket.addEventListener('message', receive);
         socket.send(JSON.stringify({ id, method, params }));
       });
@@ -234,7 +234,7 @@ try {
       expression: `new Promise((resolve, reject) => { const shown = () => Array.from(document.documentElement.children).some(element => element.getAttribute('aria-hidden') === 'true' && element.style.position === 'fixed' && element.style.pointerEvents === 'none'); if (shown()) return resolve(true); const observer = new MutationObserver(() => { if (shown()) { observer.disconnect(); clearTimeout(timer); resolve(true); } }); observer.observe(document.documentElement, {childList: true}); const timer = setTimeout(() => { observer.disconnect(); resolve(false); }, 10000); })`,
       awaitPromise: true,
       returnByValue: true,
-    });
+    }, 12000);
     assert.equal(visible.result.value, true, 'The native toolbar click must show the paper layer on the public page.');
     await savePage(page, 'public-page-after-toolbar-click.png');
     console.log('A native Chrome Extensions-menu click showed the paper layer on example.com.');
