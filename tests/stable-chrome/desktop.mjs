@@ -148,8 +148,17 @@ try {
     return Number(file?.split('\n')[0]);
   });
   const endpoint = `http://127.0.0.1:${port}`;
-  const listTargets = async () => (await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(2000) })).json();
-  await until('an initial browser tab before sending keys', async () => (await listTargets()).some(tab => tab.type === 'page'));
+  const listTargets = async () => {
+    try {
+      const response = await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(2500) });
+      return await response.json();
+    } catch (error) {
+      // The endpoint can bind before the browser is ready to enumerate tabs.
+      if (error.name === 'TimeoutError' || error.cause?.code === 'ECONNREFUSED') return [];
+      throw error;
+    }
+  };
+  await until('an initial browser tab before sending keys', async () => (await listTargets()).some(tab => tab.type === 'page'), 25000);
   await native('open');
   let targets;
   const target = await until('Extensions opened by native address-bar input', async () => {

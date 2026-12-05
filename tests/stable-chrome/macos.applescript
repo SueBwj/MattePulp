@@ -3,7 +3,10 @@ on run argv
     set targetPid to item 2 of argv as integer
     set supplied to item 3 of argv
     set capturePath to item 4 of argv
-    if operation is "choose" then set the clipboard to (supplied & "/")
+    if operation is "choose" then
+        set the clipboard to (supplied & "/")
+        set folderName to do shell script "/usr/bin/basename " & quoted form of supplied
+    end if
     if operation is "close" then
         do shell script "/bin/kill -TERM " & targetPid
         return
@@ -45,6 +48,19 @@ on run argv
             end repeat
             if navigationSheet is missing value then error "Go to Folder did not appear inside the native picker."
             keystroke "v" using command down
+            set foundSuggestion to false
+            repeat 40 times
+                if not (frontmost of chromeProcess) then error "Chrome lost focus during folder navigation."
+                if my hasFolderSuggestion(navigationSheet, folderName) then
+                    set foundSuggestion to true
+                    exit repeat
+                end if
+                delay 0.1
+            end repeat
+            if not foundSuggestion then
+                my savePicker(panel, capturePath)
+                error "Go to Folder did not resolve the supplied directory."
+            end if
             key code 36
             repeat 40 times
                 if not (frontmost of chromeProcess) then error "Chrome lost focus before folder selection."
@@ -74,6 +90,18 @@ on folderPanel(chromeProcess)
         error "Did not observe a native folder sheet in the isolated Chrome window."
     end tell
 end folderPanel
+
+on hasFolderSuggestion(navigationSheet, folderName)
+    tell application "System Events"
+        repeat with candidate in entire contents of navigationSheet
+            if role of candidate is "AXStaticText" then
+                if (value of candidate as text) ends with folderName then return true
+                if (value of candidate as text) ends with (folderName & "/") then return true
+            end if
+        end repeat
+    end tell
+    return false
+end hasFolderSuggestion
 
 on savePicker(panel, capturePath)
     tell application "System Events"
