@@ -49,10 +49,7 @@ struct MenuText {
   let product: String
   let toggle: String
   let textureMenu: String
-  let textures: [String]
   let intensityMenu: String
-  let intensities: [String]
-  let snoozeMenu: String
   let snooze5: String
   let snooze15: String
   let resume: String
@@ -74,8 +71,6 @@ struct MenuText {
   }
 
   static func make(_ language: AppLanguage) -> MenuText {
-    let textures = Settings.textures.map { textureTitle(id: $0, language: language) }
-    let intensities = Settings.intensityRange.map { "\($0)%" }
     switch language {
     case .zhHans:
       return MenuText(
@@ -83,10 +78,7 @@ struct MenuText {
         product: "柔纸",
         toggle: "启用纸张纹理",
         textureMenu: "纹理",
-        textures: textures,
         intensityMenu: "强度",
-        intensities: intensities,
-        snoozeMenu: "打盹",
         snooze5: "暂停 5 分钟",
         snooze15: "暂停 15 分钟",
         resume: "立即恢复",
@@ -106,10 +98,7 @@ struct MenuText {
         product: "MattePulp",
         toggle: "Enable paper texture",
         textureMenu: "Texture",
-        textures: textures,
         intensityMenu: "Intensity",
-        intensities: intensities,
-        snoozeMenu: "Snooze",
         snooze5: "Snooze 5 minutes",
         snooze15: "Snooze 15 minutes",
         resume: "Resume now",
@@ -179,12 +168,5 @@ struct MenuText {
     case .zhHans: "当前应用"
     case .en: "current app"
     }
-  }
-
-  var commandLabels: [String] {
-    [
-      product, toggle, textureMenu, intensityMenu, snoozeMenu, snooze5, snooze15, resume,
-      toneMenu, languageMenu, quit, loadFailed, displaysFailed, saveFailed, unnamedApp,
-    ] + textures + intensities + PaperTone.allCases.map(toneTitle)
   }
 }
