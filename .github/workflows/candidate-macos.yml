@@ -26,8 +26,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/old-source"
           git archive 1dbf0a5 extension | tar -x -C "$RUNNER_TEMP/old-source"
-      - name: Inspect native locator availability without interacting with page or removing extension
-        run: node tests/stable-chrome/locator-preflight.mjs "$RUNNER_TEMP/old-source/extension" "$RUNNER_TEMP/candidate-evidence"
+      - name: Compile native pointer input helper
+        run: swiftc tests/stable-chrome/native-pointer.swift -o tests/stable-chrome/native-pointer
+      - name: Guarded reading pointer interaction
+        run: node tests/stable-chrome/limited.mjs "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/candidate-evidence/reading" reading "$RUNNER_TEMP/candidate"
+      - name: Guarded old-source removal and replacement
+        if: always()
+        run: node tests/stable-chrome/limited.mjs "$RUNNER_TEMP/old-source/extension" "$RUNNER_TEMP/candidate-evidence/old-source" old-source "$RUNNER_TEMP/candidate"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
