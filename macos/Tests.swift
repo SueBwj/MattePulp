@@ -1030,13 +1030,11 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   func knobTrackGeometry(of slider: NSSlider) -> (minX: CGFloat, maxX: CGFloat, midY: CGFloat) {
     let cell = slider.cell as! NSSliderCell
-    let saved = slider.doubleValue
-    slider.doubleValue = slider.minValue
-    let minKnob = cell.knobRect(flipped: slider.isFlipped)
-    slider.doubleValue = slider.maxValue
-    let maxKnob = cell.knobRect(flipped: slider.isFlipped)
-    slider.doubleValue = saved
-    return (minKnob.midX, maxKnob.midX, minKnob.midY)
+    let knob = cell.knobRect(flipped: slider.isFlipped)
+    // AppKit can keep the last drawn knob rect after a value change. Inset the bar so
+    // the endpoint events land on the knob's center, not the edges of the control.
+    let travel = cell.barRect(flipped: slider.isFlipped).insetBy(dx: knob.width / 2, dy: 0)
+    return (travel.minX, travel.maxX, knob.midY)
   }
 
   func sliderPoint(
@@ -1094,6 +1092,10 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     require(panel.isVisible && controller.intensityPanel === panel, "panel stays open before drag")
     let geometry = knobTrackGeometry(of: slider)
     let down = makeMouseEvent(.leftMouseDown, value: Double(start), to: slider, geometry: geometry)
+    let target = slider.convert(sliderPoint(Double(end), of: slider, geometry: geometry), to: nil)
+    require(
+      down.locationInWindow.x != target.x,
+      "native drag from \(start)% to \(end)% moves the pointer horizontally")
     let hit = panel.contentView?.hitTest(down.locationInWindow)
     require(hit === slider, "drag start hits native slider")
     if slider.gestureRecognizers.isEmpty {
