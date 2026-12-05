@@ -3,6 +3,7 @@ on run argv
     set targetPid to item 2 of argv as integer
     set supplied to item 3 of argv
     set capturePath to item 4 of argv
+    if operation is "url" then set the clipboard to supplied
     if operation is "choose" then
         set the clipboard to (supplied & "/")
         set folderName to do shell script "/usr/bin/basename " & quoted form of supplied
@@ -28,7 +29,23 @@ on run argv
             key code 36
         else if operation is "url" then
             keystroke "l" using command down
-            keystroke supplied
+            set focusedAddress to false
+            repeat 40 times
+                set focusedElement to value of attribute "AXFocusedUIElement" of chromeProcess
+                try
+                    if description of focusedElement is "Address and search bar" then
+                        set focusedAddress to true
+                        exit repeat
+                    end if
+                end try
+                delay 0.1
+            end repeat
+            if not focusedAddress then error "Address bar did not receive focus."
+            keystroke "v" using command down
+            key code 36
+        else if operation is "reload" then
+            keystroke "r" using command down
+        else if operation is "confirm" then
             key code 36
         else if operation is "action" then
             set candidates to entire contents of item 1 of windows of chromeProcess
@@ -48,7 +65,7 @@ on run argv
                     set t to title of candidate as text
                 end try
                 if r starts with "AX" then set end of labels to (r & ":" & d & ":" & t & " | ")
-                if d contains "MattePulp" or t contains "MattePulp" or d contains "当前页纸层" or t contains "当前页纸层" then set foundButton to candidate
+                if r is "AXPopUpButton" and (d contains supplied or t contains supplied) then set foundButton to candidate
             end repeat
             if foundButton is missing value then error "Toolbar accessibility elements: " & (labels as text)
             click foundButton

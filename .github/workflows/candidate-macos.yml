@@ -22,8 +22,12 @@ jobs:
           echo 'd5cc1106846b79ebfa399a959ad848508b688b1d57f6c8d779acd4d26e65c10c  '"$RUNNER_TEMP/candidate.zip" | shasum -a 256 -c
           mkdir -p "$RUNNER_TEMP/candidate"
           unzip -q "$RUNNER_TEMP/candidate.zip" -d "$RUNNER_TEMP/candidate"
-      - name: Install candidate through ordinary Chrome
-        run: node tests/stable-chrome/desktop.mjs "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/candidate-evidence"
+      - name: Extract the earlier source extension
+        run: |
+          mkdir -p "$RUNNER_TEMP/old-source"
+          git archive 1dbf0a5 extension | tar -x -C "$RUNNER_TEMP/old-source"
+      - name: Exercise the candidate through ordinary Chrome
+        run: node tests/stable-chrome/desktop.mjs "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/candidate-evidence" "$RUNNER_TEMP/old-source/extension"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

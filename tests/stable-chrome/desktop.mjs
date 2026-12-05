@@ -11,7 +11,8 @@ const exec = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === 'darwin';
 const extensions = 'chrome://extensions/';
-const [directory, evidenceDirectory] = process.argv.slice(2);
+const [directory, evidenceDirectory, oldDirectory] = process.argv.slice(2);
+assert(oldDirectory, 'Prior source extension is required.');
 assert(directory && evidenceDirectory, 'Usage: node desktop.mjs UNPACKED_DIRECTORY EVIDENCE_DIRECTORY');
 assert(mac || process.platform === 'win32', 'Use an interactive macOS or Windows desktop.');
 const unpacked = path.resolve(directory);
@@ -130,12 +131,12 @@ async function savePage(page, name) {
 
 const root = await mkdtemp(path.join(tmpdir(), 'mattepulp-stable-chrome-'));
 const profile = path.join(root, 'profile');
-const browser = spawn(chrome, [
+let browser = spawn(chrome, [
   `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
   '--disable-sync', '--lang=en-US', '--remote-debugging-port=0',
   ...(mac ? ['--use-mock-keychain'] : ['--force-renderer-accessibility']), 'about:blank',
 ], { stdio: 'ignore' });
-const exited = new Promise((resolve, reject) => {
+let exited = new Promise((resolve, reject) => {
   browser.once('exit', resolve);
   browser.once('error', reject);
 });
@@ -220,13 +221,91 @@ try {
   await until('reading page loaded', async () => (await evaluate('document.title')).includes('RFC 9110'));
   assert.equal(await evaluate(overlay), false, 'Paper must start off');
   await savePage(reader, 'reading-before.png');
-  await native('action');
+  await native('action', 'MattePulp');
   await until('paper shown after native toolbar click', async () => await evaluate(overlay));
   await savePage(reader, 'reading-paper.png');
-  await native('action');
+  await native('action', '已显示当前页纸层');
   await until('paper hidden after second native toolbar click', async () => !(await evaluate(overlay)));
   console.log('Native toolbar clicks switched paper on and off on the reading page.');
+  await native('action', '已关闭当前页纸层');
+  await until('paper on for interaction', async () => await evaluate(overlay));
+  const text = await evaluate(`(()=>{const e=document.querySelector('h1'),r=e.getBoundingClientRect();return {x:r.x+2,y:r.y+r.height/2,end:r.right-2}})()`);
+  await reader.read('Input.dispatchMouseEvent', {type:'mousePressed', x:text.x, y:text.y, button:'left', clickCount:1});
+  await reader.read('Input.dispatchMouseEvent', {type:'mouseMoved', x:text.end, y:text.y, button:'left', buttons:1});
+  await reader.read('Input.dispatchMouseEvent', {type:'mouseReleased', x:text.end, y:text.y, button:'left', clickCount:1});
+  assert((await evaluate('getSelection().toString()')).length > 0, 'Text selection must work through paper');
+  const scrollBefore = await evaluate('scrollY');
+  await reader.read('Input.dispatchMouseEvent', {type:'mouseWheel',x:500,y:500,deltaX:0,deltaY:400});
+  await until('reading page scrolled', async () => (await evaluate('scrollY')) > scrollBefore);
+  const link = await evaluate(`(()=>{const e=[...document.querySelectorAll('a[href]')].find(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=0&&r.bottom<innerHeight});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,href:e.href,hit:document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===e}})()`);
+  assert(link?.hit, 'A visible reading link must remain clickable');
+  await reader.read('Input.dispatchMouseEvent', {type:'mousePressed',x:link.x,y:link.y,button:'left',clickCount:1});
+  await reader.read('Input.dispatchMouseEvent', {type:'mouseReleased',x:link.x,y:link.y,button:'left',clickCount:1});
+  await until('link navigation', async () => (await evaluate('location.href')) === link.href);
+  console.log('Text selection, scrolling and a native-pointer link click passed.');
+  await native('url', 'https://www.rfc-editor.org/rfc/rfc9110.html');
+  await until('reading page after navigation', async () => (await listTargets()).find(t => t.url?.startsWith('https://www.rfc-editor.org/rfc/rfc9110.html')));
+  await until('paper remains off after navigation', async () => !(await evaluate(overlay)));
   reader.close();
+  page.close(); page = undefined;
+  await native('close');
+  await exited;
+  await rm(path.join(profile, 'DevToolsActivePort'), {force:true});
+  browser = spawn(chrome, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync', '--lang=en-US', '--remote-debugging-port=0', '--use-mock-keychain', 'about:blank'], {stdio:'ignore'});
+  exited = new Promise((resolve,reject) => {browser.once('exit',resolve); browser.once('error',reject);});
+  const newPort = await until('restarted browser', async () => Number((await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => ''))?.split('\n')[0]));
+  const restartedTargets = async () => (await fetch(`http://127.0.0.1:${newPort}/json/list`)).json();
+  await until('restarted browser window', async () => (await restartedTargets()).some(t=>t.type==='page'), 25000);
+  await native('open');
+  const managerTarget = await until('extension manager after restart', async () => (await restartedTargets()).find(t=>t.url?.replace(/\/$/,'')===extensions.slice(0,-1)));
+  page = await connect(managerTarget.webSocketDebuggerUrl);
+  const state = await until('extension preserved after restart', async () => (await readPage(page)).entries.find(i=>i.name===manifest.name && i.version===manifest.version && i.enabled));
+  assert(state, 'Candidate remains enabled after restart');
+  console.log('Candidate remains enabled after full Chrome restart.');
+  await native('url', 'https://www.rfc-editor.org/rfc/rfc9110.html');
+  const reopenedTarget = await until('reading page after restart', async () => (await restartedTargets()).find(t=>t.url?.startsWith('https://www.rfc-editor.org/rfc/rfc9110.html')));
+  const reopened = await connect(reopenedTarget.webSocketDebuggerUrl);
+  const reopenedState = async () => (await reopened.read('Runtime.evaluate', {expression:overlay,returnByValue:true})).result.value;
+  assert.equal(await reopenedState(), false, 'Paper remains off after restart');
+  await native('action', 'MattePulp');
+  await until('paper available after restart', reopenedState);
+  await savePage(reopened, 'paper-after-restart.png');
+  reopened.close();
+  await native('open');
+  await until('manager after reading', async () => (await readPage(page)).ready);
+  console.log('Native toolbar still enables paper after restart.');
+  const removeInstalled = async () => {
+    await focus(page, 'removeButton');
+    await native('space');
+    await native('confirm');
+    await until('extension removed', async () => !(await readPage(page)).entries.some(i=>i.name===manifest.name));
+  };
+  const loadDirectory = async (dir, expectedVersion) => {
+    await focus(page, 'loadUnpacked');
+    await native('space');
+    await native('picker', path.join(evidence, `picker-${expectedVersion}.png`));
+    await native('choose', path.resolve(dir), path.join(evidence, `selected-${expectedVersion}.png`));
+    const item = await until('extension installed', async () => (await readPage(page)).entries.find(i=>i.name===manifest.name && i.version===expectedVersion && i.enabled));
+    assert(item);
+  };
+  await removeInstalled();
+  await loadDirectory(oldDirectory, '0.1.1');
+  await removeInstalled();
+  page.close(); page = undefined;
+  await native('close'); await exited;
+  await rm(path.join(profile, 'DevToolsActivePort'), {force:true});
+  browser = spawn(chrome, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync', '--lang=en-US', '--remote-debugging-port=0', '--use-mock-keychain', 'about:blank'], {stdio:'ignore'});
+  exited = new Promise((resolve,reject) => {browser.once('exit',resolve); browser.once('error',reject);});
+  const cleanPort = await until('browser after old extension removal', async () => Number((await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => ''))?.split('\n')[0]));
+  const cleanTargets = async () => (await fetch(`http://127.0.0.1:${cleanPort}/json/list`)).json();
+  await until('clean browser window', async () => (await cleanTargets()).some(t=>t.type==='page'), 25000);
+  await native('open');
+  const cleanManager = await until('manager after old extension removal', async () => (await cleanTargets()).find(t=>t.url?.replace(/\/$/,'')===extensions.slice(0,-1)));
+  page = await connect(cleanManager.webSocketDebuggerUrl);
+  assert(!(await readPage(page)).entries.some(i=>i.name===manifest.name), 'Old source extension must stay removed');
+  await loadDirectory(unpacked, manifest.version);
+  await savePage(page, 'candidate-after-old-removal.png');
+  console.log('Old source extension was removed, Chrome restarted, and candidate installed again.');
 
 } catch (error) {
   console.error(error.message);
