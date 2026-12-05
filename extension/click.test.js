@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareOverlay, showOverlay} from './overlay.js';
+import {textureData} from './texture.js';
+
+test('Approved click-only plan: navigation clears paper without reading an address', () => {
+  const listeners = new Map();
+  const forbidden = () => { throw Error('unexpected address access'); };
+  const oldWindow = globalThis.window, oldDocument = globalThis.document, oldLocation = globalThis.location;
+  const navigation = {addEventListener: (name, fn) => listeners.set('nav:' + name, fn), removeEventListener: name => listeners.delete('nav:' + name)};
+  globalThis.window = {navigation, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name)};
+  Object.defineProperty(globalThis, 'location', {configurable: true, get: forbidden});
+  let attached = false;
+  globalThis.document = new Proxy({createElement: () => ({setAttribute() {}, style: {}, remove() { attached = false; }}), documentElement: {append() { attached = true; }}}, {
+    get(target, key) { if (!(key in target)) return forbidden(); return target[key]; }
+  });
+  try {
+    assert.equal(prepareOverlay(1), 'prepared');
+    assert.equal(showOverlay(1, true, textureData), true);
+    assert.equal(attached, true);
+    listeners.get('nav:navigate')();
+    assert.equal(attached, false);
+    assert.equal(showOverlay(1, true, textureData), false);
+    assert.equal(prepareOverlay(1), 'prepared');
+    assert.equal(prepareOverlay(2), 'closed');
+    assert.equal(prepareOverlay(3), 'prepared');
+    assert.equal(showOverlay(1, true, textureData), false);
+    assert.equal(showOverlay(3, false, ''), false);
+    assert.equal(prepareOverlay(1), 'prepared');
+    assert.equal(showOverlay(1, true, textureData), true);
+    assert.equal(prepareOverlay(1), 'closed');
+    assert.equal(attached, false);
+  } finally {
+    delete globalThis.__mattepulp_overlay_controller__;
+    globalThis.window = oldWindow; globalThis.document = oldDocument;
+    Object.defineProperty(globalThis, 'location', {configurable: true, writable: true, value: oldLocation});
+  }
+});
+
+test('Approved click-only plan: toolbar entry uses only the tab id and targets one document', {timeout: 1000}, async () => {
+  let click;
+  const calls = [];
+  let finish;
+  const completed = new Promise(resolve => { finish = resolve; });
+  const original = globalThis.chrome;
+  globalThis.chrome = new Proxy({
+    action: {onClicked: {addListener(fn) { click = fn; }}, setBadgeText: async value => calls.push(['badge', value]), setTitle: async value => { calls.push(['title', value]); finish(); }},
+    scripting: {executeScript: async request => {
+      calls.push(['script', request]);
+      if (calls.filter(([kind]) => kind === 'script').length === 1) return [{documentId: 'document-1', result: 'prepared'}];
+      if (calls.filter(([kind]) => kind === 'script').length === 2) return [{result: true}];
+      return [{result: true}];
+    }}
+  }, {get(target, key) { if (!(key in target)) throw Error(`unexpected Chrome API ${String(key)}`); return target[key]; }});
+  try {
+    await import('./background.js');
+    assert.deepEqual(calls, [], 'Installation alone must not inject or update a page');
+    const tab = new Proxy({id: 42}, {get(target, key) { if (key !== 'id') throw Error(`unexpected tab property ${String(key)}`); return target[key]; }});
+    click(tab);
+    await completed;
+    const scripts = calls.filter(([kind]) => kind === 'script').map(([, value]) => value);
+    assert.equal(scripts.length, 3);
+    assert.deepEqual(scripts[0].target, {tabId: 42, frameIds: [0]});
+    assert.deepEqual(scripts[1].target, {tabId: 42, documentIds: ['document-1']});
+    assert.deepEqual(scripts[2].target, {tabId: 42, documentIds: ['document-1']});
+    assert.equal(calls.find(([kind]) => kind === 'badge')[1].text, '');
+    const savedImage = globalThis.Image;
+    const savedLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+    try {
+      Object.defineProperty(globalThis, 'location', {configurable: true, get() { throw Error('unexpected address access'); }});
+      globalThis.Image = class { set src(value) { this.onload(); } };
+      assert.equal(await scripts[1].func(...scripts[1].args), true);
+    } finally {
+      globalThis.Image = savedImage;
+      if (savedLocation) Object.defineProperty(globalThis, 'location', savedLocation);
+      else delete globalThis.location;
+    }
+  } finally { globalThis.chrome = original; }
+});

@@ -10,7 +10,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Chrome extension URL rules
+      - name: Chrome extension click behavior
         run: npm --prefix extension test
       - name: Rust checks and Windows release build
         shell: pwsh

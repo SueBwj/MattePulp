@@ -14,10 +14,6 @@ RUNTIME_FILES = (
     ICON,
     "manifest.json",
     "overlay.js",
-    "popup.css",
-    "popup.html",
-    "popup.js",
-    "rules.js",
     "texture.js",
 )
 
