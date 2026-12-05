@@ -6,7 +6,7 @@ The Mac app is a Swift/AppKit menu bar process. `build-macos.sh` runs the existi
 
 The Tone menu saves an independent `tone` setting. The shared Rust color transform runs when macOS loads the selected texture and tone, keeping only that combination's 16 slider levels in memory and using the same 64 bundled base tiles. Files from older installs open in Original tone.
 
-See the [main README](../README.en.md#macos-apple-silicon) for build and launch instructions. Local execution evidence below is for macOS 26.4.1 only; Intel and universal binaries are not produced.
+See the [main README](../README.md#macos-apple-silicon) for build and launch instructions. Local execution evidence below is for macOS 26.4.1 only; Intel and universal binaries are not produced.
 
 `CARGO_TARGET_DIR` and `CLANG_MODULE_CACHE_PATH` can point to reusable build caches. The build applies only an ad-hoc integrity signature, verified with `codesign --verify --strict`. It does not use a signing identity, request certificates, notarize, publish, install to Applications, or add a login item. Downloaded copies may be blocked by Gatekeeper; this build does not bypass that protection. A distributable Developer ID/notarization process is separate work.
 
