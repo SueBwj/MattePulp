@@ -10,7 +10,7 @@ A lightweight, click-through paper-texture overlay for Windows and macOS.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-lightgrey.svg)](#download)
-[![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases)](https://github.com/SueBwj/MattePulp/releases)
+[![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases&filter=v*)](https://github.com/SueBwj/MattePulp/releases)
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -40,6 +40,10 @@ A lightweight, click-through paper-texture overlay for Windows and macOS.
 | macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
 
 > **Note:** Prebuilt packages may lag behind `main` (build from source for the latest features such as tones, scheduling, and the macOS intensity slider). macOS builds are ad-hoc signed and not notarized.
+
+### Chrome extension
+
+On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.3` and select `MattePulp-Chrome-v0.1.3.zip` under Assets, not `Source code (zip)`. If that asset is not listed yet, it is not available to download from this page. Extract the ZIP before loading it in Chrome; see the [installation guide](extension/README.md).
 
 ## Usage
 
