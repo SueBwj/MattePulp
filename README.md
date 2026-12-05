@@ -30,7 +30,7 @@ A lightweight, click-through paper-texture overlay for Windows and macOS.
 - **Smart Automation** — Supports quick snooze, per-app exclusion, launch at login, and automatic **Schedule & Sunset** rules (24-hour local schedule or solar sunset-to-sunrise based on coordinates).
 - **Privacy-First & Native** — Built with native Windows (Rust / Win32) and macOS (AppKit) APIs. No Accessibility or Screen Recording permissions required on macOS.
 - **Bilingual UI** — Follows your system language by default, with manual switching between English and Simplified Chinese.
-- **Optional Chrome Extension** — Apply *Classic Matte* to selected HTTPS pages on demand without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
+- **Optional Chrome Extension** — Apply *Classic Matte* to the current page with a click without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
 
 ## Download
 
