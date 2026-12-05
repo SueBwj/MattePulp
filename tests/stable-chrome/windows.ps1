@@ -20,6 +20,30 @@ public static class NativeDialog {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr size, string text);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr size, StringBuilder text);
+    private delegate bool ChildWindow(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, ChildWindow read, IntPtr state);
+    public static IntPtr FolderEdit(IntPtr dialog, int buttonTop) {
+        IntPtr found = IntPtr.Zero;
+        int bottom = int.MinValue;
+        EnumChildWindows(dialog, (window, state) => {
+            var name = new StringBuilder(100);
+            GetClassName(window, name, name.Capacity);
+            Rect bounds;
+            if (name.ToString() == "Edit" && IsWindowVisible(window) && IsWindowEnabled(window) &&
+                GetWindowRect(window, out bounds) && bounds.Bottom <= buttonTop && bounds.Bottom > bottom) {
+                bottom = bounds.Bottom;
+                found = window;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -114,27 +138,30 @@ switch ($Action) {
         'Observed the isolated Chrome native folder dialog (#32770).'
     }
     'choose' {
-        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
         $handle = Wait-BrowserForeground $true
-        $panel = [Windows.Automation.AutomationElement]::FromHandle($handle)
-        $typeProperty = [Windows.Automation.AutomationElement]::ControlTypeProperty
-        $edits = $panel.FindAll([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.PropertyCondition]::new($typeProperty, [Windows.Automation.ControlType]::Edit))
-        $field = $edits | Where-Object { $_.Current.Name.TrimEnd(':') -eq 'Folder' } | Select-Object -First 1
-        if (-not $field) { throw 'Could not locate the native Folder field.' }
-        $field.SetFocus()
-        $edit = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-        $edit.SetValue($Value)
-        if ($edit.Current.Value -ne $Value) { throw 'The native Folder field did not accept the path.' }
+        [void][NativeDialog]::SetProcessDPIAware()
+        $select = [NativeDialog]::GetDlgItem($handle, 1)
+        $label = [Text.StringBuilder]::new(100)
+        [void][NativeDialog]::GetWindowText($select, $label, $label.Capacity)
+        $bounds = [NativeDialog+Rect]::new()
+        if ($label.ToString().Replace('&', '') -ne 'Select Folder' -or
+            -not [NativeDialog]::GetWindowRect($select, [ref]$bounds)) {
+            throw 'Could not locate the native Select Folder button.'
+        }
+        # The common dialog puts the Folder field nearest to the confirm button; Search is above the file list.
+        $field = [NativeDialog]::FolderEdit($handle, $bounds.Top)
+        if ($field -eq [IntPtr]::Zero) { throw 'Could not locate the native Folder field.' }
+        [void][NativeDialog]::SendMessage($field, 0x000C, [IntPtr]::Zero, $Value)
+        $text = [Text.StringBuilder]::new($Value.Length + 1)
+        [void][NativeDialog]::SendMessage($field, 0x000D, [IntPtr]$text.Capacity, $text)
+        if ($text.ToString() -ne $Value) { throw 'The native Folder field did not accept the path.' }
         Save-Picker $Capture
-        $buttonType = [Windows.Automation.PropertyCondition]::new($typeProperty, [Windows.Automation.ControlType]::Button)
-        $buttonName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Select Folder')
-        $select = $panel.FindFirst([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.AndCondition]::new($buttonType, $buttonName))
-        if (-not $select -or -not $select.Current.IsEnabled) { throw 'The native Select Folder button is not enabled.' }
-        $target = $select.GetClickablePoint()
-        if ((Get-BrowserForeground $true) -ne $handle) { throw 'The picker lost focus before confirmation.' }
-        if (-not [NativeDialog]::SetCursorPos([int]$target.X, [int]$target.Y)) { throw 'Could not move to Select Folder.' }
+        if ((Get-BrowserForeground $true) -ne $handle -or -not [NativeDialog]::IsWindowEnabled($select)) {
+            throw 'The picker lost focus or Select Folder is disabled.'
+        }
+        if (-not [NativeDialog]::SetCursorPos([int](($bounds.Left + $bounds.Right) / 2), [int](($bounds.Top + $bounds.Bottom) / 2))) {
+            throw 'Could not move to Select Folder.'
+        }
         [NativeDialog]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
         [NativeDialog]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
         [void](Wait-BrowserForeground $false)
