@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 5.1
 param([string]$Action, [string]$Target, [string]$Value, [string]$Capture)
 
 $ErrorActionPreference = 'Stop'
@@ -84,10 +84,16 @@ $enter = 0x0D
 switch ($Action) {
     'open' {
         if (-not $keyboard.AppActivate($browser.Id)) { throw 'Could not activate isolated Chrome.' }
-        [void](Wait-BrowserForeground $false)
-        Set-Clipboard -Value 'chrome://extensions/'
-        Press-Key $false 0x4C $ctrl
-        Press-Key $false 0x56 $ctrl
+        $handle = Wait-BrowserForeground $false
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+        $address = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Address and search bar'))
+        if (-not $address) { throw 'Could not locate the native Chrome address bar.' }
+        $address.SetFocus()
+        $edit = $address.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $edit.SetValue('chrome://extensions/')
+        if ($edit.Current.Value -ne 'chrome://extensions/') { throw 'The native address bar did not accept the extensions URL.' }
         Press-Key $false $enter
     }
     'tab' { Press-Key $false 0x09 }

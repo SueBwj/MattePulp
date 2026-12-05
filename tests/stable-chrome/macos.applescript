@@ -93,10 +93,14 @@ end folderPanel
 
 on hasFolderSuggestion(navigationSheet, folderName)
     tell application "System Events"
-        repeat with candidate in entire contents of navigationSheet
-            if role of candidate is "AXStaticText" then
-                if (value of candidate as text) ends with folderName then return true
-                if (value of candidate as text) ends with (folderName & "/") then return true
+        set chooserContents to entire contents of navigationSheet
+        repeat with chooserEntry in chooserContents
+            set chooserElement to contents of chooserEntry
+            if role of chooserElement is "AXStaticText" then
+                set chooserText to value of chooserElement
+                if chooserText is not missing value then
+                    if chooserText ends with folderName or chooserText ends with (folderName & "/") then return true
+                end if
             end if
         end repeat
     end tell

@@ -25,7 +25,7 @@ const chrome = mac ? `${macBundle}/Contents/MacOS/Google Chrome`
   : path.join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe');
 const version = mac
   ? (await exec('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', `${macBundle}/Contents/Info.plist`])).stdout.trim()
-  : (await exec('pwsh', ['-NoProfile', '-File', path.join(here, 'windows.ps1'), 'version', chrome])).stdout.trim();
+  : (await exec('powershell.exe', ['-NoProfile', '-File', path.join(here, 'windows.ps1'), 'version', chrome])).stdout.trim();
 if (mac) {
   const { stdout } = await exec('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', `${macBundle}/Contents/Info.plist`]);
   assert.equal(stdout.trim(), 'com.google.Chrome', 'Use normal Google Chrome, not Chrome for Testing.');
@@ -45,7 +45,7 @@ async function until(label, read, ms = 10000) {
 }
 
 function native(action, argument = '', detail = '') {
-  const program = mac ? 'osascript' : 'pwsh';
+  const program = mac ? 'osascript' : 'powershell.exe';
   const args = mac ? [path.join(here, 'macos.applescript')] : ['-NoProfile', '-File', path.join(here, 'windows.ps1')];
   return exec(program, [...args, action, String(browser.pid), argument, detail], { timeout: 16000 })
     .then(({ stdout }) => stdout.trim());
@@ -132,7 +132,8 @@ const root = await mkdtemp(path.join(tmpdir(), 'mattepulp-stable-chrome-'));
 const profile = path.join(root, 'profile');
 const browser = spawn(chrome, [
   `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-  '--disable-sync', '--lang=en-US', '--remote-debugging-port=0', ...(mac ? ['--use-mock-keychain'] : []), 'about:blank',
+  '--disable-sync', '--lang=en-US', '--remote-debugging-port=0',
+  ...(mac ? ['--use-mock-keychain'] : ['--force-renderer-accessibility']), 'about:blank',
 ], { stdio: 'ignore' });
 const exited = new Promise((resolve, reject) => {
   browser.once('exit', resolve);
