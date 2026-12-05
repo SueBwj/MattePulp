@@ -30,6 +30,8 @@ on run argv
             keystroke "l" using command down
             keystroke "https://example.com/"
             key code 36
+            delay 1
+            do shell script "/usr/sbin/screencapture -x " & quoted form of capturePath
         else if operation is "toolbar" then
             my clickMattePulpAction(chromeProcess, capturePath)
         else if operation is "tab" then

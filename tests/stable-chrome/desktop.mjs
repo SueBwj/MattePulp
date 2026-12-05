@@ -206,9 +206,16 @@ try {
   await savePage(page, 'extension-enabled.png');
   console.log(`Native folder selection returned; ${installed.name} ${installed.version} is enabled.`);
   if (verifyToolbar) {
-    await native('public');
-    await until('the public test page', async () => (await listTargets()).some(tab => tab.url === 'https://example.com/'));
-    const pageTarget = (await listTargets()).find(tab => tab.url === 'https://example.com/');
+    console.log(await native('public', '', path.join(evidence, 'chrome-public-navigation.png')));
+    const pageTarget = await until('the public test page', async () => (await listTargets()).find(tab => {
+      try { return new URL(tab.url).hostname === 'example.com'; } catch { return false; }
+    })).catch(async error => {
+      const origins = (await listTargets()).map(tab => {
+        try { const url = new URL(tab.url); return `${tab.type}: ${url.protocol}//${url.host}`; } catch { return `${tab.type}: browser-internal page`; }
+      });
+      console.log('Chrome tab origins after native address-bar input:', origins);
+      throw error;
+    });
     page.close();
     page = await connect(pageTarget.webSocketDebuggerUrl);
     await until('the rendered public test page', async () => {
