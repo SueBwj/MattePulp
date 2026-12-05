@@ -13,6 +13,7 @@ const mac = process.platform === 'darwin';
 const extensions = 'chrome://extensions/';
 const [directory, evidenceDirectory, ...options] = process.argv.slice(2);
 const verifyToolbar = options.includes('--verify-toolbar');
+const skipToolbarClick = options.includes('--skip-toolbar-click');
 assert(directory && evidenceDirectory, 'Usage: node desktop.mjs UNPACKED_DIRECTORY EVIDENCE_DIRECTORY [--verify-toolbar]');
 assert(mac || process.platform === 'win32', 'Use an interactive macOS or Windows desktop.');
 const unpacked = path.resolve(directory);
@@ -220,9 +221,10 @@ try {
     });
     assert.equal(initialLayer.result.value, false, 'The public page must start without the paper layer.');
     await savePage(page, 'public-page-before.png');
-    console.log(await native('toolbar', '', path.join(evidence, 'chrome-toolbar-click.png')));
+    if (skipToolbarClick) console.log('Skipping the native toolbar click for the negative check.');
+    else console.log(await native('toolbar', '', path.join(evidence, 'chrome-toolbar-click.png')));
     const visible = await page.read('Runtime.evaluate', {
-      expression: `new Promise((resolve, reject) => { const shown = () => Array.from(document.documentElement.children).some(element => element.getAttribute('aria-hidden') === 'true' && element.style.position === 'fixed' && element.style.pointerEvents === 'none'); if (shown()) return resolve(true); const observer = new MutationObserver(() => { if (shown()) { observer.disconnect(); clearTimeout(timer); resolve(true); } }); observer.observe(document.documentElement, {childList: true}); const timer = setTimeout(() => { observer.disconnect(); reject(new Error('The toolbar click did not show the paper layer.')); }, 10000); })`,
+      expression: `new Promise((resolve, reject) => { const shown = () => Array.from(document.documentElement.children).some(element => element.getAttribute('aria-hidden') === 'true' && element.style.position === 'fixed' && element.style.pointerEvents === 'none'); if (shown()) return resolve(true); const observer = new MutationObserver(() => { if (shown()) { observer.disconnect(); clearTimeout(timer); resolve(true); } }); observer.observe(document.documentElement, {childList: true}); const timer = setTimeout(() => { observer.disconnect(); resolve(false); }, 10000); })`,
       awaitPromise: true,
       returnByValue: true,
     });

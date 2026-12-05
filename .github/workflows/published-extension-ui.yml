@@ -36,6 +36,19 @@ jobs:
           unzip -q "$archive" -d "$RUNNER_TEMP/published-extension"
           test -f "$RUNNER_TEMP/published-extension/manifest.json"
           printf 'Anonymous download and ZIP integrity passed.\n'
+      - name: Confirm the UI check rejects a missing toolbar click
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/published-extension-evidence/negative-no-click"
+          mkdir -p "$evidence"
+          if node tests/stable-chrome/desktop.mjs "$RUNNER_TEMP/published-extension" "$evidence" --verify-toolbar --skip-toolbar-click > "$evidence/no-click.log" 2>&1; then
+            cat "$evidence/no-click.log"
+            echo 'The no-click case unexpectedly passed.'
+            exit 1
+          fi
+          cat "$evidence/no-click.log"
+          grep -F 'AssertionError [ERR_ASSERTION]: The native toolbar click must show the paper layer.' "$evidence/no-click.log"
       - name: Load the downloaded package and click its toolbar action in normal Chrome
         shell: bash
         run: |
