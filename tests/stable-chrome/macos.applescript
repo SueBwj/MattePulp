@@ -58,8 +58,7 @@ on run argv
                 delay 0.1
             end repeat
             if (count of sheets of panel) is not 0 then error "Go to Folder did not close."
-            set confirm to first button of panel whose name is "Select" or name is "Open" or name is "Choose"
-            click confirm
+            click button "Select" of panel
         else
             error "Unknown native operation: " & operation
         end if

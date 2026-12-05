@@ -140,7 +140,8 @@ let page;
 try {
   const port = await until('the isolated browser startup', async () => {
     const file = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(error => {
-      if (error.code !== 'ENOENT') throw error;
+      // Windows can expose the port file while Chrome still holds its write handle.
+      if (error.code !== 'ENOENT' && !(process.platform === 'win32' && error.code === 'EBUSY')) throw error;
     });
     return Number(file?.split('\n')[0]);
   });
