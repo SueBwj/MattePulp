@@ -33,7 +33,13 @@ export async function toggleOverlay(textureData) {
       const finish = value => { clearTimeout(timer); cancelAnimationFrame(frame); remove.cancel = undefined; resolve(value); };
       const timer = setTimeout(() => finish(false), 5000);
       remove.cancel = () => finish(false);
-      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => finish(host.isConnected && image.offsetWidth === 512 && image.offsetHeight === 512)); });
+      const check = () => {
+        if (!host.isConnected) return finish(false);
+        const width = image.offsetWidth, height = image.offsetHeight;
+        if (width && height) return finish(width === 512 && height === 512);
+        frame = requestAnimationFrame(check);
+      };
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(check); });
     });
     host.remove();
     remove.probe = undefined;

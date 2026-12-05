@@ -10,10 +10,11 @@ test('Approved single isolated action: toggling, committed navigation and cancel
   const navigation = new Proxy({addEventListener:(name,fn)=>listeners.set('nav:'+name,fn),removeEventListener:name=>listeners.delete('nav:'+name)}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
   globalThis.window = new Proxy({navigation,addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
   Object.defineProperty(globalThis,'location',{configurable:true,get:forbidden});
-  let nodes = new Set(), allowed = true, defer = false, frames = [], probes = 0;
-  globalThis.requestAnimationFrame = fn => { if (defer) frames.push(fn); else queueMicrotask(fn); return frames.length; };
-  globalThis.cancelAnimationFrame = () => {};
-  const make = tag => ({tag,style:{},setAttribute() {},get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return allowed ? 512 : 0; },get offsetHeight() { return allowed ? 512 : 0; }});
+  let nodes = new Set(), defer = false, frameId = 0, probes = 0;
+  const frames = new Map();
+  globalThis.requestAnimationFrame = fn => { const id = ++frameId; frames.set(id, fn); if (!defer) queueMicrotask(() => { if (frames.delete(id)) fn(); }); return id; };
+  globalThis.cancelAnimationFrame = id => frames.delete(id);
+  const make = tag => ({tag,style:{},setAttribute() {},get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return 512; },get offsetHeight() { return 512; }});
   globalThis.document = new Proxy({createElement:make,documentElement:{append(node) { nodes.add(node); }}}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
   const event = type => new Proxy({navigationType:type},{get(target,key) { if (key !== 'navigationType') return forbidden(); return target[key]; }});
   try {
@@ -21,8 +22,7 @@ test('Approved single isolated action: toggling, committed navigation and cancel
     assert.equal(nodes.size,1);
     listeners.get('nav:currententrychange')(event(null)); assert.equal(nodes.size,1);
     listeners.get('nav:currententrychange')(event('push')); assert.equal(nodes.size,0);
-    allowed = false; assert.equal(await toggleOverlay(textureData),'failed'); assert.equal(nodes.size,0);
-    allowed = true; assert.equal(await toggleOverlay(textureData),'shown');
+    assert.equal(await toggleOverlay(textureData),'shown');
     const beforeClose = probes;
     assert.equal(await toggleOverlay(textureData),'closed'); assert.equal(probes,beforeClose); assert.equal(nodes.size,0);
     assert.equal(await toggleOverlay(textureData),'shown');
@@ -32,6 +32,11 @@ test('Approved single isolated action: toggling, committed navigation and cancel
     const opening = toggleOverlay(textureData);
     listeners.get('pagehide')();
     assert.equal(await opening,'cancelled'); assert.equal(nodes.size,0);
+    const firstClick = toggleOverlay(textureData);
+    const beforeSecondClick = probes;
+    assert.equal(await toggleOverlay(textureData),'closed');
+    assert.equal(await firstClick,'cancelled');
+    assert.equal(nodes.size,0); assert.equal(probes,beforeSecondClick); assert.equal(frames.size,0);
   } finally {
     delete globalThis.__mattepulp_overlay_controller__;
     globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel;
@@ -63,7 +68,7 @@ for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: fai
   globalThis.requestAnimationFrame = fn => { queueMicrotask(fn); return 1; };
   globalThis.cancelAnimationFrame = () => {};
   globalThis.document = {
-    createElement: tag => ({style:{},setAttribute() { this.layer = true; },get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return failing && failedStage === 'probe' ? 0 : 512; },get offsetHeight() { return failing && failedStage === 'probe' ? 0 : 512; }}),
+    createElement: tag => ({style:{},setAttribute() { this.layer = true; },get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return failing && failedStage === 'probe' ? 32 : 512; },get offsetHeight() { return failing && failedStage === 'probe' ? 32 : 512; }}),
     documentElement: {append(node) { if (failing && failedStage === 'draw' && node.layer) throw Error('draw blocked'); nodes.add(node); }}
   };
   try {
@@ -81,5 +86,40 @@ for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: fai
   } finally {
     delete globalThis.__mattepulp_overlay_controller__;
     globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel;
+  }
+});
+
+for (const outcome of ['delayed texture', 'deadline']) test(`Approved real CSP reporting: ${outcome} keeps the same document action pending until resolved`, async () => {
+  const saved = {window:globalThis.window, document:globalThis.document, raf:globalThis.requestAnimationFrame, cancel:globalThis.cancelAnimationFrame, timeout:globalThis.setTimeout, clear:globalThis.clearTimeout};
+  const nodes = new Set(), frames = new Map();
+  let id = 0, timer, ready = false, completed = false;
+  globalThis.window = {navigation:{addEventListener() {},removeEventListener() {}},addEventListener() {},removeEventListener() {}};
+  globalThis.requestAnimationFrame = fn => { frames.set(++id,fn); return id; };
+  globalThis.cancelAnimationFrame = frame => frames.delete(frame);
+  globalThis.setTimeout = fn => { timer=fn; return 1; };
+  globalThis.clearTimeout = () => { timer=undefined; };
+  globalThis.document = {createElement:() => ({style:{},setAttribute() {},get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { return {append() {}}; },get offsetWidth() { return ready ? 512 : 0; },get offsetHeight() { return ready ? 512 : 0; }}),documentElement:{append(node) { nodes.add(node); }}};
+  const frame = () => { const [frameId, fn] = frames.entries().next().value; frames.delete(frameId); fn(); };
+  try {
+    const pending = toggleOverlay(textureData).then(result => { completed=true; return result; });
+    frame(); frame();
+    await Promise.resolve();
+    assert.equal(completed,false, 'An unloaded image must not be reported as blocked');
+    assert.equal(nodes.size,1);
+    if (outcome === 'delayed texture') {
+      ready=true; frame();
+      assert.equal(await pending,'shown');
+      assert.equal(nodes.size,1);
+      assert.equal(await toggleOverlay(textureData),'closed');
+    } else {
+      timer();
+      assert.equal(await pending,'failed');
+    }
+    assert.equal(nodes.size,0);
+    assert.equal(frames.size,0);
+    assert.equal(timer,undefined);
+  } finally {
+    delete globalThis.__mattepulp_overlay_controller__;
+    globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel; globalThis.setTimeout=saved.timeout; globalThis.clearTimeout=saved.clear;
   }
 });
