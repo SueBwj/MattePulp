@@ -20,18 +20,18 @@ on run argv
                 delay 0.1
             end repeat
             if (count of windows of chromeProcess) is 0 then error "Isolated Chrome has no window."
+        else if operation is "capture" then
+            repeat 40 times
+                if (frontmost of chromeProcess) then exit repeat
+                delay 0.1
+            end repeat
         end if
         if not (frontmost of chromeProcess) then error "Isolated Chrome is not frontmost; no keys were sent."
         if operation is "open" then
             keystroke "l" using command down
             keystroke "chrome://extensions/"
             key code 36
-        else if operation is "public" then
-            set the clipboard to "https://example.com/"
-            keystroke "l" using command down
-            keystroke "v" using command down
-            key code 36
-            delay 2
+        else if operation is "capture" then
             my captureWindow(chromeProcess, capturePath)
         else if operation is "toolbar" then
             my clickMattePulpAction(chromeProcess, capturePath)

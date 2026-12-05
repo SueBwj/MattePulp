@@ -206,7 +206,8 @@ try {
   await savePage(page, 'extension-enabled.png');
   console.log(`Native folder selection returned; ${installed.name} ${installed.version} is enabled.`);
   if (verifyToolbar) {
-    console.log(await native('public', '', path.join(evidence, 'chrome-public-navigation.png')));
+    await exec('/usr/bin/open', ['-a', macBundle, 'https://example.com/']);
+    console.log(await native('capture', '', path.join(evidence, 'chrome-public-navigation.png')));
     const pageTarget = await until('the public test page', async () => (await listTargets()).find(tab => {
       try { return new URL(tab.url).hostname === 'example.com'; } catch { return false; }
     })).catch(async error => {
