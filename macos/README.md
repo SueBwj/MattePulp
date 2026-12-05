@@ -30,7 +30,7 @@ The panels request all Spaces and fullscreen auxiliary behavior, with `canJoinAl
 
 ## Validation and limits
 
-`test-macos.sh BUILD_OUTPUT_DIRECTORY` compiles production Swift sources into a behavioral test executable, runs Rust texture tests and lint, then starts and exits the actual packaged app. It keeps settings in a temporary directory. `--fixtures-only` runs the offscreen checks, including the native tone menu actions and light and dark texture composites under `BUILD_OUTPUT_DIRECTORY/test-results`, without presenting the app or inspecting the desktop.
+`test-macos.sh BUILD_OUTPUT_DIRECTORY` compiles production Swift sources into a behavioral test executable, runs Rust texture tests and lint, then starts and exits the actual packaged app. It keeps settings in a temporary directory. The slider journey computes drag coordinates from the native track and knob width, and rejects drags that send no horizontal movement. `--fixtures-only` runs the offscreen checks, including the native tone menu actions and light and dark texture composites under `BUILD_OUTPUT_DIRECTORY/test-results`, without presenting the app or inspecting the desktop.
 
 Observed on an Apple Silicon Mac running macOS 26.4.1, Swift 6.3.3 and Rust 1.100.0:
 
