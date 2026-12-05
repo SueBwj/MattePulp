@@ -1,23 +1,22 @@
 export function prepareOverlay(token) {
   const key = '__mattepulp_overlay_controller__';
   if (globalThis[key]) {
+    const visible = !globalThis[key].layer || globalThis[key].layer.isConnected;
     globalThis[key]();
-    return 'closed';
+    if (visible) return 'closed';
   }
   const remove = () => {
-    window.removeEventListener('popstate', remove);
-    window.removeEventListener('hashchange', remove);
+    if (window.navigation) window.navigation.removeEventListener('currententrychange', remove);
+    else { window.removeEventListener('popstate', remove); window.removeEventListener('hashchange', remove); }
     window.removeEventListener('pagehide', remove);
-    if (window.navigation) window.navigation.removeEventListener('navigate', remove);
     if (remove.layer) remove.layer.remove();
     if (globalThis[key] === remove) delete globalThis[key];
   };
   remove.token = token;
   globalThis[key] = remove;
-  window.addEventListener('popstate', remove);
-  window.addEventListener('hashchange', remove);
+  if (window.navigation) window.navigation.addEventListener('currententrychange', remove);
+  else { window.addEventListener('popstate', remove); window.addEventListener('hashchange', remove); }
   window.addEventListener('pagehide', remove);
-  if (window.navigation) window.navigation.addEventListener('navigate', remove);
   return 'prepared';
 }
 
@@ -31,4 +30,9 @@ export function showOverlay(token, allowed, textureData) {
   remove.layer = layer;
   document.documentElement.append(layer);
   return true;
+}
+
+export function discardOverlay(token) {
+  const remove = globalThis.__mattepulp_overlay_controller__;
+  if (remove && remove.token === token) remove();
 }

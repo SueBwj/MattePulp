@@ -21,7 +21,7 @@ python3 extension/package_upload.py "$(git rev-parse HEAD)" MattePulp-Chrome.zip
 unzip -t MattePulp-Chrome.zip
 ```
 
-命令只读取该提交中的白名单运行文件与仓库根目录的 MIT `LICENSE`，不读取未提交的改动。同一提交重复构建得到相同字节。记录扩展版本、提交 ID 和 SHA-256，并在隔离 Chrome 中从这个 ZIP 的解包目录复验。送审时使用通过复验的同一个 ZIP，而不是源码压缩包。
+命令只支持采用点击触发清单及当前白名单依赖的提交；旧规则版提交会被拒绝。命令只读取该提交中的白名单运行文件与仓库根目录的 MIT `LICENSE`，不读取未提交的改动。同一提交重复构建得到相同字节。记录扩展版本、提交 ID 和 SHA-256，并在隔离 Chrome 中从这个 ZIP 的解包目录复验。送审时使用通过复验的同一个 ZIP，而不是源码压缩包。
 
 `icon-128.png` 沿用项目的 `assets/app-icon.png`，图案缩放为 96×96，在 128×128 的透明画布上居中。
 

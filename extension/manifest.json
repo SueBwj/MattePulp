@@ -16,5 +16,6 @@
   },
   "action": {
     "default_title": "MattePulp"
-  }
+  },
+  "minimum_chrome_version": "106"
 }

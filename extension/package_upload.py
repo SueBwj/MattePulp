@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -36,6 +37,15 @@ def main():
             parser.error(f"manifest.json must declare {ICON} as the 128×128 icon")
         for name in RUNTIME_FILES:
             files[name] = manifest_bytes if name == "manifest.json" else git("show", f"{commit}:extension/{name}")
+        if (manifest.get("options_page") or manifest.get("options_ui") or manifest.get("content_scripts")
+                or manifest.get("permissions") != ["activeTab", "scripting"]
+                or manifest.get("background", {}).get("service_worker") != "background.js"):
+            parser.error("revision is incompatible with the click-only package whitelist")
+        for name in ("background.js", "overlay.js", "texture.js"):
+            source = files[name].decode("utf-8")
+            for dependency in re.findall(r"(?:from\s*|import\s*)[\"']([^\"']+)[\"']", source):
+                if not dependency.startswith("./") or dependency[2:] not in RUNTIME_FILES:
+                    parser.error(f"{name} imports a file outside the package whitelist")
     except subprocess.CalledProcessError:
         parser.error("could not read the requested commit or all required files")
 

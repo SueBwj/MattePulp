@@ -1,24 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareOverlay, showOverlay} from './overlay.js';
+import {prepareOverlay, showOverlay, discardOverlay} from './overlay.js';
 import {textureData} from './texture.js';
 
 test('Approved click-only plan: navigation clears paper without reading an address', () => {
   const listeners = new Map();
   const forbidden = () => { throw Error('unexpected address access'); };
   const oldWindow = globalThis.window, oldDocument = globalThis.document, oldLocation = globalThis.location;
-  const navigation = {addEventListener: (name, fn) => listeners.set('nav:' + name, fn), removeEventListener: name => listeners.delete('nav:' + name)};
-  globalThis.window = {navigation, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name)};
+  const navigation = new Proxy({addEventListener: (name, fn) => listeners.set('nav:' + name, fn), removeEventListener: name => listeners.delete('nav:' + name)}, {get(target, key) { if (!(key in target)) return forbidden(); return target[key]; }});
+  globalThis.window = new Proxy({navigation, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name)}, {get(target, key) { if (!(key in target)) return forbidden(); return target[key]; }});
   Object.defineProperty(globalThis, 'location', {configurable: true, get: forbidden});
   let attached = false;
-  globalThis.document = new Proxy({createElement: () => ({setAttribute() {}, style: {}, remove() { attached = false; }}), documentElement: {append() { attached = true; }}}, {
+  globalThis.document = new Proxy({createElement: () => ({setAttribute() {}, style: {}, get isConnected() { return attached; }, remove() { attached = false; }}), documentElement: {append() { attached = true; }}}, {
     get(target, key) { if (!(key in target)) return forbidden(); return target[key]; }
   });
   try {
     assert.equal(prepareOverlay(1), 'prepared');
     assert.equal(showOverlay(1, true, textureData), true);
     assert.equal(attached, true);
-    listeners.get('nav:navigate')();
+    assert.equal(listeners.has('nav:navigate'), false);
+    const event = new Proxy({}, {get() { return forbidden(); }});
+    listeners.get('nav:currententrychange')(event);
     assert.equal(attached, false);
     assert.equal(showOverlay(1, true, textureData), false);
     assert.equal(prepareOverlay(1), 'prepared');
@@ -28,7 +30,11 @@ test('Approved click-only plan: navigation clears paper without reading an addre
     assert.equal(showOverlay(3, false, ''), false);
     assert.equal(prepareOverlay(1), 'prepared');
     assert.equal(showOverlay(1, true, textureData), true);
-    assert.equal(prepareOverlay(1), 'closed');
+    attached = false;
+    assert.equal(prepareOverlay(4), 'prepared');
+    discardOverlay(1);
+    assert.equal(showOverlay(4, true, textureData), true);
+    assert.equal(prepareOverlay(4), 'closed');
     assert.equal(attached, false);
   } finally {
     delete globalThis.__mattepulp_overlay_controller__;
@@ -68,12 +74,46 @@ test('Approved click-only plan: toolbar entry uses only the tab id and targets o
     const savedLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
     try {
       Object.defineProperty(globalThis, 'location', {configurable: true, get() { throw Error('unexpected address access'); }});
-      globalThis.Image = class { set src(value) { this.onload(); } };
+      let supplied;
+      globalThis.Image = class { set src(value) { supplied = value; this.onload(); } };
       assert.equal(await scripts[1].func(...scripts[1].args), true);
+      assert.equal(supplied, textureData);
+      globalThis.Image = class { set src(value) { supplied = value; this.onerror(); } };
+      assert.equal(await scripts[1].func(...scripts[1].args), false);
+      assert.equal(supplied, textureData);
     } finally {
       globalThis.Image = savedImage;
       if (savedLocation) Object.defineProperty(globalThis, 'location', savedLocation);
       else delete globalThis.location;
     }
   } finally { globalThis.chrome = original; }
+});
+
+for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: failed ${failedStage} clears its document preparation before retry`, {timeout: 1000}, async () => {
+  const saved = globalThis.chrome;
+  const calls = [], titles = [];
+  let finish;
+  let completed = new Promise(resolve => { finish = resolve; });
+  let fail = true;
+  globalThis.chrome = {
+    action: {onClicked: {addListener(fn) { globalThis.__testClick = fn; }}, setBadgeText: async () => {}, setTitle: async value => { titles.push(value.title); finish(); }},
+    scripting: {executeScript: async request => {
+      calls.push(request);
+      if (request.func.name === 'prepareOverlay') return [{documentId:'document-1', result:'prepared'}];
+      if (request.func.name === 'discardOverlay') return [{result:undefined}];
+      if (fail && (failedStage === 'probe' ? request.world === 'MAIN' : request.func.name === 'showOverlay')) { fail = false; throw Error('blocked'); }
+      return [{result:true}];
+    }}
+  };
+  try {
+    await import(`./background.js?failure-test-${failedStage}`);
+    globalThis.__testClick({id:42}); await completed;
+    assert.equal(titles[0], '无法在此网页显示纸层。');
+    const cleanup = calls.find(request => request.func.name === 'discardOverlay');
+    assert.deepEqual(cleanup.target, {tabId:42, documentIds:['document-1']});
+    assert.deepEqual(cleanup.args, calls[0].args);
+    completed = new Promise(resolve => { finish = resolve; });
+    globalThis.__testClick({id:42}); await completed;
+    assert.match(titles[1], /已显示/);
+  } finally { delete globalThis.__testClick; globalThis.chrome = saved; }
 });

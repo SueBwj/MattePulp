@@ -1,5 +1,5 @@
 import {textureData} from './texture.js';
-import {prepareOverlay, showOverlay} from './overlay.js';
+import {prepareOverlay, showOverlay, discardOverlay} from './overlay.js';
 
 let nextAction = 0;
 const latest = new Map();
@@ -10,19 +10,25 @@ async function toggle(tabId, token) {
   });
   if (prepared.result === 'closed') return '已关闭当前页纸层。';
   const target = {tabId, documentIds: [prepared.documentId]};
-  const [probe] = await chrome.scripting.executeScript({
-    target, world: 'MAIN', args: [textureData],
-    func: texture => new Promise(resolve => {
-      const image = new Image();
-      image.onload = () => resolve(true);
-      image.onerror = () => resolve(false);
-      image.src = texture;
-    })
-  });
-  const [result] = await chrome.scripting.executeScript({
-    target, func: showOverlay, args: [token, probe.result, textureData]
-  });
-  if (!result.result) throw new Error('Paper unavailable');
+  try {
+    const [probe] = await chrome.scripting.executeScript({
+      target, world: 'MAIN', args: [textureData],
+      func: texture => new Promise(resolve => {
+        const image = new Image();
+        image.onload = () => resolve(true);
+        image.onerror = () => resolve(false);
+        image.src = texture;
+      })
+    });
+    const [result] = await chrome.scripting.executeScript({
+      target, func: showOverlay, args: [token, probe.result, textureData]
+    });
+    if (!result.result) throw new Error('Paper unavailable');
+  } catch (error) {
+    try { await chrome.scripting.executeScript({target, func: discardOverlay, args: [token]}); }
+    catch { /* The original document may already be gone. */ }
+    throw error;
+  }
   return '已显示当前页纸层。刷新或离开页面后需重新点击。';
 }
 

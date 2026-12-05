@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, rm, writeFile, mkdir} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile, mkdir, readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import assert from 'node:assert/strict';
@@ -14,9 +14,9 @@ const profile = await mkdtemp(join(tmpdir(), 'mattepulp-extension-'));
 await mkdir(evidence, {recursive:true});
 let child, browser, browserHttp;
 
-async function startChrome() {
+async function startChrome(restore = false) {
   const display = process.env.MATTEPULP_HEADLESS ? '--headless=new' : '--start-maximized';
-  child = spawn(chrome, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync', '--enable-unsafe-extension-debugging', '--remote-debugging-port=0', display, 'about:blank'], {stdio:['ignore','ignore','pipe']});
+  child = spawn(chrome, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync', '--enable-unsafe-extension-debugging', '--remote-debugging-port=0', display, ...(restore ? ['--restore-last-session'] : ['about:blank'])], {stdio:['ignore','ignore','pipe']});
   let output = '';
   const ws = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Chrome did not expose a debugging endpoint')), 20000);
@@ -61,7 +61,7 @@ async function connect(url) {
   };
   return {
     event: name => new Promise(resolve => events.set(name, resolve)),
-    call: (method, params = {}) => new Promise((resolve, reject) => { const id = ++next; pending.set(id, [resolve, reject]); socket.send(JSON.stringify({id, method, params})); }),
+    call: (method, params = {}, sessionId) => new Promise((resolve, reject) => { const id = ++next; pending.set(id, [resolve, reject]); socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})})); }),
     close: () => socket.close()
   };
 }
@@ -118,10 +118,15 @@ try {
   await paperAction(extension.id);
   assert.equal(await shown, true);
   await snap(reader.page, 'after.png');
-  assert.equal(await evalIn(reader.page, `getComputedStyle(document.elementFromPoint(265,264)).pointerEvents`), 'auto');
-  assert.equal(await evalIn(reader.page, `(()=>{const text=document.querySelector('h1');const range=document.createRange();range.selectNodeContents(text);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);return selection.toString().length>0})()`), true);
-  const scroll = await evalIn(reader.page, `(async()=>{window.scrollTo(0,400);await new Promise(requestAnimationFrame);return window.scrollY})()`);
-  assert(scroll > 0, 'The page must remain scrollable');
+  await evalIn(reader.page, `(()=>{const box=document.createElement('div');box.id='mattepulp-input-fixture';box.style.cssText='position:fixed;left:40px;top:40px;z-index:1000;background:white;color:black;padding:10px';box.innerHTML='<span id="mattepulp-select">Paper texture reading sample</span> <a id="mattepulp-link" href="#mattepulp-link-target">Reading link</a>';document.body.append(box)})()`);
+  const textRect = await evalIn(reader.page, `(()=>{const r=document.querySelector('#mattepulp-select').getBoundingClientRect();return {left:r.left,right:r.right,y:r.top+r.height/2}})()`);
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mousePressed',x:textRect.left+2,y:textRect.y,button:'left',clickCount:1});
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseMoved',x:textRect.right-2,y:textRect.y,button:'left',buttons:1});
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseReleased',x:textRect.right-2,y:textRect.y,button:'left',clickCount:1});
+  assert.match(await evalIn(reader.page, 'getSelection().toString()'), /texture reading/);
+  const scrolled = evalIn(reader.page, `new Promise(resolve=>addEventListener('scroll',()=>resolve(scrollY),{once:true}))`);
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseWheel',x:500,y:500,deltaX:0,deltaY:400});
+  assert(await scrolled > 0, 'Mouse wheel must scroll the reading page');
   await evalIn(reader.page, 'window.scrollTo(0,0)');
   const zoom = await evalIn(worker, `(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});await chrome.tabs.setZoom(tab.id,1.25);return chrome.tabs.getZoom(tab.id)})()`);
   assert.equal(zoom, 1.25);
@@ -148,6 +153,18 @@ try {
   assert.equal(await evalIn(reader.page, overlay), true);
   await browser.call('Target.closeTarget', {targetId:second.id}); second.page.close();
   await browser.call('Target.activateTarget', {targetId:reader.id});
+  const link = await evalIn(reader.page, `(()=>{const e=document.querySelector('#mattepulp-link'),r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,hit:document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===e}})()`);
+  assert.equal(link.hit, true, 'The paper layer must not cover the link');
+  await evalIn(reader.page, `navigation.addEventListener('navigate', event => event.preventDefault(), {once:true})`);
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mousePressed',x:link.x,y:link.y,button:'left',clickCount:1});
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseReleased',x:link.x,y:link.y,button:'left',clickCount:1});
+  assert.equal(await evalIn(reader.page, overlay), true, 'A cancelled navigation must leave the paper visible');
+  await evalIn(reader.page, `Array.from(document.documentElement.children).find(e=>e.getAttribute('aria-hidden')==='true'&&e.style.position==='fixed'&&e.style.pointerEvents==='none').remove()`);
+  const reopened = state(reader.page, true); await paperAction(extension.id); await reopened;
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mousePressed',x:link.x,y:link.y,button:'left',clickCount:1});
+  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseReleased',x:link.x,y:link.y,button:'left',clickCount:1});
+  assert.equal(await state(reader.page, false), false);
+  const historyShown = state(reader.page, true); await paperAction(extension.id); await historyShown;
   await evalIn(reader.page, `history.pushState({}, '', '#mattepulp-test')`);
   assert.equal(await state(reader.page, false), false);
   const hashShown = state(reader.page, true); await paperAction(extension.id); await hashShown;
@@ -157,6 +174,8 @@ try {
   const loaded = reader.page.event('Page.loadEventFired');
   await reader.page.call('Page.reload'); await loaded;
   assert.equal(await evalIn(reader.page, overlay), false);
+  await evalIn(reader.page, `window.addEventListener('pageshow', event => {window.__mattepulpRestored = event.persisted})`);
+  await evalIn(reader.page, `window.__mattepulpRestored = undefined`);
   const beforeLeave = state(reader.page, true); await paperAction(extension.id); await beforeLeave;
   const history = await reader.page.call('Page.getNavigationHistory');
   const previousEntry = history.entries[history.currentIndex].id;
@@ -165,7 +184,34 @@ try {
   assert.equal(await evalIn(reader.page, overlay), false);
   const back = reader.page.event('Page.frameNavigated');
   await reader.page.call('Page.navigateToHistoryEntry', {entryId:previousEntry}); await back;
+  const cacheRestored = await evalIn(reader.page, `new Promise(resolve=>{if(window.__mattepulpRestored!==undefined)resolve(window.__mattepulpRestored);else addEventListener('pageshow', event=>resolve(event.persisted),{once:true})})`);
+  assert.equal(cacheRestored, true, 'Back navigation must restore the prior document from BFCache');
   assert.equal(await evalIn(reader.page, overlay), false);
+  const wakeShown = state(reader.page, true); await paperAction(extension.id); await wakeShown;
+  const wakeHidden = state(reader.page, false); await paperAction(extension.id); await wakeHidden;
+  const allTargets = await browser.call('Target.getTargets');
+  const service = allTargets.targetInfos.find(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`));
+  assert(service, 'The extension worker must be available to pause the in-flight action');
+  const {sessionId} = await browser.call('Target.attachToTarget', {targetId:service.targetId, flatten:true});
+  await browser.call('Debugger.enable', {}, sessionId);
+  const background = await readFile(resolve('extension/background.js'), 'utf8');
+  const probeLine = background.split('\n').findIndex(line => line.includes('const [probe] = await chrome.scripting.executeScript'));
+  assert(probeLine >= 0, 'The probe stage must be available for the race check');
+  const breakpoint = await browser.call('Debugger.setBreakpointByUrl', {url:`chrome-extension://${extension.id}/background.js`,lineNumber:probeLine}, sessionId);
+  assert(breakpoint.locations.length, 'The breakpoint must bind after the preparation stage');
+  const paused = browser.event('Debugger.paused');
+  const clicking = paperAction(extension.id);
+  await paused; await clicking;
+  const replaced = reader.page.event('Page.loadEventFired');
+  await reader.page.call('Page.navigate', {url:'https://www.rfc-editor.org/rfc/rfc9111.html'}); await replaced;
+  await browser.call('Debugger.removeBreakpoint', {breakpointId:breakpoint.breakpointId}, sessionId);
+  await browser.call('Debugger.resume', {}, sessionId);
+  await status(worker, '/无法/');
+  assert.equal(await evalIn(reader.page, overlay), false, 'The old click must not draw on a replacement document');
+  await browser.call('Debugger.disable', {}, sessionId);
+  await browser.call('Target.detachFromTarget', {sessionId});
+  const freshClick = state(reader.page, true); await paperAction(extension.id); await freshClick;
+  const freshClose = state(reader.page, false); await paperAction(extension.id); await freshClose;
   async function fixture(strict) {
     const {targetId} = await browser.call('Target.createTarget', {url:'about:blank'});
     const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
@@ -205,14 +251,19 @@ try {
   await paperAction(extension.id);
   assert.equal((await status(worker, '/无法/')).badge, '!');
   restricted.page.close(); await browser.call('Target.closeTarget', {targetId:restricted.id});
+  await browser.call('Target.activateTarget', {targetId:reader.id});
+  const beforeRestart = state(reader.page, true); await paperAction(extension.id); await beforeRestart;
   reader.page.close(); worker.close();
   await stopChrome();
-  await startChrome();
+  await startChrome(true);
   const installed = await browser.call('Extensions.getExtensions');
   if (!installed.extensions.some(item => item.id === extension.id && item.enabled)) await browser.call('Extensions.loadUnpacked', {path:resolve('extension')});
-  const restored = await pageFor(browser, 'https://www.rfc-editor.org/rfc/rfc9110.html');
-  assert.equal(await evalIn(restored.page, overlay), false);
-  restored.page.close();
+  const targetsAfterRestart = await fetch(browserHttp + '/json/list').then(r => r.json());
+  const restoredTarget = targetsAfterRestart.find(item => item.type === 'page' && item.url.includes('/rfc/rfc9111.html'));
+  assert(restoredTarget, 'The previously open reading tab must be restored by Chrome');
+  const restored = await connect(restoredTarget.webSocketDebuggerUrl);
+  assert.equal(await evalIn(restored, overlay), false);
+  restored.close();
   console.log('Click toggling, tab isolation, navigation, idle, zoom, CSP and restart passed.');
 } finally {
   try { await stopChrome(); }
