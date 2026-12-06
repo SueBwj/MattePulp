@@ -1,0 +1,325 @@
+import {
+  DEFAULT_INTENSITY,
+  DEFAULT_TEXTURE,
+  MAX_INTENSITY,
+  MIN_INTENSITY,
+  TEXTURES,
+  isValidIntensity,
+  isValidTextureId,
+} from './textures.js';
+
+const NOTICE_UNAVAILABLE = '无法在此网页显示纸层';
+const NOTICE_SAVE_FAILED = '未能保存偏好，已恢复原状态';
+const NOTICE_APPLY_FAILED = '未能更新当前网页纸层';
+const NOTICE_LOAD_FAILED = '未能读取已存偏好，已使用默认设置';
+
+function fillPercent(intensity) {
+  return `${((intensity - MIN_INTENSITY) / (MAX_INTENSITY - MIN_INTENSITY)) * 100}%`;
+}
+
+async function paintSwatches(root) {
+  if (typeof createImageBitmap !== 'function') return;
+  const tasks = TEXTURES.map(async item => {
+    const button = root.querySelector(`.texture-card[data-texture="${item.id}"]`);
+    const canvas = button?.querySelector('.swatch');
+    const context = canvas?.getContext?.('2d');
+    if (!canvas || !context) return;
+    let bitmap;
+    try {
+      const bytes = Uint8Array.from(atob(item.png), byte => byte.charCodeAt(0));
+      bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+      context.fillStyle = '#f7f5f0';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      // Sample a 1:1 patch from the 30% tile twice so paper fibers remain readable at 22×22 CSS px.
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+    } catch {
+      // Leave the neutral paper backdrop if swatch decoding fails.
+    } finally {
+      bitmap?.close();
+    }
+  });
+  await Promise.all(tasks);
+}
+
+export function initPopup(root = document, api = chrome) {
+  const statusPill = root.getElementById('status-pill');
+  const notice = root.getElementById('notice');
+  const noticeText = root.getElementById('notice-text');
+  const retryBtn = root.getElementById('retry-btn');
+  const textureButtons = Array.from(root.querySelectorAll('.texture-card'));
+  const slider = root.getElementById('intensity-slider');
+  const intensityValue = root.getElementById('intensity-value');
+  const toggleBtn = root.getElementById('toggle-btn');
+
+  const state = {
+    tabId: null,
+    ready: false,
+    supported: false,
+    active: false,
+    texture: DEFAULT_TEXTURE,
+    intensity: DEFAULT_INTENSITY,
+    retry: null,
+    noticeMessage: '',
+  };
+
+  let uiSeq = 0;
+  let pointerDragging = false;
+  let dragStartValue = DEFAULT_INTENSITY;
+  let dragStartActive = false;
+  let dragPreviewed = false;
+
+  function render() {
+    if (!state.ready) {
+      statusPill.dataset.state = 'loading';
+      statusPill.textContent = '读取中';
+    } else if (!state.supported) {
+      statusPill.dataset.state = 'unavailable';
+      statusPill.textContent = '不可用';
+    } else if (state.active) {
+      statusPill.dataset.state = 'on';
+      statusPill.textContent = '已开启';
+    } else {
+      statusPill.dataset.state = 'off';
+      statusPill.textContent = '未开启';
+    }
+
+    const disabled = !state.ready || !state.supported;
+    for (const button of textureButtons) {
+      button.disabled = disabled;
+      button.setAttribute('aria-pressed', String(button.dataset.texture === state.texture));
+    }
+
+    slider.disabled = disabled;
+    slider.value = String(state.intensity);
+    slider.setAttribute('aria-valuetext', `${state.intensity}%`);
+    slider.style.setProperty('--fill-pct', fillPercent(state.intensity));
+    intensityValue.textContent = `${state.intensity}%`;
+
+    toggleBtn.disabled = disabled;
+    toggleBtn.dataset.state = state.active ? 'on' : 'off';
+    toggleBtn.textContent = state.active ? '关闭纸层' : '开启纸层';
+
+    if (state.noticeMessage) {
+      notice.hidden = false;
+      noticeText.textContent = state.noticeMessage;
+      retryBtn.hidden = !state.retry;
+      retryBtn.disabled = !state.retry;
+    } else {
+      notice.hidden = true;
+      noticeText.textContent = '';
+      retryBtn.hidden = true;
+    }
+  }
+
+  function applyServerState(response) {
+    if (typeof response.supported === 'boolean') state.supported = response.supported;
+    if (typeof response.active === 'boolean') state.active = response.active;
+    if (isValidTextureId(response.texture)) state.texture = response.texture;
+    if (isValidIntensity(response.intensity)) state.intensity = response.intensity;
+  }
+
+  function applyErrorNotice(response) {
+    if (response.errorCode === 'page-unavailable' || response.supported === false) {
+      state.supported = false;
+      state.active = false;
+      state.noticeMessage = NOTICE_UNAVAILABLE;
+      state.retry = null;
+      return;
+    }
+    if (response.errorCode === 'storage-save-failed') {
+      state.noticeMessage = NOTICE_SAVE_FAILED;
+      state.retry = response.retry ?? null;
+      return;
+    }
+    state.noticeMessage = NOTICE_APPLY_FAILED;
+    state.retry = response.retry ?? null;
+  }
+
+  async function send(message) {
+    if (!Number.isInteger(state.tabId)) return {ok: false, errorCode: 'page-unavailable', supported: false};
+    try {
+      return await api.runtime.sendMessage({...message, tabId: state.tabId});
+    } catch {
+      return {ok: false, errorCode: 'apply-failed'};
+    }
+  }
+
+  async function commitApply(texture, intensity, persist) {
+    const seq = ++uiSeq;
+    state.texture = texture;
+    state.intensity = intensity;
+    state.active = true;
+    state.noticeMessage = '';
+    state.retry = null;
+    render();
+
+    const response = await send({type: 'apply', texture, intensity, persist});
+    if (seq !== uiSeq || response?.cancelled) return;
+    applyServerState(response);
+    if (response?.ok) {
+      state.noticeMessage = '';
+      state.retry = null;
+    } else {
+      applyErrorNotice(response ?? {});
+    }
+    render();
+  }
+
+  async function previewIntensity(intensity) {
+    const seq = ++uiSeq;
+    state.intensity = intensity;
+    state.active = true;
+    state.noticeMessage = '';
+    state.retry = null;
+    render();
+
+    const response = await send({type: 'preview-intensity', texture: state.texture, intensity});
+    if (seq !== uiSeq || response?.cancelled) return;
+    if (response?.ok) {
+      applyServerState(response);
+    } else {
+      applyServerState(response ?? {});
+      applyErrorNotice(response ?? {});
+    }
+    render();
+  }
+
+  for (const button of textureButtons) {
+    button.addEventListener('click', () => {
+      if (!state.ready || !state.supported) return;
+      const texture = button.dataset.texture;
+      if (!isValidTextureId(texture)) return;
+      void commitApply(texture, state.intensity, true);
+    });
+  }
+
+  slider.addEventListener('pointerdown', () => {
+    if (!state.ready || !state.supported) return;
+    pointerDragging = true;
+    dragStartValue = Number(slider.value);
+    dragStartActive = state.active;
+    dragPreviewed = false;
+  });
+
+  slider.addEventListener('input', () => {
+    if (!state.ready || !state.supported) return;
+    const value = Number(slider.value);
+    if (!isValidIntensity(value)) return;
+    if (pointerDragging) dragPreviewed = true;
+    void previewIntensity(value);
+  });
+
+  slider.addEventListener('change', () => {
+    if (!state.ready || !state.supported) return;
+    pointerDragging = false;
+    dragPreviewed = false;
+    const value = Number(slider.value);
+    if (!isValidIntensity(value)) return;
+    void commitApply(state.texture, value, true);
+  });
+
+  slider.addEventListener('pointerup', () => {
+    if (!pointerDragging) return;
+    const wasPreviewed = dragPreviewed;
+    const startValue = dragStartValue;
+    const startActive = dragStartActive;
+    queueMicrotask(() => {
+      if (!pointerDragging) return;
+      pointerDragging = false;
+      dragPreviewed = false;
+      const current = Number(slider.value);
+      if (!wasPreviewed || !isValidIntensity(current) || current !== startValue) return;
+      if (!startActive) {
+        void commitApply(state.texture, current, true);
+      } else {
+        void send({type: 'cancel-preview'}).then(response => {
+          if (response?.ok && typeof response.active === 'boolean') {
+            applyServerState(response);
+            render();
+          }
+        });
+      }
+    });
+  });
+
+  slider.addEventListener('pointercancel', () => {
+    if (!pointerDragging) return;
+    pointerDragging = false;
+    dragPreviewed = false;
+    const seq = ++uiSeq;
+    void send({type: 'cancel-preview'}).then(response => {
+      if (seq !== uiSeq || !response?.ok) return;
+      applyServerState(response);
+      render();
+    });
+  });
+
+  toggleBtn.addEventListener('click', () => {
+    if (!state.ready || !state.supported) return;
+    if (!state.active) {
+      void commitApply(state.texture, state.intensity, false);
+      return;
+    }
+    const seq = ++uiSeq;
+    state.active = false;
+    state.noticeMessage = '';
+    state.retry = null;
+    render();
+
+    void send({type: 'close'}).then(response => {
+      if (seq !== uiSeq || response?.cancelled) return;
+      applyServerState(response ?? {});
+      if (!response?.ok) applyErrorNotice(response ?? {});
+      render();
+    });
+  });
+
+  retryBtn.addEventListener('click', () => {
+    if (!state.ready || !state.supported || !state.retry) return;
+    const {texture, intensity, persist} = state.retry;
+    void commitApply(texture, intensity, Boolean(persist));
+  });
+
+  render();
+  const swatchesDone = paintSwatches(root);
+  const ready = (async () => {
+    try {
+      const [tab] = await api.tabs.query({active: true, currentWindow: true});
+      const tabId = tab?.id;
+      if (!Number.isInteger(tabId)) {
+        state.ready = true;
+        state.supported = false;
+        state.noticeMessage = NOTICE_UNAVAILABLE;
+        render();
+        return;
+      }
+      state.tabId = tabId;
+      const response = await send({type: 'get-state'});
+      state.ready = true;
+      if (response?.ok) {
+        applyServerState(response);
+        if (!response.supported) {
+          state.noticeMessage = NOTICE_UNAVAILABLE;
+        } else if (response.storageLoadFailed) {
+          state.noticeMessage = NOTICE_LOAD_FAILED;
+        }
+      } else {
+        state.supported = false;
+        state.noticeMessage = NOTICE_UNAVAILABLE;
+      }
+      render();
+    } catch {
+      state.ready = true;
+      state.supported = false;
+      state.noticeMessage = NOTICE_UNAVAILABLE;
+      render();
+    }
+  })();
+
+  return {ready, swatchesDone, state};
+}
+
+if (typeof document !== 'undefined' && document.getElementById('texture-grid')) {
+  initPopup();
+}

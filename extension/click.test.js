@@ -1,39 +1,76 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {toggleOverlay} from './overlay.js';
-import {texturePng} from './texture.js';
-import {texturePng as weave} from './texture-WhisperWeave.js';
-import {texturePng as parchment} from './texture-Parchment.js';
-import {texturePng as vellum} from './texture-VellumMist.js';
-const textures = [texturePng, weave, parchment, vellum];
+import {
+  applyOverlay,
+  closeOverlay,
+  inspectOverlay,
+  setOverlayIntensity,
+} from './overlay.js';
+import {
+  DEFAULT_INTENSITY,
+  DEFAULT_TEXTURE,
+  TEXTURES,
+  TEXTURE_BY_ID,
+  normalizePreferences,
+} from './textures.js';
+import {initPopup} from './popup.js';
+
+const classicPng = TEXTURE_BY_ID.get('ClassicMatte').png;
+const weavePng = TEXTURE_BY_ID.get('WhisperWeave').png;
+const parchmentPng = TEXTURE_BY_ID.get('Parchment').png;
+const vellumPng = TEXTURE_BY_ID.get('VellumMist').png;
 
 function documentHarness(t) {
   const listeners = new Map();
   const nodes = new Set();
   const operations = [];
+  const paints = [];
   const resizeCallbacks = [];
-  const decode = () => ({close() { operations.push('release tile'); }});
+  let decodeCount = 0;
+  const decode = () => {
+    decodeCount += 1;
+    return {close() { operations.push('release tile'); }};
+  };
   const restricted = (kind, value) => new Proxy(value, {get(target, key) {
     if (!Object.hasOwn(target, key)) throw Error(`unexpected ${kind} property ${String(key)}`);
     return target[key];
   }});
   const events = prefix => ({
     addEventListener: (name, fn) => listeners.set(prefix + name, fn),
-    removeEventListener: name => listeners.delete(prefix + name)
+    removeEventListener: name => listeners.delete(prefix + name),
   });
   const documentElement = {append(node) { nodes.add(node); }};
   const globals = {
-    window: restricted('window', {navigation:restricted('navigation', events('nav:')), ...events('')}),
+    window: restricted('window', {navigation: restricted('navigation', events('nav:')), ...events('')}),
     document: restricted('document', {
       documentElement,
       createElement(tag) {
         assert.equal(tag, 'canvas');
-        return {
-          clientWidth:1000, clientHeight:700, style:{}, setAttribute() {},
-          get isConnected() { return nodes.has(this); }, remove() { nodes.delete(this); },
-          getContext() { return {createPattern() { return {}; }, fillRect() { operations.push('paint'); }}; }
+        const canvas = {
+          width: 0,
+          height: 0,
+          clientWidth: 1000,
+          clientHeight: 700,
+          style: {},
+          setAttribute() {},
+          get isConnected() { return nodes.has(this); },
+          remove() { nodes.delete(this); },
+          getContext() {
+            const ctx = {
+              globalAlpha: 1,
+              fillStyle: null,
+              createPattern() { return {id: Symbol('pattern')}; },
+              clearRect(x, y, w, h) { operations.push(['clear', x, y, w, h]); },
+              fillRect(x, y, w, h) {
+                operations.push('paint');
+                paints.push({alpha: ctx.globalAlpha, width: w, height: h, pattern: ctx.fillStyle});
+              },
+            };
+            return ctx;
+          },
         };
-      }
+        return canvas;
+      },
     }),
     createImageBitmap: async () => decode(),
     ResizeObserver: class {
@@ -41,15 +78,17 @@ function documentHarness(t) {
       observe() { operations.push('observe'); }
       disconnect() { operations.push('disconnect'); }
     },
-    location: undefined
+    location: undefined,
   };
-  const saved = Object.fromEntries(Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  const saved = Object.fromEntries(
+    Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
+  );
   for (const [name, value] of Object.entries(globals)) {
-    Object.defineProperty(globalThis, name, {configurable:true, writable:true, value});
+    Object.defineProperty(globalThis, name, {configurable: true, writable: true, value});
   }
   Object.defineProperty(globalThis, 'location', {get() { throw Error('unexpected location read'); }});
   t.after(() => {
-    globalThis.__mattepulp_overlay_controller__?.();
+    globalThis.__mattepulp_overlay_controller__?.remove?.();
     for (const [name, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete globalThis[name];
@@ -60,128 +99,276 @@ function documentHarness(t) {
     t.mock.method(globalThis, 'createImageBitmap', () => promise);
     return () => resolve(decode());
   };
-  return {listeners, nodes, operations, documentElement, delayDecode, restricted, resizeCallbacks};
+  return {
+    listeners,
+    nodes,
+    operations,
+    paints,
+    documentElement,
+    delayDecode,
+    restricted,
+    resizeCallbacks,
+    getDecodeCount: () => decodeCount,
+  };
 }
 
-test('Approved click-only action: toggling and committed navigation never read addresses', async t => {
-  const {listeners, nodes, operations, restricted} = documentHarness(t);
-  const toggle = () => toggleOverlay([texturePng]);
-  assert.equal(await toggle(), 'shown');
-  assert.equal(nodes.size, 1);
-  listeners.get('nav:currententrychange')(restricted('event', {navigationType:null}));
-  assert.equal(nodes.size, 1);
-  listeners.get('nav:currententrychange')(restricted('event', {navigationType:'push'}));
-  assert.equal(nodes.size, 0);
-  assert.equal(await toggle(), 'shown');
-  operations.length = 0;
-  assert.equal(await toggle(), 'closed');
-  assert.deepEqual(operations, ['disconnect']);
-  assert.equal(nodes.size, 0);
-  assert.equal(await toggle(), 'shown');
-  nodes.clear();
-  assert.equal(await toggle(), 'shown');
-  assert.equal(nodes.size, 1);
-});
-
-test('Approved click-only action: toolbar uses only tab ID and one top-frame injection', {timeout:1000}, async t => {
-  const saved = globalThis.chrome;
-  t.after(() => { if (saved === undefined) delete globalThis.chrome; else globalThis.chrome = saved; });
-  const calls = [];
-  let click;
-  const {promise:completed, resolve:finish} = Promise.withResolvers();
-  globalThis.chrome = new Proxy({
-    action: {
-      onClicked:{addListener(fn) { click = fn; }},
-      setBadgeText:async value => calls.push(['badge', value]),
-      setTitle:async value => { calls.push(['title', value]); finish(); }
+function makeFakeElement(tag, initial = {}) {
+  const attrs = new Map(Object.entries(initial.attrs ?? {}));
+  const listeners = new Map();
+  const styles = new Map();
+  return {
+    tag,
+    id: initial.id ?? '',
+    dataset: {...(initial.dataset ?? {})},
+    disabled: Boolean(initial.disabled),
+    hidden: Boolean(initial.hidden),
+    textContent: initial.textContent ?? '',
+    value: initial.value ?? '',
+    style: {
+      setProperty: (k, v) => styles.set(k, v),
+      getPropertyValue: k => styles.get(k) ?? '',
     },
-    scripting:{executeScript:async request => { calls.push(['script', request]); return [{result:'shown'}]; }}
-  }, {get(target, key) {
-    if (!Object.hasOwn(target, key)) throw Error(`unexpected Chrome API ${String(key)}`);
-    return target[key];
-  }});
-  await import('./background.js');
-  assert.deepEqual(calls, []);
-  click(new Proxy({id:42}, {get(target, key) {
-    if (key !== 'id') throw Error(`unexpected tab property ${String(key)}`);
-    return target[key];
-  }}));
-  await completed;
-  assert.deepEqual(calls.filter(([kind]) => kind === 'script'), [['script', {
-    target:{tabId:42, frameIds:[0]}, world:'ISOLATED', func:toggleOverlay, args:[textures]
-  }]]);
-  assert.deepEqual(calls.find(([kind]) => kind === 'badge'), ['badge', {tabId:42, text:''}]);
-});
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    getAttribute: k => attrs.get(k) ?? null,
+    querySelector: () => null,
+    addEventListener(type, fn) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatch(type) {
+      for (const fn of listeners.get(type) ?? []) fn({type});
+    },
+  };
+}
 
-for (const failedStage of ['decode', 'draw']) test(`Approved click-only action: ${failedStage} failure leaves the document ready for a new click`, async t => {
-  const {nodes, listeners, documentElement, operations} = documentHarness(t);
-  const toggle = () => toggleOverlay([texturePng]);
-  const failed = failedStage === 'decode'
-    ? t.mock.method(globalThis, 'createImageBitmap', blob => {
-      assert.equal(blob.type, 'image/png');
-      assert(blob.size > 0);
-      return Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'));
-    })
-    : t.mock.method(documentElement, 'append', node => {
-      nodes.add(node);
-      throw Error('draw blocked');
-    });
-  await assert.rejects(toggle(), failedStage === 'decode' ? {name:'InvalidStateError'} : /draw blocked/);
+function popupDomHarness() {
+  const statusPill = makeFakeElement('span', {id: 'status-pill', dataset: {state: 'loading'}});
+  const notice = makeFakeElement('div', {id: 'notice', hidden: true});
+  const noticeText = makeFakeElement('span', {id: 'notice-text'});
+  const retryBtn = makeFakeElement('button', {id: 'retry-btn', hidden: true});
+  const slider = makeFakeElement('input', {id: 'intensity-slider', value: '15'});
+  const intensityValue = makeFakeElement('output', {id: 'intensity-value', textContent: '15%'});
+  const toggleBtn = makeFakeElement('button', {id: 'toggle-btn', dataset: {state: 'off'}, textContent: '开启纸层'});
+  const textureButtons = TEXTURES.map(item => makeFakeElement('button', {
+    dataset: {texture: item.id},
+    attrs: {'aria-pressed': 'false'},
+  }));
+  const byId = new Map([
+    ['status-pill', statusPill],
+    ['notice', notice],
+    ['notice-text', noticeText],
+    ['retry-btn', retryBtn],
+    ['intensity-slider', slider],
+    ['intensity-value', intensityValue],
+    ['toggle-btn', toggleBtn],
+  ]);
+  const root = {
+    getElementById: id => byId.get(id) ?? null,
+    querySelectorAll: selector => (selector === '.texture-card' ? textureButtons : []),
+    querySelector: () => null,
+  };
+  return {root, statusPill, notice, noticeText, retryBtn, slider, intensityValue, toggleBtn, textureButtons};
+}
+
+let backgroundModulePromise;
+const chromeHooks = {
+  handler: null,
+};
+
+function installChromeProxy(t, impl) {
+  const saved = globalThis.chrome;
+  t.after(() => {
+    if (saved === undefined) delete globalThis.chrome;
+    else globalThis.chrome = saved;
+  });
+  globalThis.chrome = new Proxy({
+    runtime: {
+      onMessage: {
+        addListener(fn) { chromeHooks.handler = fn; },
+      },
+    },
+    action: {
+      setBadgeText: impl.setBadgeText ?? (async () => {}),
+      setTitle: impl.setTitle ?? (async () => {}),
+    },
+    scripting: {
+      executeScript: impl.executeScript,
+    },
+    storage: {
+      local: {
+        get: impl.storageGet ?? (async () => ({})),
+        set: impl.storageSet ?? (async () => {}),
+      },
+    },
+  }, {
+    get(target, key) {
+      if (!Object.hasOwn(target, key)) throw Error(`unexpected Chrome API ${String(key)}`);
+      return target[key];
+    },
+  });
+}
+
+async function loadBackground() {
+  if (!backgroundModulePromise) {
+    backgroundModulePromise = import('./background.js');
+  }
+  return backgroundModulePromise;
+}
+
+test('Approved manual-on action: read-only inspect, apply, close, and navigation never read addresses', async t => {
+  const {listeners, nodes, operations, restricted} = documentHarness(t);
+  assert.deepEqual(inspectOverlay(), {active: false});
   assert.equal(nodes.size, 0);
   assert.equal(listeners.size, 0);
   assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
-  assert(!operations.includes('paint'));
-  failed.mock.restore();
-  assert.equal(await toggle(), 'shown');
+
+  assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
+    status: 'shown', textureId: 'ClassicMatte', intensity: 15,
+  });
+  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 15});
+  assert.equal(nodes.size, 1);
+
+  listeners.get('nav:currententrychange')(restricted('event', {navigationType: null}));
+  assert.equal(nodes.size, 1);
+  listeners.get('nav:currententrychange')(restricted('event', {navigationType: 'push'}));
+  assert.equal(nodes.size, 0);
+  assert.deepEqual(inspectOverlay(), {active: false});
+
+  assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 20), {
+    status: 'shown', textureId: 'ClassicMatte', intensity: 20,
+  });
+  operations.length = 0;
+  assert.deepEqual(closeOverlay(), {status: 'closed'});
+  assert.deepEqual(operations, ['disconnect']);
+  assert.equal(nodes.size, 0);
+
+  await applyOverlay('ClassicMatte', classicPng, 15);
+  nodes.clear();
+  assert.deepEqual(inspectOverlay(), {active: false});
+  assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
+    status: 'shown', textureId: 'ClassicMatte', intensity: 15,
+  });
   assert.equal(nodes.size, 1);
 });
+
+test('Approved intensity scaling: same-texture adjustment updates globalAlpha without re-decoding and resize keeps latest intensity', async t => {
+  const {nodes, paints, operations, resizeCallbacks, getDecodeCount} = documentHarness(t);
+  assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
+    status: 'shown', textureId: 'ClassicMatte', intensity: 15,
+  });
+  assert.equal(getDecodeCount(), 1);
+  assert.equal(paints[0].alpha, 15 / 30);
+  const [layer] = nodes;
+
+  assert.deepEqual(setOverlayIntensity('ClassicMatte', 24), {
+    status: 'shown', textureId: 'ClassicMatte', intensity: 24,
+  });
+  assert.equal(getDecodeCount(), 1, 'Intensity adjustment must not re-decode the texture');
+  assert.deepEqual([...nodes], [layer], 'Intensity adjustment must reuse the existing canvas');
+  assert.equal(paints.at(-1).alpha, 24 / 30);
+  assert.equal(paints.at(-1).pattern, paints[0].pattern);
+  assert.deepEqual(operations.filter(Array.isArray).at(-1), ['clear', 0, 0, 1000, 700]);
+
+  assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 30), {
+    status: 'shown', textureId: 'ClassicMatte', intensity: 30,
+  });
+  assert.equal(getDecodeCount(), 1, 'Same-texture applyOverlay must reuse cached pattern');
+  assert.equal(paints.at(-1).alpha, 1);
+
+  layer.clientWidth = 1200;
+  layer.clientHeight = 800;
+  resizeCallbacks[0]();
+  assert.equal(paints.at(-1).width, 1200);
+  assert.equal(paints.at(-1).height, 800);
+  assert.equal(paints.at(-1).alpha, 1, 'ResizeObserver redraw must preserve latest intensity');
+
+  assert.deepEqual(setOverlayIntensity('Parchment', 20), {status: 'missing'});
+  assert.throws(() => setOverlayIntensity('ClassicMatte', 14), RangeError);
+  assert.throws(() => setOverlayIntensity('ClassicMatte', 31), RangeError);
+});
+
+for (const failedStage of ['decode', 'draw']) {
+  test(`Approved error recovery: ${failedStage} failure leaves the document ready for a new attempt`, async t => {
+    const {nodes, listeners, documentElement, operations} = documentHarness(t);
+    const failed = failedStage === 'decode'
+      ? t.mock.method(globalThis, 'createImageBitmap', blob => {
+        assert.equal(blob.type, 'image/png');
+        assert(blob.size > 0);
+        return Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'));
+      })
+      : t.mock.method(documentElement, 'append', node => {
+        nodes.add(node);
+        throw Error('draw blocked');
+      });
+    await assert.rejects(
+      applyOverlay('ClassicMatte', classicPng, 15),
+      failedStage === 'decode' ? {name: 'InvalidStateError'} : /draw blocked/,
+    );
+    assert.equal(nodes.size, 0);
+    assert.equal(listeners.size, 0);
+    assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
+    assert(!operations.includes('paint'));
+    failed.mock.restore();
+    assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
+      status: 'shown', textureId: 'ClassicMatte', intensity: 15,
+    });
+    assert.equal(nodes.size, 1);
+  });
+}
 
 test('Approved Canvas action: a pending decode cannot claim the layer was shown', async t => {
   const {nodes, operations, delayDecode} = documentHarness(t);
   const finish = delayDecode();
-  const pending = toggleOverlay([texturePng]);
+  const pending = applyOverlay('ClassicMatte', classicPng, 15);
   assert.equal(nodes.size, 0);
   finish();
-  assert.equal(await pending, 'shown');
+  assert.deepEqual(await pending, {status: 'shown', textureId: 'ClassicMatte', intensity: 15});
   assert.equal(nodes.size, 1);
   assert.deepEqual(operations, ['paint', 'observe', 'release tile']);
 });
 
-test('Approved click-only action: navigation or a second click cancels a pending decode', async t => {
+test('Approved race safety: navigation or closing cancels a pending decode', async t => {
   const {nodes, listeners, operations, delayDecode} = documentHarness(t);
   const finishNavigationDecode = delayDecode();
-  const navigationDecode = toggleOverlay([texturePng]);
+  const navigationDecode = applyOverlay('ClassicMatte', classicPng, 15);
   listeners.get('pagehide')();
   finishNavigationDecode();
-  assert.equal(await navigationDecode, 'cancelled');
-  const finishFirstClick = delayDecode();
-  const firstClick = toggleOverlay([texturePng]);
-  assert.equal(await toggleOverlay([texturePng]), 'closed');
-  finishFirstClick();
-  assert.equal(await firstClick, 'cancelled');
+  assert.deepEqual(await navigationDecode, {status: 'cancelled'});
+
+  const finishFirstApply = delayDecode();
+  const firstApply = applyOverlay('ClassicMatte', classicPng, 15);
+  assert.deepEqual(closeOverlay(), {status: 'closed'});
+  finishFirstApply();
+  assert.deepEqual(await firstApply, {status: 'cancelled'});
   assert.equal(nodes.size, 0);
   assert.equal(listeners.size, 0);
   assert.deepEqual(operations, ['release tile', 'release tile']);
 });
 
-test('Approved texture cycle: four textures replace the layer and a failure preserves it', async t => {
+test('Approved texture switching: four textures replace the layer and a failure preserves the existing layer', async t => {
   const {nodes} = documentHarness(t);
-  assert.equal(await toggleOverlay(textures), 'shown');
+  assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 18), {
+    status: 'shown', textureId: 'ClassicMatte', intensity: 18,
+  });
   const [classic] = nodes;
   const failure = t.mock.method(globalThis, 'createImageBitmap', () => Promise.reject(Error('decode failed')));
-  await assert.rejects(toggleOverlay(textures), /decode failed/);
+  await assert.rejects(applyOverlay('Parchment', parchmentPng, 18), /decode failed/);
   assert.deepEqual([...nodes], [classic]);
+  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 18});
   failure.mock.restore();
-  for (let i = 1; i < 4; i++) {
-    assert.equal(await toggleOverlay(textures), 'shown');
+
+  for (const [id, png] of [['WhisperWeave', weavePng], ['Parchment', parchmentPng], ['VellumMist', vellumPng]]) {
+    assert.deepEqual(await applyOverlay(id, png, 22), {status: 'shown', textureId: id, intensity: 22});
     assert.equal(nodes.size, 1);
     assert.notEqual([...nodes][0], classic);
+    assert.deepEqual(inspectOverlay(), {active: true, textureId: id, intensity: 22});
   }
-  assert.equal(await toggleOverlay(textures), 'closed');
+  assert.deepEqual(closeOverlay(), {status: 'closed'});
   assert.equal(nodes.size, 0);
 });
 
-test('Approved rapid clicks: only the last decode draws and the fifth click closes', async t => {
+test('Approved rapid clicks: only the latest decode draws and closing removes the layer', async t => {
   const {nodes, operations} = documentHarness(t);
   const decodes = [];
   t.mock.method(globalThis, 'createImageBitmap', () => {
@@ -189,21 +376,277 @@ test('Approved rapid clicks: only the last decode draws and the fifth click clos
     decodes.push(pending);
     return pending.promise;
   });
-  const clicks = textures.map(() => toggleOverlay(textures));
+  const requests = TEXTURES.map(item => applyOverlay(item.id, item.png, 20));
   for (const pending of decodes) pending.resolve({close() { operations.push('release tile'); }});
-  assert.deepEqual(await Promise.all(clicks), ['cancelled', 'cancelled', 'cancelled', 'shown']);
+  assert.deepEqual(await Promise.all(requests), [
+    {status: 'cancelled'},
+    {status: 'cancelled'},
+    {status: 'cancelled'},
+    {status: 'shown', textureId: 'VellumMist', intensity: 20},
+  ]);
   assert.equal(nodes.size, 1);
   assert.equal(operations.filter(item => item === 'paint').length, 1);
-  assert.equal(await toggleOverlay(textures), 'closed');
+  assert.deepEqual(closeOverlay(), {status: 'closed'});
   assert.equal(nodes.size, 0);
 });
 
-
 test('Approved replacement: a queued old resize cannot remove the current paper', async t => {
   const {nodes, resizeCallbacks} = documentHarness(t);
-  assert.equal(await toggleOverlay(textures), 'shown');
-  assert.equal(await toggleOverlay(textures), 'shown');
+  await applyOverlay('ClassicMatte', classicPng, 15);
+  await applyOverlay('WhisperWeave', weavePng, 25);
   const [current] = nodes;
   resizeCallbacks[0]();
   assert.deepEqual([...nodes], [current]);
+});
+
+test('Approved local preferences: whitelist sanitizes invalid values field by field', () => {
+  assert.deepEqual(normalizePreferences(undefined), {
+    texture: DEFAULT_TEXTURE, intensity: DEFAULT_INTENSITY,
+  });
+  assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 24}), {
+    texture: 'Parchment', intensity: 24,
+  });
+  assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 99}), {
+    texture: 'Parchment', intensity: DEFAULT_INTENSITY,
+  });
+  assert.deepEqual(normalizePreferences({texture: 'Unknown', intensity: 27}), {
+    texture: DEFAULT_TEXTURE, intensity: 27,
+  });
+  assert.deepEqual(normalizePreferences({texture: 'ClassicMatte', intensity: 20.5}), {
+    texture: 'ClassicMatte', intensity: DEFAULT_INTENSITY,
+  });
+});
+
+test('Approved background coordinator: preview avoids storage writes, fast-paths intensity, and rolls back page on storage failure', async t => {
+  const storage = {texture: 'ClassicMatte', intensity: 15};
+  let storageWriteError = null;
+  let storageWrites = 0;
+  const scriptCalls = [];
+  const badges = [];
+  let pageState = {active: true, textureId: 'ClassicMatte', intensity: 15};
+
+  installChromeProxy(t, {
+    setBadgeText: async value => badges.push(value),
+    setTitle: async () => {},
+    storageGet: async keys => {
+      assert.deepEqual(keys, ['texture', 'intensity']);
+      return {...storage};
+    },
+    storageSet: async value => {
+      storageWrites += 1;
+      if (storageWriteError) throw storageWriteError;
+      Object.assign(storage, value);
+    },
+    executeScript: async request => {
+      assert.deepEqual(request.target, {tabId: 42, frameIds: [0]});
+      assert.equal(request.world, 'ISOLATED');
+      scriptCalls.push({stage: request.func.name, args: request.args});
+      if (request.func === inspectOverlay) {
+        return [{result: pageState.active ? {...pageState} : {active: false}}];
+      }
+      if (request.func === setOverlayIntensity) {
+        const [expected, intensity] = request.args;
+        if (!pageState.active || pageState.textureId !== expected) return [{result: {status: 'missing'}}];
+        pageState.intensity = intensity;
+        return [{result: {status: 'shown', textureId: expected, intensity}}];
+      }
+      if (request.func === applyOverlay) {
+        const [textureId, _png, intensity] = request.args;
+        pageState = {active: true, textureId, intensity};
+        return [{result: {status: 'shown', textureId, intensity}}];
+      }
+      if (request.func === closeOverlay) {
+        pageState = {active: false};
+        return [{result: {status: 'closed'}}];
+      }
+      throw Error(`unexpected func ${request.func.name}`);
+    },
+  });
+
+  const {handleMessage} = await loadBackground();
+  const state = await handleMessage({type: 'get-state', tabId: 42});
+  assert.equal(state.supported, true);
+  assert.equal(state.active, true);
+  assert.equal(state.texture, 'ClassicMatte');
+  assert.equal(state.intensity, 15);
+  assert.deepEqual(scriptCalls.map(c => c.stage), ['inspectOverlay']);
+
+  scriptCalls.length = 0;
+  for (const level of [18, 22, 26]) {
+    const preview = await handleMessage({type: 'preview-intensity', tabId: 42, texture: 'ClassicMatte', intensity: level});
+    assert.equal(preview.ok, true);
+    assert.equal(preview.intensity, level);
+  }
+  assert.equal(storageWrites, 0, 'Preview drags must not write to storage');
+  assert(!scriptCalls.some(c => c.stage === 'applyOverlay'), 'Same-texture preview must use setOverlayIntensity');
+  assert.equal(pageState.intensity, 26);
+
+  storageWriteError = new Error('QUOTA_BYTES exceeded');
+  const failedCommit = await handleMessage({type: 'apply', tabId: 42, texture: 'ClassicMatte', intensity: 26, persist: true});
+  assert.equal(failedCommit.ok, false);
+  assert.equal(failedCommit.errorCode, 'storage-save-failed');
+  assert.equal(failedCommit.rolledBack, true);
+  assert.equal(failedCommit.intensity, 15);
+  assert.deepEqual(pageState, {active: true, textureId: 'ClassicMatte', intensity: 15});
+  assert.deepEqual(failedCommit.retry, {texture: 'ClassicMatte', intensity: 26, persist: true});
+
+  await handleMessage({type: 'close', tabId: 42});
+  assert.equal(pageState.active, false);
+  const failedFromOff = await handleMessage({type: 'apply', tabId: 42, texture: 'Parchment', intensity: 24, persist: true});
+  assert.equal(failedFromOff.ok, false);
+  assert.equal(failedFromOff.errorCode, 'storage-save-failed');
+  assert.equal(failedFromOff.active, false);
+  assert.equal(pageState.active, false, 'Rollback from OFF state must remove the overlay');
+
+  storageWriteError = null;
+  const retried = await handleMessage({type: 'apply', tabId: 42, ...failedFromOff.retry});
+  assert.equal(retried.ok, true);
+  assert.equal(retried.active, true);
+  assert.deepEqual(storage, {texture: 'Parchment', intensity: 24});
+  assert.deepEqual(pageState, {active: true, textureId: 'Parchment', intensity: 24});
+  assert.equal(badges.at(-1).text, '');
+});
+
+test('Approved background coordinator: rapid overlapping actions cancel stale operations and restricted pages set badge', async t => {
+  const storage = {texture: 'ClassicMatte', intensity: 15};
+  const pendingScripts = [];
+  const badges = [];
+  let rejectAll = false;
+
+  installChromeProxy(t, {
+    setBadgeText: async value => badges.push(value),
+    setTitle: async () => {},
+    storageGet: async () => ({...storage}),
+    storageSet: async value => Object.assign(storage, value),
+    executeScript: request => {
+      if (rejectAll) return Promise.reject(new Error('Cannot access a chrome:// URL'));
+      if (request.func === inspectOverlay) return Promise.resolve([{result: {active: false}}]);
+      const deferred = Promise.withResolvers();
+      pendingScripts.push({request, deferred});
+      return deferred.promise;
+    },
+  });
+
+  const {handleMessage} = await loadBackground();
+  const first = handleMessage({type: 'apply', tabId: 77, texture: 'Parchment', intensity: 20, persist: true});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const second = handleMessage({type: 'apply', tabId: 77, texture: 'VellumMist', intensity: 28, persist: true});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(pendingScripts.length, 2);
+  pendingScripts[0].deferred.resolve([{result: {status: 'shown', textureId: 'Parchment', intensity: 20}}]);
+  pendingScripts[1].deferred.resolve([{result: {status: 'shown', textureId: 'VellumMist', intensity: 28}}]);
+
+  assert.deepEqual(await first, {ok: false, cancelled: true});
+  const secondResult = await second;
+  assert.equal(secondResult.ok, true);
+  assert.deepEqual(storage, {texture: 'VellumMist', intensity: 28});
+
+  rejectAll = true;
+  const restricted = await handleMessage({type: 'get-state', tabId: 88});
+  assert.equal(restricted.ok, true);
+  assert.equal(restricted.supported, false);
+  assert.deepEqual(badges.at(-1), {tabId: 88, text: '!'});
+});
+
+test('Approved popup UI: reads only tab ID, opens read-only, previews slider, and rolls back with retry on save error', async t => {
+  const dom = popupDomHarness();
+  const sent = [];
+  let nextResponse = null;
+  const tabProxy = new Proxy({id: 99, url: 'https://secret.example/private'}, {
+    get(target, key) {
+      if (key !== 'id') throw Error(`unexpected tab property ${String(key)}`);
+      return target[key];
+    },
+  });
+  const fakeChrome = new Proxy({
+    tabs: {
+      query: async query => {
+        assert.deepEqual(query, {active: true, currentWindow: true});
+        return [tabProxy];
+      },
+    },
+    runtime: {
+      sendMessage: async message => {
+        sent.push(message);
+        if (message.type === 'get-state') {
+          return {
+            ok: true, supported: true, active: false,
+            texture: 'Parchment', intensity: 22,
+            savedTexture: 'Parchment', savedIntensity: 22,
+          };
+        }
+        return typeof nextResponse === 'function' ? nextResponse(message) : nextResponse;
+      },
+    },
+  }, {
+    get(target, key) {
+      if (!Object.hasOwn(target, key)) throw Error(`unexpected popup Chrome API ${String(key)}`);
+      return target[key];
+    },
+  });
+
+  const controller = initPopup(dom.root, fakeChrome);
+  await controller.ready;
+
+  assert.deepEqual(sent, [{type: 'get-state', tabId: 99}]);
+  assert.equal(dom.statusPill.textContent, '未开启');
+  assert.equal(dom.toggleBtn.textContent, '开启纸层');
+  assert.equal(dom.slider.value, '22');
+  assert.equal(dom.intensityValue.textContent, '22%');
+  assert.equal(dom.textureButtons[2].getAttribute('aria-pressed'), 'true');
+  assert.equal(dom.notice.hidden, true);
+
+  nextResponse = {ok: true, supported: true, active: true, texture: 'Parchment', intensity: 27};
+  dom.slider.value = '27';
+  dom.slider.dispatch('input');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent.at(-1), {
+    type: 'preview-intensity', tabId: 99, texture: 'Parchment', intensity: 27,
+  });
+
+  nextResponse = {
+    ok: false, supported: true, errorCode: 'storage-save-failed', rolledBack: true,
+    active: false, texture: 'Parchment', intensity: 22,
+    retry: {texture: 'Parchment', intensity: 27, persist: true},
+  };
+  dom.slider.dispatch('change');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent.at(-1), {
+    type: 'apply', tabId: 99, texture: 'Parchment', intensity: 27, persist: true,
+  });
+  assert.equal(dom.statusPill.textContent, '未开启');
+  assert.equal(dom.slider.value, '22');
+  assert.equal(dom.intensityValue.textContent, '22%');
+  assert.equal(dom.notice.hidden, false);
+  assert.match(dom.noticeText.textContent, /未能保存偏好/);
+  assert.equal(dom.retryBtn.hidden, false);
+
+  nextResponse = {ok: true, supported: true, active: true, texture: 'Parchment', intensity: 27};
+  dom.retryBtn.dispatch('click');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(dom.statusPill.textContent, '已开启');
+  assert.equal(dom.toggleBtn.textContent, '关闭纸层');
+  assert.equal(dom.slider.value, '27');
+  assert.equal(dom.notice.hidden, true);
+});
+
+test('Approved popup UI: restricted page disables controls and shows honest notice', async t => {
+  const dom = popupDomHarness();
+  const fakeChrome = {
+    tabs: {query: async () => [{id: 12}]},
+    runtime: {
+      sendMessage: async () => ({
+        ok: true, supported: false, active: false, texture: 'ClassicMatte', intensity: 15,
+      }),
+    },
+  };
+  const controller = initPopup(dom.root, fakeChrome);
+  await controller.ready;
+  assert.equal(dom.statusPill.textContent, '不可用');
+  assert.equal(dom.notice.hidden, false);
+  assert.equal(dom.noticeText.textContent, '无法在此网页显示纸层');
+  assert.equal(dom.retryBtn.hidden, true);
+  assert.equal(dom.slider.disabled, true);
+  assert.equal(dom.toggleBtn.disabled, true);
+  assert(dom.textureButtons.every(button => button.disabled));
 });

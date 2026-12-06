@@ -14,10 +14,14 @@ RUNTIME_FILES = (
     ICON,
     "manifest.json",
     "overlay.js",
+    "popup.css",
+    "popup.html",
+    "popup.js",
     "texture.js",
-    "texture-WhisperWeave.js",
     "texture-Parchment.js",
     "texture-VellumMist.js",
+    "texture-WhisperWeave.js",
+    "textures.js",
 )
 
 
@@ -40,9 +44,12 @@ def main():
         for name in RUNTIME_FILES:
             files[name] = manifest_bytes if name == "manifest.json" else git("show", f"{commit}:extension/{name}")
         if (manifest.get("options_page") or manifest.get("options_ui") or manifest.get("content_scripts")
-                or manifest.get("permissions") != ["activeTab", "scripting"]
-                or manifest.get("background", {}).get("service_worker") != "background.js"):
-            parser.error("revision is incompatible with the click-only package whitelist")
+                or manifest.get("host_permissions") or manifest.get("optional_permissions")
+                or manifest.get("optional_host_permissions")
+                or manifest.get("permissions") != ["activeTab", "scripting", "storage"]
+                or manifest.get("background", {}).get("service_worker") != "background.js"
+                or manifest.get("action", {}).get("default_popup") != "popup.html"):
+            parser.error("revision is incompatible with the popup package whitelist")
     except subprocess.CalledProcessError:
         parser.error("could not read the requested commit or all required files")
 
