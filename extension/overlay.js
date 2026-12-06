@@ -46,6 +46,7 @@ export async function toggleOverlay(textures) {
     document.documentElement.append(layer);
     draw(layer.clientWidth, layer.clientHeight);
     resize = new ResizeObserver(() => {
+      if (remove.layer !== layer) return;
       if (!layer.isConnected) { remove(); return; }
       const {clientWidth, clientHeight} = layer;
       if (layer.width !== clientWidth || layer.height !== clientHeight) draw(clientWidth, clientHeight);

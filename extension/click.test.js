@@ -11,6 +11,7 @@ function documentHarness(t) {
   const listeners = new Map();
   const nodes = new Set();
   const operations = [];
+  const resizeCallbacks = [];
   const decode = () => ({close() { operations.push('release tile'); }});
   const restricted = (kind, value) => new Proxy(value, {get(target, key) {
     if (!Object.hasOwn(target, key)) throw Error(`unexpected ${kind} property ${String(key)}`);
@@ -36,6 +37,7 @@ function documentHarness(t) {
     }),
     createImageBitmap: async () => decode(),
     ResizeObserver: class {
+      constructor(callback) { resizeCallbacks.push(callback); }
       observe() { operations.push('observe'); }
       disconnect() { operations.push('disconnect'); }
     },
@@ -58,7 +60,7 @@ function documentHarness(t) {
     t.mock.method(globalThis, 'createImageBitmap', () => promise);
     return () => resolve(decode());
   };
-  return {listeners, nodes, operations, documentElement, delayDecode, restricted};
+  return {listeners, nodes, operations, documentElement, delayDecode, restricted, resizeCallbacks};
 }
 
 test('Approved click-only action: toggling and committed navigation never read addresses', async t => {
@@ -194,4 +196,14 @@ test('Approved rapid clicks: only the last decode draws and the fifth click clos
   assert.equal(operations.filter(item => item === 'paint').length, 1);
   assert.equal(await toggleOverlay(textures), 'closed');
   assert.equal(nodes.size, 0);
+});
+
+
+test('Approved replacement: a queued old resize cannot remove the current paper', async t => {
+  const {nodes, resizeCallbacks} = documentHarness(t);
+  assert.equal(await toggleOverlay(textures), 'shown');
+  assert.equal(await toggleOverlay(textures), 'shown');
+  const [current] = nodes;
+  resizeCallbacks[0]();
+  assert.deepEqual([...nodes], [current]);
 });
