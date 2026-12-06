@@ -12,7 +12,7 @@ def chunk(kind, data):
 
 def main():
     if len(sys.argv) != 3:
-        raise SystemExit('usage: python3 export_texture.py ClassicMatte-15.bgra texture.js')
+        raise SystemExit('usage: python3 export_texture.py ClassicMatte-30.bgra texture.js')
     source = pathlib.Path(sys.argv[1]).read_bytes()
     if len(source) != 512 * 512 * 4:
         raise SystemExit('expected a 512 × 512 BGRA tile')

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>MattePulp</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="panel">
+    <header class="header">
+      <h1 class="brand">MattePulp</h1>
+      <span id="status-pill" class="status-pill" data-state="loading" role="status" aria-live="polite">读取中</span>
+    </header>
+
+    <div id="notice" class="notice" role="alert" hidden>
+      <span id="notice-text" class="notice-text"></span>
+      <button type="button" id="retry-btn" class="retry-btn" hidden>重试</button>
+    </div>
+
+    <section class="section" aria-labelledby="texture-label">
+      <span id="texture-label" class="section-label">纸张纹理</span>
+      <div id="texture-grid" class="texture-grid" role="group" aria-labelledby="texture-label">
+        <button type="button" class="texture-card" data-texture="ClassicMatte" aria-pressed="false">
+          <canvas class="swatch" width="48" height="48" aria-hidden="true"></canvas>
+          <span class="texture-name">经典哑光</span>
+          <span class="texture-check" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="texture-card" data-texture="WhisperWeave" aria-pressed="false">
+          <canvas class="swatch" width="48" height="48" aria-hidden="true"></canvas>
+          <span class="texture-name">织物纹理</span>
+          <span class="texture-check" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="texture-card" data-texture="Parchment" aria-pressed="false">
+          <canvas class="swatch" width="48" height="48" aria-hidden="true"></canvas>
+          <span class="texture-name">羊皮纸</span>
+          <span class="texture-check" aria-hidden="true">✓</span>
+        </button>
+        <button type="button" class="texture-card" data-texture="VellumMist" aria-pressed="false">
+          <canvas class="swatch" width="48" height="48" aria-hidden="true"></canvas>
+          <span class="texture-name">薄纱雾面</span>
+          <span class="texture-check" aria-hidden="true">✓</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="slider-header">
+        <label for="intensity-slider" class="section-label">强度</label>
+        <output id="intensity-value" for="intensity-slider" class="intensity-value">15%</output>
+      </div>
+      <div class="slider-wrap">
+        <input
+          id="intensity-slider"
+          class="slider"
+          type="range"
+          min="15"
+          max="30"
+          step="1"
+          value="15"
+          aria-valuetext="15%"
+        >
+      </div>
+    </section>
+
+    <button type="button" id="toggle-btn" class="action-btn" data-state="off">开启纸层</button>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

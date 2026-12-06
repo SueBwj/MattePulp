@@ -6,25 +6,45 @@ import {join, resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 
-console.log('Approved plan: click-only paper without URL rules');
+console.log('Approved plan: toolbar popup (manual-on) with 4 paper textures, 15%-30% intensity, and local preference storage');
 const chrome = process.argv[2];
 const evidence = resolve(process.argv[3]);
 if (!chrome || !process.argv[3]) throw new Error('Usage: node extension.mjs CHROME EVIDENCE');
 const profile = await mkdtemp(join(tmpdir(), 'mattepulp-extension-'));
-await mkdir(evidence, {recursive:true});
+await mkdir(evidence, {recursive: true});
 let child, browser, browserHttp, debugSession;
+
 async function within(promise, label, ms = 15000) {
   let timer;
   try {
-    return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms); })]);
-  } finally { clearTimeout(timer); }
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function startChrome(restore = false) {
   const display = process.env.MATTEPULP_HEADLESS ? '--headless=new' : '--start-maximized';
-  child = spawn(chrome, [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync', '--enable-unsafe-extension-debugging', '--remote-debugging-port=0', display, ...(restore ? ['--restore-last-session'] : ['about:blank'])], {stdio:['ignore','ignore','pipe']});
+  child = spawn(
+    chrome,
+    [
+      `--user-data-dir=${profile}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-sync',
+      '--enable-unsafe-extension-debugging',
+      '--remote-debugging-port=0',
+      display,
+      ...(restore ? ['--restore-last-session'] : ['about:blank']),
+    ],
+    {stdio: ['ignore', 'ignore', 'pipe']},
+  );
   let output = '';
-  const ws = await new Promise((resolve, reject) => {
+  const ws = await new Promise((resolveUrl, reject) => {
     const timer = setTimeout(() => reject(new Error('Chrome did not expose a debugging endpoint')), 20000);
     const fail = error => { clearTimeout(timer); reject(error); };
     child.once('error', fail);
@@ -32,7 +52,7 @@ async function startChrome(restore = false) {
     child.stderr.on('data', data => {
       output += data.toString();
       const match = output.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (match) { clearTimeout(timer); resolve(match[1]); }
+      if (match) { clearTimeout(timer); resolveUrl(match[1]); }
     });
   });
   if (process.env.MATTEPULP_PIDFILE) await writeFile(process.env.MATTEPULP_PIDFILE, String(child.pid));
@@ -45,7 +65,9 @@ async function stopChrome() {
     if (browser) {
       try { await browser.call('Browser.close'); }
       catch (error) { if (error.message !== 'DevTools connection closed') throw error; }
-    } else if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill();
+    } else if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+    }
   } finally {
     browser?.close();
     browser = undefined;
@@ -56,7 +78,7 @@ async function stopChrome() {
 
 async function connect(url) {
   const socket = new WebSocket(url);
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  await new Promise((resolveOpen, reject) => { socket.onopen = resolveOpen; socket.onerror = reject; });
   let next = 0;
   const pending = new Map();
   const events = new Map();
@@ -69,327 +91,750 @@ async function connect(url) {
     const message = JSON.parse(data);
     if (message.method === 'Runtime.executionContextCreated') contexts.push(message.params.context);
     if (message.method === 'Runtime.executionContextsCleared') contexts.length = 0;
-    if (message.method && events.has(message.method)) { events.get(message.method)(message.params); events.delete(message.method); }
+    if (message.method && events.has(message.method)) {
+      events.get(message.method)(message.params);
+      events.delete(message.method);
+    }
     if (!message.id || !pending.has(message.id)) return;
-    const [resolve, reject] = pending.get(message.id); pending.delete(message.id);
-    if (message.error) reject(new Error(message.error.message)); else resolve(message.result);
+    const [resolveCall, reject] = pending.get(message.id);
+    pending.delete(message.id);
+    if (message.error) reject(new Error(message.error.message));
+    else resolveCall(message.result);
   };
   return {
     contexts,
-    event: name => new Promise(resolve => events.set(name, resolve)),
-    call: (method, params = {}, sessionId) => new Promise((resolve, reject) => { const id = ++next; pending.set(id, [resolve, reject]); socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})})); }),
-    close: () => socket.close()
+    event: name => new Promise(resolveEvent => events.set(name, resolveEvent)),
+    call: (method, params = {}, sessionId) => new Promise((resolveCall, reject) => {
+      const id = ++next;
+      pending.set(id, [resolveCall, reject]);
+      socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}));
+    }),
+    close: () => socket.close(),
   };
 }
+
 function readValue(result) {
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
   return result.result.value;
 }
-async function pageFor(browser, url) {
-  const target = await browser.call('Target.createTarget', {url:'about:blank'});
+
+const evalIn = async (page, expression) => readValue(await page.call('Runtime.evaluate', {
+  expression, awaitPromise: true, returnByValue: true,
+}));
+
+const snap = async (page, name) => {
+  const bytes = Buffer.from((await page.call('Page.captureScreenshot', {format: 'png'})).data, 'base64');
+  await writeFile(join(evidence, name), bytes);
+  return createHash('sha256').update(bytes).digest('hex');
+};
+
+async function pageFor(url) {
+  const target = await browser.call('Target.createTarget', {url: 'about:blank'});
   const {targetInfos} = await browser.call('Target.getTargets');
   assert(targetInfos.some(info => info.targetId === target.targetId));
   const version = await fetch(browserHttp + '/json/list').then(r => r.json());
   const page = await connect(version.find(info => info.id === target.targetId).webSocketDebuggerUrl);
   await page.call('Page.enable');
   const loaded = page.event('Page.loadEventFired');
-  await page.call('Page.navigate', {url}); await within(loaded, 'Page load');
-  return {page, id:target.targetId};
+  await page.call('Page.navigate', {url});
+  await within(loaded, 'Page load');
+  return {page, id: target.targetId};
 }
-const overlayNode = `Array.from(document.documentElement.children).find(e => e.getAttribute('aria-hidden') === 'true' && e.style.position === 'fixed' && e.style.pointerEvents === 'none')`;
-const overlay = `Boolean(${overlayNode})`;
-async function state(page, value) {
-  const result = await page.call('Runtime.evaluate', {expression:`new Promise((resolve,reject)=>{const check=()=>${overlay};if(check()===${value})return resolve(check());const observer=new MutationObserver(()=>{if(check()===${value}){observer.disconnect();clearTimeout(timer);resolve(check())}});observer.observe(document.documentElement,{childList:true});const timer=setTimeout(()=>{observer.disconnect();reject(new Error('Paper layer did not reach expected state'))},10000)})`, awaitPromise:true, returnByValue:true});
-  return readValue(result);
-}
-const evalIn = async (page, expression) => readValue(await page.call('Runtime.evaluate', {expression, awaitPromise:true, returnByValue:true}));
-const snap = async (page, name) => writeFile(join(evidence, name), Buffer.from((await page.call('Page.captureScreenshot', {format:'png'})).data, 'base64'));
-const paperAction = async id => {
-  const {targetInfos} = await browser.call('Target.getTargets', {filter:[{type:'tab',exclude:false}]});
-  const tab = targetInfos.find(info => info.embedderData?.tabActive);
-  assert(tab, 'The reading tab must be active');
-  await browser.call('Extensions.triggerAction', {id, targetId:tab.targetId});
-};
-async function advancePaper(page, id) {
-  const changed = evalIn(page, `new Promise((resolve,reject)=>{const previous=${overlayNode};const observer=new MutationObserver(()=>{const current=${overlayNode};if(current!==previous){observer.disconnect();clearTimeout(timer);resolve(Boolean(current))}});observer.observe(document.documentElement,{childList:true});const timer=setTimeout(()=>{observer.disconnect();reject(Error('Paper did not advance'))},10000)})`);
-  await paperAction(id);
-  return changed;
-}
-async function closePaper(page, id) {
-  for (let i = 0; i < 4; i++) await advancePaper(page, id);
-}
+
 async function workerFor(id) {
-  const {page} = await pageFor(browser, `chrome-extension://${id}/manifest.json`);
+  const {page} = await pageFor(`chrome-extension://${id}/manifest.json`);
   return page;
 }
+
+const overlayNode = `Array.from(document.documentElement.children).find(e => e.getAttribute('aria-hidden') === 'true' && e.style.position === 'fixed' && e.style.pointerEvents === 'none')`;
+const overlay = `Boolean(${overlayNode})`;
+
+async function waitOverlayState(page, expected) {
+  const result = await page.call('Runtime.evaluate', {
+    expression: `new Promise((resolve, reject) => {
+      const check = () => ${overlay};
+      if (check() === ${expected}) return resolve(check());
+      const observer = new MutationObserver(() => {
+        if (check() === ${expected}) { observer.disconnect(); clearTimeout(timer); resolve(check()); }
+      });
+      observer.observe(document.documentElement, {childList: true});
+      const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Paper layer did not reach expected state')); }, 10000);
+    })`,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  return readValue(result);
+}
+
+async function waitForPopupTarget(extensionId, present) {
+  const popupUrl = `chrome-extension://${extensionId}/popup.html`;
+  const end = Date.now() + 10000;
+  while (Date.now() < end) {
+    const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
+    const found = targets.find(item => item.url === popupUrl);
+    if (present && found) return found;
+    if (!present && !found) return null;
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+  }
+  throw new Error(present ? 'Extension popup did not open' : 'Extension popup did not close');
+}
+
+async function openPopup(extensionId) {
+  const {targetInfos} = await browser.call('Target.getTargets', {filter: [{type: 'tab', exclude: false}]});
+  const tab = targetInfos.find(info => info.embedderData?.tabActive);
+  assert(tab, 'An active browser tab is required to open the popup');
+  await browser.call('Extensions.triggerAction', {id: extensionId, targetId: tab.targetId});
+  const info = await waitForPopupTarget(extensionId, true);
+  const popup = await connect(info.webSocketDebuggerUrl);
+  await popup.call('Page.enable');
+  const end = Date.now() + 15000;
+  let pillState = null;
+  while (Date.now() < end) {
+    try {
+      pillState = await within(
+        evalIn(popup, `document.readyState === 'complete' ? (document.getElementById('status-pill')?.dataset?.state || null) : null`),
+        'Poll popup state',
+        2000,
+      );
+      if (pillState && pillState !== 'loading') break;
+    } catch {}
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+  }
+  assert(pillState && pillState !== 'loading', `Popup did not finish loading (state=${pillState})`);
+  // Allow swatch canvases to finish painting.
+  await evalIn(popup, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+  return popup;
+}
+
+async function closePopup(extensionId, popup) {
+  try { await evalIn(popup, 'window.close()'); } catch {}
+  popup.close();
+  await waitForPopupTarget(extensionId, false);
+}
+
+async function popupState(popup) {
+  return evalIn(popup, `({
+    statusState: document.getElementById('status-pill').dataset.state,
+    statusText: document.getElementById('status-pill').textContent,
+    selectedTexture: document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture ?? null,
+    intensity: Number(document.getElementById('intensity-slider').value),
+    intensityText: document.getElementById('intensity-value').textContent,
+    toggleState: document.getElementById('toggle-btn').dataset.state,
+    toggleText: document.getElementById('toggle-btn').textContent,
+    toggleDisabled: document.getElementById('toggle-btn').disabled,
+    sliderDisabled: document.getElementById('intensity-slider').disabled,
+    allTexturesDisabled: Array.from(document.querySelectorAll('.texture-card')).every(b => b.disabled),
+    noticeHidden: document.getElementById('notice').hidden,
+    noticeText: document.getElementById('notice-text').textContent,
+    retryHidden: document.getElementById('retry-btn').hidden,
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+  })`);
+}
+
+async function clickInPopup(popup, selector) {
+  const rect = await evalIn(popup, `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) throw new Error('Missing element ' + ${JSON.stringify(selector)});
+    const r = el.getBoundingClientRect();
+    return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+  })()`);
+  await popup.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount: 1});
+  await popup.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount: 1});
+}
+
+async function dragSlider(popup, fraction) {
+  const rect = await evalIn(popup, `(() => {
+    const el = document.getElementById('intensity-slider');
+    const r = el.getBoundingClientRect();
+    const currentFraction = (Number(el.value) - Number(el.min)) / (Number(el.max) - Number(el.min));
+    return {
+      startX: r.left + 8 + currentFraction * (r.width - 16),
+      endX: r.left + 8 + ${fraction} * (r.width - 16),
+      y: r.top + r.height / 2,
+      startValue: Number(el.value),
+    };
+  })()`);
+  assert(Math.abs(rect.endX - rect.startX) > 20, 'Slider drag must move by a non-zero horizontal distance');
+  await popup.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: rect.startX, y: rect.y, button: 'left', clickCount: 1});
+  const steps = 6;
+  for (let i = 1; i <= steps; i++) {
+    const x = rect.startX + ((rect.endX - rect.startX) * i) / steps;
+    await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y: rect.y, button: 'left', buttons: 1});
+    await new Promise(resolveStep => setTimeout(resolveStep, 25));
+  }
+  await popup.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: rect.endX, y: rect.y, button: 'left', clickCount: 1});
+}
+
+async function waitPopupCondition(popup, predicateExpr, label) {
+  return within(evalIn(popup, `new Promise((resolve, reject) => {
+    const end = Date.now() + 10000;
+    const check = () => {
+      const val = (${predicateExpr});
+      if (val) return resolve(val);
+      if (Date.now() > end) return reject(new Error(${JSON.stringify(label)} + ' failed'));
+      setTimeout(check, 25);
+    };
+    check();
+  })`), label);
+}
+
+async function sendKey(target, key, code, windowsVirtualKeyCode, text) {
+  await target.call('Input.dispatchKeyEvent', {
+    type: text ? 'keyDown' : 'rawKeyDown',
+    key,
+    code,
+    windowsVirtualKeyCode,
+    ...(text ? {text, unmodifiedText: text} : {}),
+  });
+  await target.call('Input.dispatchKeyEvent', {type: 'keyUp', key, code, windowsVirtualKeyCode});
+}
+
 async function status(worker, pattern) {
-  return within(evalIn(worker, `new Promise((resolve,reject)=>{const end=Date.now()+10000;const check=async()=>{try{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});const title=await chrome.action.getTitle({tabId:tab.id});if(${pattern}.test(title))return resolve({title,badge:await chrome.action.getBadgeText({tabId:tab.id})});if(Date.now()>end)return reject(Error(title));setTimeout(check,20)}catch(error){reject(error)}};check()})`), 'Action status');
+  return within(evalIn(worker, `new Promise((resolve, reject) => {
+    const end = Date.now() + 10000;
+    const check = async () => {
+      try {
+        const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+        const title = await chrome.action.getTitle({tabId: tab.id});
+        if (${pattern}.test(title)) return resolve({title, badge: await chrome.action.getBadgeText({tabId: tab.id})});
+        if (Date.now() > end) return reject(Error(title));
+        setTimeout(check, 20);
+      } catch (error) { reject(error); }
+    };
+    check();
+  })`), 'Action status');
+}
+
+async function readStorage(worker) {
+  return evalIn(worker, `chrome.storage.local.get(null)`);
 }
 
 // The strict-image-policy regression uses identical reading content with and without the policy.
 async function cspFixture(strict, extensionId, worker) {
   const name = strict ? 'strict' : 'normal';
-  const {targetId} = await browser.call('Target.createTarget', {url:'about:blank'});
+  const {targetId} = await browser.call('Target.createTarget', {url: 'about:blank'});
   const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
   const page = await connect(targets.find(info => info.id === targetId).webSocketDebuggerUrl);
   try {
     await page.call('Page.enable');
-    await page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
-    await page.call('Fetch.enable', {patterns:[{urlPattern:'https://paper.test/*'}]});
-    const request = page.event('Fetch.requestPaused'), loaded = page.event('Page.loadEventFired');
-    const navigating = page.call('Page.navigate', {url:`https://paper.test/read/${name}`});
+    await page.call('Emulation.setDeviceMetricsOverride', {width: 1000, height: 700, deviceScaleFactor: 1, mobile: false});
+    await page.call('Fetch.enable', {patterns: [{urlPattern: 'https://paper.test/*'}]});
+    const request = page.event('Fetch.requestPaused');
+    const loaded = page.event('Page.loadEventFired');
+    const navigating = page.call('Page.navigate', {url: `https://paper.test/read/${name}`});
     const {requestId} = await within(request, 'CSP request');
-    const responseHeaders = [{name:'Content-Type',value:'text/html; charset=utf-8'}];
-    if (strict) responseHeaders.push({name:'Content-Security-Policy',value:"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'"});
+    const responseHeaders = [{name: 'Content-Type', value: 'text/html; charset=utf-8'}];
+    if (strict) {
+      responseHeaders.push({
+        name: 'Content-Security-Policy',
+        value: "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'",
+      });
+    }
     const body = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Terms and definitions</title><main><h1>HTTP Semantics</h1><p>HTTP is a family of stateless, application-level, request/response protocols that share a generic interface, extensible semantics, and self-descriptive messages.</p></main></html>';
-    await page.call('Fetch.fulfillRequest', {requestId,responseCode:200,responseHeaders,body:Buffer.from(body).toString('base64')});
-    await navigating; await within(loaded, 'CSP fixture load');
+    await page.call('Fetch.fulfillRequest', {
+      requestId, responseCode: 200, responseHeaders, body: Buffer.from(body).toString('base64'),
+    });
+    await navigating;
+    await within(loaded, 'CSP fixture load');
     await browser.call('Target.activateTarget', {targetId});
     await evalIn(page, `window.imageViolations = []; document.addEventListener('securitypolicyviolation', event => {
-      if (event.effectiveDirective === 'img-src') imageViolations.push({blocked:event.blockedURI, disposition:event.disposition});
+      if (event.effectiveDirective === 'img-src') imageViolations.push({blocked: event.blockedURI, disposition: event.disposition});
     })`);
-    const screenshot = async state => {
-      const {data} = await page.call('Page.captureScreenshot', {format:'png',clip:{x:30,y:180,width:128,height:128,scale:1}});
-      const bytes = Buffer.from(data,'base64');
-      await writeFile(join(evidence, `${name}-${state}.png`), bytes);
+    const screenshot = async phase => {
+      const {data} = await page.call('Page.captureScreenshot', {format: 'png', clip: {x: 30, y: 180, width: 128, height: 128, scale: 1}});
+      const bytes = Buffer.from(data, 'base64');
+      await writeFile(join(evidence, `${name}-${phase}.png`), bytes);
       return createHash('sha256').update(bytes).digest('hex');
     };
     const before = await screenshot('before');
-    await paperAction(extensionId);
+
+    // Opening the popup must be strictly read-only (no DOM writes until the user acts).
+    const popup = await openPopup(extensionId);
+    assert.equal(await evalIn(page, overlay), false, `${name}: opening popup must not draw before selection`);
+    const ui = await popupState(popup);
+    assert.equal(ui.statusState, 'off');
+    assert.equal(ui.overflowX, false);
+
+    await clickInPopup(popup, '#toggle-btn');
+    await waitOverlayState(page, true);
     const result = await status(worker, '/已显示|无法/');
     const after = await screenshot('after');
-    const hasLayer = await evalIn(page, overlay);
     const imageViolations = await evalIn(page, 'imageViolations');
-    console.log('Paper on reading page:', JSON.stringify({name,before,after,...result,hasLayer,imageViolations}));
-    assert.equal(hasLayer, true, `${name}: clicking should display a paper layer`);
-    assert.notEqual(after, before, `${name}: the paper layer must change rendered pixels`);
+    console.log('Paper on reading page:', JSON.stringify({name, before, after, ...result, imageViolations}));
+    assert.notEqual(after, before, `${name}: enabling paper must change rendered pixels`);
     assert.equal(result.badge, '');
     assert.deepEqual(imageViolations, [], 'Drawing the bundled tile must not load a blocked image');
+
     if (strict) {
       const icon = (await readFile(resolve('extension/icon-128.png'))).toString('base64');
       const blocked = await within(evalIn(page, `Promise.all([
         new Promise(resolve => document.addEventListener('securitypolicyviolation', event => {
-          if (event.effectiveDirective === 'img-src') resolve({blocked:event.blockedURI, disposition:event.disposition});
+          if (event.effectiveDirective === 'img-src') resolve({blocked: event.blockedURI, disposition: event.disposition});
         })),
-        new Promise(resolve => { const image = new Image(); image.onerror = () => resolve('error');
-          image.onload = () => resolve('load'); image.src = 'data:image/png;base64,${icon}'; })
+        new Promise(resolve => {
+          const image = new Image();
+          image.onerror = () => resolve('error');
+          image.onload = () => resolve('load');
+          image.src = 'data:image/png;base64,${icon}';
+        })
       ])`), 'Page image policy enforcement');
-      assert.deepEqual(blocked, [{blocked:'data', disposition:'enforce'}, 'error']);
+      assert.deepEqual(blocked, [{blocked: 'data', disposition: 'enforce'}, 'error']);
       console.log('Page image policy still enforced:', JSON.stringify(blocked));
     }
-    await closePaper(page, extensionId);
+
+    await clickInPopup(popup, '#toggle-btn');
+    await waitOverlayState(page, false);
     await status(worker, '/已关闭/');
+    await closePopup(extensionId, popup);
     const closed = await screenshot('closed');
     assert.equal(closed, before, `${name}: closing must restore the reading pixels`);
-    console.log('Paper closed:', JSON.stringify({name,closed}));
+    console.log('Paper closed:', JSON.stringify({name, closed}));
     return after;
   } finally {
-    page.close(); await browser.call('Target.closeTarget', {targetId});
+    page.close();
+    await browser.call('Target.closeTarget', {targetId});
   }
 }
 
 try {
   await startChrome();
-  const extension = await browser.call('Extensions.loadUnpacked', {path:resolve('extension')});
+  const extension = await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
   let worker = await workerFor(extension.id);
   const permissions = await evalIn(worker, 'chrome.permissions.getAll()');
-  assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting']);
+  assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting', 'storage']);
   assert.deepEqual(permissions.origins, []);
+
   const normal = await cspFixture(false, extension.id, worker);
   assert.equal(await cspFixture(true, extension.id, worker), normal, 'The image policy must not change the rendered paper');
-  const reader = await pageFor(browser, 'https://www.rfc-editor.org/rfc/rfc9110.html');
-  await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
+
+  const reader = await pageFor('https://www.rfc-editor.org/rfc/rfc9110.html');
+  await reader.page.call('Emulation.setDeviceMetricsOverride', {width: 1000, height: 700, deviceScaleFactor: 1, mobile: false});
+  await evalIn(reader.page, `new Promise(res => { const check = () => document.querySelector('#rfcEditorBanner, .status') ? res() : setTimeout(check, 50); setTimeout(res, 2500); check(); })`);
+  await new Promise(resolveWait => setTimeout(resolveWait, 300));
   assert.match(await evalIn(reader.page, 'document.title'), /RFC 9110/, 'The reading page must load before testing the extension');
   assert.equal(await evalIn(reader.page, overlay), false);
-  await snap(reader.page, 'before.png');
-  await browser.call('Target.activateTarget', {targetId:reader.id});
-  const shown = state(reader.page, true);
-  await paperAction(extension.id);
-  assert.equal(await shown, true);
-  await snap(reader.page, 'after.png');
-  await evalIn(reader.page, `(()=>{const box=document.createElement('div');box.id='mattepulp-input-fixture';box.style.cssText='position:fixed;left:40px;top:40px;z-index:1000;background:white;color:black;padding:10px';box.innerHTML='<span id="mattepulp-select">Paper texture reading sample</span> <a id="mattepulp-link" href="#mattepulp-link-target">Reading link</a>';document.body.append(box)})()`);
-  const textRect = await evalIn(reader.page, `(()=>{const r=document.querySelector('#mattepulp-select').getBoundingClientRect();return {left:r.left,right:r.right,y:r.top+r.height/2}})()`);
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mousePressed',x:textRect.left+2,y:textRect.y,button:'left',clickCount:1});
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseMoved',x:textRect.right-2,y:textRect.y,button:'left',buttons:1});
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseReleased',x:textRect.right-2,y:textRect.y,button:'left',clickCount:1});
+  const offHash = await snap(reader.page, 'after-reading-off.png');
+
+  await browser.call('Target.activateTarget', {targetId: reader.id});
+
+  let popup = await openPopup(extension.id);
+  assert.equal(await evalIn(reader.page, overlay), false, 'Opening popup must leave the reading page unchanged');
+  const offUi = await popupState(popup);
+  assert.equal(offUi.statusState, 'off');
+  assert.equal(offUi.toggleText, '开启纸层');
+  assert.equal(offUi.selectedTexture, 'ClassicMatte');
+  assert.equal(offUi.intensity, 15);
+  assert.equal(offUi.overflowX, false, 'Popup must have zero horizontal overflow');
+  await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+  await snap(popup, 'after-popup-light-off.png');
+
+  await popup.call('Emulation.setEmulatedMedia', {
+    features: [
+      {name: 'prefers-color-scheme', value: 'light'},
+      {name: 'prefers-reduced-motion', value: 'reduce'},
+    ],
+  });
+  const reducedDuration = await evalIn(popup, `getComputedStyle(document.getElementById('toggle-btn')).transitionDuration`);
+  assert(reducedDuration.split(',').every(part => part.trim() === '0s'), `prefers-reduced-motion must disable transitions (got ${reducedDuration})`);
+  await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+
+  const focusedIds = [];
+  for (let i = 0; i < 6; i++) {
+    await sendKey(popup, 'Tab', 'Tab', 9);
+    const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.tagName`);
+    focusedIds.push(active);
+  }
+  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'intensity-slider', 'toggle-btn']);
+
+  await sendKey(popup, 'Enter', 'Enter', 13, '\r');
+  await waitOverlayState(reader.page, true);
+  await waitPopupCondition(popup, `document.getElementById('status-pill').dataset.state === 'on'`, 'Keyboard toggle ON');
+  const classic15Hash = await snap(reader.page, 'after-reading-classic-15.png');
+  assert.notEqual(classic15Hash, offHash);
+
+  await evalIn(popup, `document.getElementById('intensity-slider').focus()`);
+  await sendKey(popup, 'ArrowRight', 'ArrowRight', 39);
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '16%'`, 'Keyboard ArrowRight 16%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 16) return res(s); if (Date.now() > end) return rej(new Error('storage not 16')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 16%');
+  await sendKey(popup, 'ArrowLeft', 'ArrowLeft', 37);
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '15%'`, 'Keyboard ArrowLeft 15%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15) return res(s); if (Date.now() > end) return rej(new Error('storage not 15')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 15%');
+
+  await reader.page.call('Runtime.enable');
+  const readerIsolated = reader.page.contexts.find(c => c.origin === `chrome-extension://${extension.id}`);
+  assert(readerIsolated, 'Isolated extension context must exist on active reading page');
+  readValue(await reader.page.call('Runtime.evaluate', {
+    contextId: readerIsolated.id,
+    expression: `(() => {
+      const orig = globalThis.createImageBitmap;
+      globalThis.__mattepulpDecodeCount = 0;
+      globalThis.__mattepulpOrigDecode = orig;
+      globalThis.createImageBitmap = (...args) => { globalThis.__mattepulpDecodeCount += 1; return orig(...args); };
+    })()`,
+  }));
+  await dragSlider(popup, 1.0);
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '30%'`, 'Drag slider to 30%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 30) return res(s); if (Date.now() > end) return rej(new Error('storage not 30')); setTimeout(f, 25); }; f(); })`), 'Commit 30%');
+  const decodeDuringDrag = readValue(await reader.page.call('Runtime.evaluate', {
+    contextId: readerIsolated.id, expression: 'globalThis.__mattepulpDecodeCount', returnByValue: true,
+  }));
+  assert.equal(decodeDuringDrag, 0, 'Same-texture intensity drag must not re-decode the texture');
+  readValue(await reader.page.call('Runtime.evaluate', {
+    contextId: readerIsolated.id, expression: 'globalThis.createImageBitmap = globalThis.__mattepulpOrigDecode;',
+  }));
+  const classic30Hash = await snap(reader.page, 'after-reading-classic-30.png');
+  assert.notEqual(classic30Hash, classic15Hash, '30% intensity must render distinct pixels from 15%');
+  assert.notEqual(classic30Hash, offHash, '30% intensity must differ from off state');
+
+  await dragSlider(popup, 0.0);
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '15%'`, 'Drag slider back to 15%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15) return res(s); if (Date.now() > end) return rej(new Error('storage not 15')); setTimeout(f, 25); }; f(); })`), 'Commit back to 15%');
+
+  const textureHashes = [classic15Hash];
+  for (const [id, file] of [
+    ['WhisperWeave', 'after-reading-weave-15.png'],
+    ['Parchment', 'after-reading-parchment-15.png'],
+    ['VellumMist', 'after-reading-vellum-15.png'],
+  ]) {
+    await clickInPopup(popup, `.texture-card[data-texture="${id}"]`);
+    await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === ${JSON.stringify(id)}`, `Select ${id}`);
+    await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['texture']); if (s.texture === ${JSON.stringify(id)}) return res(s); if (Date.now() > end) return rej(new Error('storage texture mismatch')); setTimeout(f, 25); }; f(); })`), `Persist ${id}`);
+    textureHashes.push(await snap(reader.page, file));
+  }
+  assert.equal(new Set(textureHashes).size, 4, 'All four textures must render distinct pixels');
+
+  await clickInPopup(popup, '.texture-card[data-texture="Parchment"]');
+  await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'Parchment'`, 'Select Parchment');
+  await dragSlider(popup, 1.0);
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '30%'`, 'Parchment 30%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['texture', 'intensity']); if (s.texture === 'Parchment' && s.intensity === 30) return res(s); if (Date.now() > end) return rej(new Error('storage not Parchment 30')); setTimeout(f, 25); }; f(); })`), 'Persist Parchment 30%');
+  const parchment30Hash = await snap(reader.page, 'after-reading-parchment-30.png');
+  assert.notEqual(parchment30Hash, textureHashes[2], 'Parchment 30% must differ from Parchment 15%');
+
+  await dragSlider(popup, 0.6);
+  await waitPopupCondition(popup, `Number(document.getElementById('intensity-slider').value) >= 22 && Number(document.getElementById('intensity-slider').value) <= 26`, 'Drag near 24%');
+  const showcaseIntensity = await evalIn(popup, `Number(document.getElementById('intensity-slider').value)`);
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === ${showcaseIntensity}) return res(s); if (Date.now() > end) return rej(new Error('storage not settled')); setTimeout(f, 25); }; f(); })`), 'Persist showcase intensity');
+  await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 1, y: 1});
+  await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+  await evalIn(popup, `Promise.all(document.getAnimations().map(a => a.finished)).catch(() => {})`);
+  await new Promise(resolvePaint => setTimeout(resolvePaint, 160));
+  await snap(popup, 'after-popup-light-on.png');
+  await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});
+  await evalIn(popup, `Promise.all(document.getAnimations().map(a => a.finished)).catch(() => {})`);
+  await new Promise(resolvePaint => setTimeout(resolvePaint, 160));
+  await snap(popup, 'after-popup-dark-on.png');
+  await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+  await new Promise(resolvePaint => setTimeout(resolvePaint, 160));
+
+  const allSwTargets = await browser.call('Target.getTargets');
+  const swInfo = allSwTargets.targetInfos.find(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`));
+  assert(swInfo, 'Extension service worker must be running');
+  const {sessionId: swSession} = await browser.call('Target.attachToTarget', {targetId: swInfo.targetId, flatten: true});
+  debugSession = swSession;
+  await browser.call('Runtime.enable', {}, swSession);
+  readValue(await browser.call('Runtime.evaluate', {
+    expression: `(() => {
+      globalThis.__origStorageSet = chrome.storage.local.set.bind(chrome.storage.local);
+      chrome.storage.local.set = () => Promise.reject(new Error('Simulated quota error'));
+    })()`,
+  }, swSession));
+  await clickInPopup(popup, '.texture-card[data-texture="VellumMist"]');
+  await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, 'Save error rollback notice');
+  const rollbackUi = await popupState(popup);
+  assert.equal(rollbackUi.selectedTexture, 'Parchment', 'Popup must roll back to previous texture on save failure');
+  assert.equal(rollbackUi.intensity, showcaseIntensity);
+  assert.match(rollbackUi.noticeText, /未能保存偏好/);
+  const liveAfterRollback = readValue(await reader.page.call('Runtime.evaluate', {
+    contextId: readerIsolated.id,
+    expression: `({textureId: globalThis.__mattepulp_overlay_controller__?.textureId, intensity: globalThis.__mattepulp_overlay_controller__?.intensity})`,
+    returnByValue: true,
+  }));
+  assert.deepEqual(liveAfterRollback, {textureId: 'Parchment', intensity: showcaseIntensity});
+  await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 1, y: 1});
+  await new Promise(resolvePaint => setTimeout(resolvePaint, 160));
+  await snap(popup, 'after-popup-save-error.png');
+
+  readValue(await browser.call('Runtime.evaluate', {
+    expression: `chrome.storage.local.set = globalThis.__origStorageSet;`,
+  }, swSession));
+  await clickInPopup(popup, '#retry-btn');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['texture', 'intensity']); if (s.texture === 'VellumMist' && s.intensity === ${showcaseIntensity}) return res(s); if (Date.now() > end) return rej(new Error('retry did not persist VellumMist')); setTimeout(f, 25); }; f(); })`), 'Retry persist VellumMist');
+  await waitPopupCondition(popup, `document.getElementById('notice').hidden && document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'VellumMist'`, 'Retry recovery');
+  await browser.call('Target.detachFromTarget', {sessionId: swSession});
+  debugSession = undefined;
+  assert.deepEqual(await readStorage(worker), {texture: 'VellumMist', intensity: showcaseIntensity});
+  await closePopup(extension.id, popup);
+
+  await evalIn(reader.page, `(() => {
+    const box = document.createElement('div');
+    box.id = 'mattepulp-input-fixture';
+    box.style.cssText = 'position:fixed;left:40px;top:40px;z-index:1000;background:white;color:black;padding:10px';
+    box.innerHTML = '<span id="mattepulp-select">Paper texture reading sample</span> <a id="mattepulp-link" href="#mattepulp-link-target">Reading link</a>';
+    document.body.append(box);
+  })()`);
+  const textRect = await evalIn(reader.page, `(() => { const r = document.querySelector('#mattepulp-select').getBoundingClientRect(); return {left: r.left, right: r.right, y: r.top + r.height / 2}; })()`);
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: textRect.left + 2, y: textRect.y, button: 'left', clickCount: 1});
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: textRect.right - 2, y: textRect.y, button: 'left', buttons: 1});
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: textRect.right - 2, y: textRect.y, button: 'left', clickCount: 1});
   assert.match(await evalIn(reader.page, 'getSelection().toString()'), /texture reading/);
-  const scrolled = evalIn(reader.page, `new Promise(resolve=>addEventListener('scroll',()=>resolve(scrollY),{once:true}))`);
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseWheel',x:500,y:500,deltaX:0,deltaY:400});
+  const scrolled = evalIn(reader.page, `new Promise(resolve => addEventListener('scroll', () => resolve(scrollY), {once: true}))`);
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 500, y: 500, deltaX: 0, deltaY: 400});
   assert(await within(scrolled, 'Mouse wheel scroll') > 0, 'Mouse wheel must scroll the reading page');
-  await evalIn(reader.page, 'window.scrollTo(0,0)');
-  const zoom = await evalIn(worker, `(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});await chrome.tabs.setZoom(tab.id,1.25);return chrome.tabs.getZoom(tab.id)})()`);
+  await evalIn(reader.page, 'window.scrollTo(0, 0)');
+
+  const zoom = await evalIn(worker, `(async () => { const [tab] = await chrome.tabs.query({active: true, currentWindow: true}); await chrome.tabs.setZoom(tab.id, 1.25); return chrome.tabs.getZoom(tab.id); })()`);
   assert.equal(zoom, 1.25);
-  await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1150,height:750,deviceScaleFactor:2,mobile:false});
+  await reader.page.call('Emulation.setDeviceMetricsOverride', {width: 1150, height: 750, deviceScaleFactor: 2, mobile: false});
   const highDensity = await within(evalIn(reader.page, `new Promise(resolve => {
     const canvas = ${overlayNode};
     const check = () => {
       if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) return;
       observer.disconnect();
       const corner = canvas.getContext('2d').getImageData(canvas.width - 32, canvas.height - 32, 32, 32).data;
-      resolve({dpr:devicePixelRatio, width:canvas.width, height:canvas.height, painted:corner.some((value, index) => index % 4 === 3 && value > 0)});
+      resolve({dpr: devicePixelRatio, width: canvas.width, height: canvas.height, painted: corner.some((value, index) => index % 4 === 3 && value > 0)});
     };
     const observer = new MutationObserver(check);
-    observer.observe(canvas, {attributes:true,attributeFilter:['width','height']});
+    observer.observe(canvas, {attributes: true, attributeFilter: ['width', 'height']});
     check();
-  })`), 'Resized canvas at 125% zoom and 2× density');
-  assert(highDensity.dpr > 1, 'The second rendering must use a higher pixel density');
-  assert.equal(highDensity.painted, true, 'The resized paper must reach the viewport corner');
-  console.log('Resized paper backing at 125% zoom, 2× density:', JSON.stringify(highDensity));
+  })`), 'Resized canvas at 125% zoom and 2x density');
+  assert(highDensity.dpr > 1);
+  assert.equal(highDensity.painted, true);
+  console.log('Resized paper backing at 125% zoom, 2x density:', JSON.stringify(highDensity));
   await snap(reader.page, 'after-zoom-125-density-2.png');
-  await evalIn(worker, `(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});await chrome.tabs.setZoom(tab.id,1)})()`);
-  await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
-  const idleStart = Date.now(), idle = [];
+  await evalIn(worker, `(async () => { const [tab] = await chrome.tabs.query({active: true, currentWindow: true}); await chrome.tabs.setZoom(tab.id, 1); })()`);
+  await reader.page.call('Emulation.setDeviceMetricsOverride', {width: 1000, height: 700, deviceScaleFactor: 1, mobile: false});
+
+  const idleStart = Date.now();
+  const idle = [];
   for (let seconds = 5; seconds <= 70; seconds += 5) {
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, idleStart + seconds * 1000 - Date.now())));
-    idle.push({elapsedMs:Date.now()-idleStart, present:await evalIn(reader.page, overlay)});
+    await new Promise(resolveWait => setTimeout(resolveWait, Math.max(0, idleStart + seconds * 1000 - Date.now())));
+    idle.push({elapsedMs: Date.now() - idleStart, present: await evalIn(reader.page, overlay)});
   }
   await writeFile(join(evidence, 'idle.json'), JSON.stringify(idle, null, 2));
   assert(idle.every(item => item.present), 'Paper must stay visible throughout 70 seconds of idle');
-  await evalIn(reader.page, `document.querySelector('#mattepulp-input-fixture').style.display='none'; getSelection().removeAllRanges()`);
-  await snap(reader.page, 'cycle-classic.png');
-  const pixels = [createHash('sha256').update(await readFile(join(evidence, 'cycle-classic.png'))).digest('hex')];
-  for (const name of ['weave', 'parchment', 'vellum']) {
-    assert.equal(await advancePaper(reader.page, extension.id), true);
-    await snap(reader.page, `${name}.png`);
-    pixels.push(createHash('sha256').update(await readFile(join(evidence, `${name}.png`))).digest('hex'));
-  }
-  assert.equal(new Set(pixels).size, 4, 'The four approved textures must render distinct pixels');
-  assert.equal(await advancePaper(reader.page, extension.id), false);
-  const classicAgain = state(reader.page, true); await paperAction(extension.id); await classicAgain;
-  await evalIn(reader.page, `document.querySelector('#mattepulp-input-fixture').style.display=''`);
-  const second = await pageFor(browser, 'https://www.rfc-editor.org/rfc/rfc9110.html');
-  await browser.call('Target.activateTarget', {targetId:second.id});
-  assert.equal(await evalIn(second.page, overlay), false);
-  const secondShown = state(second.page, true); await paperAction(extension.id); await secondShown;
-  await closePaper(second.page, extension.id);
-  assert.equal(await evalIn(reader.page, overlay), true);
-  await browser.call('Target.closeTarget', {targetId:second.id}); second.page.close();
-  await browser.call('Target.activateTarget', {targetId:reader.id});
-  await evalIn(reader.page, `navigation.updateCurrentEntry({state:{reading:true}})`);
+  popup = await openPopup(extension.id);
+  const afterIdleUi = await popupState(popup);
+  assert.equal(afterIdleUi.statusState, 'on', 'Reopening popup after 70s idle must report active state');
+  assert.equal(afterIdleUi.selectedTexture, 'VellumMist');
+  assert.equal(afterIdleUi.intensity, showcaseIntensity);
+  await closePopup(extension.id, popup);
+
+  const second = await pageFor('https://www.rfc-editor.org/rfc/rfc9110.html');
+  await browser.call('Target.activateTarget', {targetId: second.id});
+  assert.equal(await evalIn(second.page, overlay), false, 'New tab must not auto-apply paper');
+  popup = await openPopup(extension.id);
+  const secondUi = await popupState(popup);
+  assert.equal(secondUi.statusState, 'off');
+  assert.equal(secondUi.selectedTexture, 'VellumMist', 'New tab popup must reuse locally saved texture');
+  assert.equal(secondUi.intensity, showcaseIntensity, 'New tab popup must reuse locally saved intensity');
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(second.page, true);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(second.page, false);
+  await closePopup(extension.id, popup);
+  assert.equal(await evalIn(reader.page, overlay), true, 'Closing second tab must not affect first tab');
+  await browser.call('Target.closeTarget', {targetId: second.id});
+  second.page.close();
+
+  await browser.call('Target.activateTarget', {targetId: reader.id});
+  await evalIn(reader.page, `navigation.updateCurrentEntry({state: {reading: true}})`);
   assert.equal(await evalIn(reader.page, overlay), true, 'Updating only history state must keep the paper');
-  const link = await evalIn(reader.page, `(()=>{const e=document.querySelector('#mattepulp-link'),r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,hit:document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===e}})()`);
+  const link = await evalIn(reader.page, `(() => { const e = document.querySelector('#mattepulp-link'), r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2, hit: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e}; })()`);
   assert.equal(link.hit, true, 'The paper layer must not cover the link');
-  await evalIn(reader.page, `navigation.addEventListener('navigate', event => event.preventDefault(), {once:true})`);
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mousePressed',x:link.x,y:link.y,button:'left',clickCount:1});
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseReleased',x:link.x,y:link.y,button:'left',clickCount:1});
+  await evalIn(reader.page, `navigation.addEventListener('navigate', event => event.preventDefault(), {once: true})`);
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1});
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1});
   assert.equal(await evalIn(reader.page, overlay), true, 'A cancelled navigation must leave the paper visible');
-  await evalIn(reader.page, `Array.from(document.documentElement.children).find(e=>e.getAttribute('aria-hidden')==='true'&&e.style.position==='fixed'&&e.style.pointerEvents==='none').remove()`);
-  const reopened = state(reader.page, true); await paperAction(extension.id); await reopened;
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mousePressed',x:link.x,y:link.y,button:'left',clickCount:1});
-  await reader.page.call('Input.dispatchMouseEvent', {type:'mouseReleased',x:link.x,y:link.y,button:'left',clickCount:1});
-  assert.equal(await state(reader.page, false), false);
-  const historyShown = state(reader.page, true); await paperAction(extension.id); await historyShown;
+
+  await evalIn(reader.page, `${overlayNode}.remove()`);
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
+
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1});
+  await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1});
+  assert.equal(await waitOverlayState(reader.page, false), false);
+
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
   await evalIn(reader.page, `history.pushState({}, '', '#mattepulp-test')`);
-  assert.equal(await state(reader.page, false), false);
-  const hashShown = state(reader.page, true); await paperAction(extension.id); await hashShown;
+  assert.equal(await waitOverlayState(reader.page, false), false);
+
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
   await evalIn(reader.page, `location.hash = 'mattepulp-anchor'`);
-  assert.equal(await state(reader.page, false), false);
-  const again = state(reader.page, true); await paperAction(extension.id); await again;
+  assert.equal(await waitOverlayState(reader.page, false), false);
+
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
   const loaded = reader.page.event('Page.loadEventFired');
-  await reader.page.call('Page.reload'); await within(loaded, 'Reload');
+  await reader.page.call('Page.reload');
+  await within(loaded, 'Reload');
   assert.equal(await evalIn(reader.page, overlay), false);
-  await evalIn(reader.page, `window.addEventListener('pageshow', event => {window.__mattepulpRestored = event.persisted})`);
-  await evalIn(reader.page, `window.__mattepulpRestored = undefined`);
-  const beforeLeave = state(reader.page, true); await paperAction(extension.id); await beforeLeave;
-  const history = await reader.page.call('Page.getNavigationHistory');
-  const previousEntry = history.entries[history.currentIndex].id;
+
+  await evalIn(reader.page, `window.addEventListener('pageshow', event => { window.__mattepulpRestored = event.persisted; }); window.__mattepulpRestored = undefined;`);
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
+  const navHistory = await reader.page.call('Page.getNavigationHistory');
+  const previousEntry = navHistory.entries[navHistory.currentIndex].id;
   const newLoad = reader.page.event('Page.loadEventFired');
-  await reader.page.call('Page.navigate', {url:'https://www.rfc-editor.org/rfc/rfc9111.html'}); await within(newLoad, 'Cross-document navigation');
+  await reader.page.call('Page.navigate', {url: 'https://www.rfc-editor.org/rfc/rfc9111.html'});
+  await within(newLoad, 'Cross-document navigation');
   assert.equal(await evalIn(reader.page, overlay), false);
   const back = reader.page.event('Page.frameNavigated');
-  await reader.page.call('Page.navigateToHistoryEntry', {entryId:previousEntry}); await within(back, 'Back navigation');
-  const cacheRestored = await within(evalIn(reader.page, `new Promise(resolve=>{if(window.__mattepulpRestored!==undefined)resolve(window.__mattepulpRestored);else addEventListener('pageshow', event=>resolve(event.persisted),{once:true})})`), 'BFCache pageshow');
+  await reader.page.call('Page.navigateToHistoryEntry', {entryId: previousEntry});
+  await within(back, 'Back navigation');
+  const cacheRestored = await within(evalIn(reader.page, `new Promise(resolve => { if (window.__mattepulpRestored !== undefined) resolve(window.__mattepulpRestored); else addEventListener('pageshow', event => resolve(event.persisted), {once: true}); })`), 'BFCache pageshow');
   assert.equal(cacheRestored, true, 'Back navigation must restore the prior document from BFCache');
   assert.equal(await evalIn(reader.page, overlay), false);
-  await reader.page.call('Runtime.enable');
-  const wakeShown = state(reader.page, true); await paperAction(extension.id); await wakeShown;
-  await closePaper(reader.page, extension.id);
+
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, false);
   const isolated = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
   assert(isolated, 'The action must create an extension isolated context in the current document');
-  readValue(await reader.page.call('Runtime.evaluate', {contextId:isolated.id, expression:`globalThis.__decodeOriginal = globalThis.createImageBitmap;
-    globalThis.__decodeStarted = new Promise(started => {
-      globalThis.createImageBitmap = async (...args) => {
-        await new Promise(release => { globalThis.__releaseDecode = release; started(); });
-        return globalThis.__decodeOriginal(...args);
-      };
-    });`}));
+  readValue(await reader.page.call('Runtime.evaluate', {
+    contextId: isolated.id,
+    expression: `globalThis.__decodeOriginal = globalThis.createImageBitmap;
+      globalThis.__decodeStarted = new Promise(started => {
+        globalThis.createImageBitmap = async (...args) => {
+          await new Promise(release => { globalThis.__releaseDecode = release; started(); });
+          return globalThis.__decodeOriginal(...args);
+        };
+      });`,
+  }));
   const allTargets = await browser.call('Target.getTargets');
   const service = allTargets.targetInfos.find(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`));
   assert(service, 'The extension worker must be available to record the in-flight action');
-  const {sessionId} = await browser.call('Target.attachToTarget', {targetId:service.targetId, flatten:true});
+  const {sessionId} = await browser.call('Target.attachToTarget', {targetId: service.targetId, flatten: true});
   debugSession = sessionId;
   await browser.call('Runtime.enable', {}, sessionId);
-  readValue(await browser.call('Runtime.evaluate', {expression:`(() => {
-    const original = chrome.scripting.executeScript;
-    const {promise, resolve} = Promise.withResolvers();
-    globalThis.__mattepulpTrace = [];
-    globalThis.__mattepulpFirstResult = promise;
-    chrome.scripting.executeScript = async function(request) {
-      const {target, func, world} = request;
-      globalThis.__mattepulpTrace.push({target, stage:func.name, world});
-      const result = await original.call(this, request);
-      resolve(result[0]?.result);
-      return result;
-    };
-  })()`}, sessionId));
-  await paperAction(extension.id);
-  await within(reader.page.call('Runtime.evaluate', {contextId:isolated.id,expression:'globalThis.__decodeStarted',awaitPromise:true,returnByValue:true}), 'Original document bitmap decode started');
+  readValue(await browser.call('Runtime.evaluate', {
+    expression: `(() => {
+      const original = chrome.scripting.executeScript;
+      const {promise, resolve} = Promise.withResolvers();
+      globalThis.__mattepulpTrace = [];
+      globalThis.__mattepulpFirstResult = promise;
+      chrome.scripting.executeScript = async function(request) {
+        const {target, func, world} = request;
+        globalThis.__mattepulpTrace.push({target, stage: func.name, world});
+        const result = await original.call(this, request);
+        if (func.name === 'applyOverlay') resolve(result[0]?.result);
+        return result;
+      };
+    })()`,
+  }, sessionId));
+  await clickInPopup(popup, '#toggle-btn');
+  await within(reader.page.call('Runtime.evaluate', {
+    contextId: isolated.id, expression: 'globalThis.__decodeStarted', awaitPromise: true, returnByValue: true,
+  }), 'Original document bitmap decode started');
+  await closePopup(extension.id, popup);
   await evalIn(reader.page, 'window.__mattepulpRestored = undefined');
   const raceHistory = await reader.page.call('Page.getNavigationHistory');
   const raceEntry = raceHistory.entries[raceHistory.currentIndex].id;
   const replaced = reader.page.event('Page.loadEventFired');
-  await reader.page.call('Page.navigate', {url:'https://www.rfc-editor.org/rfc/rfc9111.html'}); await within(replaced, 'Document replacement');
-  const trace = readValue(await browser.call('Runtime.evaluate', {expression:'globalThis.__mattepulpTrace',returnByValue:true}, sessionId));
-  assert.equal(trace.length, 1, 'The old action must not inject again after replacement');
-  assert.equal(trace[0].stage, 'toggleOverlay');
-  assert.equal(trace[0].world, 'ISOLATED');
-  assert.deepEqual(trace[0].target.frameIds, [0]);
+  await reader.page.call('Page.navigate', {url: 'https://www.rfc-editor.org/rfc/rfc9111.html'});
+  await within(replaced, 'Document replacement');
+  const trace = readValue(await browser.call('Runtime.evaluate', {expression: 'globalThis.__mattepulpTrace', returnByValue: true}, sessionId));
+  const applyCalls = trace.filter(entry => entry.stage === 'applyOverlay');
+  assert.equal(applyCalls.length, 1, 'The old action must not inject applyOverlay again after replacement');
+  assert.equal(applyCalls[0].world, 'ISOLATED');
+  assert.deepEqual(applyCalls[0].target.frameIds, [0]);
   assert.equal(await evalIn(reader.page, overlay), false, 'The old click must not draw on a replacement document');
   const raceBack = reader.page.event('Page.frameNavigated');
-  await reader.page.call('Page.navigateToHistoryEntry', {entryId:raceEntry}); await within(raceBack, 'Return to interrupted document');
-  const restoredRace = await within(evalIn(reader.page, `new Promise(resolve=>{if(window.__mattepulpRestored!==undefined)resolve(window.__mattepulpRestored);else addEventListener('pageshow', event=>resolve(event.persisted),{once:true})})`), 'Interrupted document pageshow');
-  assert.equal(restoredRace, true, 'The interrupted document must return from BFCache');
-  assert.equal(await evalIn(reader.page, overlay), false, 'The interrupted paper must not return from BFCache');
-  const originalWorld = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
-  assert(originalWorld, 'The restored document must retain its isolated context');
-  assert.equal(readValue(await reader.page.call('Runtime.evaluate', {contextId:originalWorld.id, expression:'globalThis.__mattepulp_overlay_controller__ === undefined',returnByValue:true})), true, 'The interrupted controller must be removed');
-  await reader.page.call('Runtime.evaluate', {contextId:originalWorld.id, expression:'globalThis.createImageBitmap = globalThis.__decodeOriginal; globalThis.__releaseDecode()'});
-  const oldAction = readValue(await within(browser.call('Runtime.evaluate', {
-    expression:'globalThis.__mattepulpFirstResult', awaitPromise:true, returnByValue:true
-  }, sessionId), 'Cancelled decode result'));
-  assert.equal(oldAction, 'cancelled');
+  await reader.page.call('Page.navigateToHistoryEntry', {entryId: raceEntry});
+  await within(raceBack, 'Return to interrupted document');
+  const restoredRace = await within(evalIn(reader.page, `new Promise(resolve => { if (window.__mattepulpRestored !== undefined) resolve(window.__mattepulpRestored); else addEventListener('pageshow', event => resolve(event.persisted), {once: true}); })`), 'Interrupted document pageshow');
+  assert.equal(restoredRace, true);
   assert.equal(await evalIn(reader.page, overlay), false);
-  assert.equal(readValue(await browser.call('Runtime.evaluate', {expression:'globalThis.__mattepulpTrace.length',returnByValue:true}, sessionId)), 1, 'Returning must not reinject the old action');
-  console.log('Interrupted action:', JSON.stringify({calls:trace.length, world:trace[0].world, replacementLayer:false, backFromCache:restoredRace, restoredController:false,oldAction}));
-  await browser.call('Target.detachFromTarget', {sessionId}); debugSession = undefined;
-  const freshClick = state(reader.page, true); await paperAction(extension.id); await freshClick;
-  await closePaper(reader.page, extension.id);
-  const restricted = await pageFor(browser, 'chrome://extensions/');
-  await browser.call('Target.activateTarget', {targetId:restricted.id});
-  await paperAction(extension.id);
+  const originalWorld = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
+  assert(originalWorld);
+  assert.equal(readValue(await reader.page.call('Runtime.evaluate', {
+    contextId: originalWorld.id, expression: 'globalThis.__mattepulp_overlay_controller__ === undefined', returnByValue: true,
+  })), true);
+  await reader.page.call('Runtime.evaluate', {
+    contextId: originalWorld.id, expression: 'globalThis.createImageBitmap = globalThis.__decodeOriginal; globalThis.__releaseDecode()',
+  });
+  const oldAction = readValue(await within(browser.call('Runtime.evaluate', {
+    expression: 'globalThis.__mattepulpFirstResult', awaitPromise: true, returnByValue: true,
+  }, sessionId), 'Cancelled decode result'));
+  assert.deepEqual(oldAction, {status: 'cancelled'});
+  assert.equal(await evalIn(reader.page, overlay), false);
+  assert.equal(readValue(await browser.call('Runtime.evaluate', {
+    expression: 'globalThis.__mattepulpTrace.filter(e => e.stage === "applyOverlay").length', returnByValue: true,
+  }, sessionId)), 1);
+  console.log('Interrupted action:', JSON.stringify({applyCalls: applyCalls.length, world: applyCalls[0].world, oldAction}));
+  await browser.call('Target.detachFromTarget', {sessionId});
+  debugSession = undefined;
+
+  const restricted = await pageFor('chrome://extensions/');
+  await browser.call('Target.activateTarget', {targetId: restricted.id});
+  popup = await openPopup(extension.id);
+  const restrictedUi = await popupState(popup);
+  assert.equal(restrictedUi.statusState, 'unavailable');
+  assert.equal(restrictedUi.noticeHidden, false);
+  assert.match(restrictedUi.noticeText, /无法在此网页显示纸层/);
+  assert.equal(restrictedUi.toggleDisabled, true);
+  assert.equal(restrictedUi.sliderDisabled, true);
+  assert.equal(restrictedUi.allTexturesDisabled, true);
+  assert.equal(restrictedUi.overflowX, false);
+  await snap(popup, 'after-popup-restricted.png');
   assert.equal((await status(worker, '/无法/')).badge, '!');
-  restricted.page.close(); await browser.call('Target.closeTarget', {targetId:restricted.id});
-  await browser.call('Target.activateTarget', {targetId:reader.id});
-  const beforeRestart = state(reader.page, true); await paperAction(extension.id); await beforeRestart;
-  reader.page.close(); worker.close();
+  await closePopup(extension.id, popup);
+  restricted.page.close();
+  await browser.call('Target.closeTarget', {targetId: restricted.id});
+
+  await browser.call('Target.activateTarget', {targetId: reader.id});
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
+  reader.page.close();
+  worker.close();
   await stopChrome();
   await startChrome(true);
   const installed = await browser.call('Extensions.getExtensions');
-  if (!installed.extensions.some(item => item.id === extension.id && item.enabled)) await browser.call('Extensions.loadUnpacked', {path:resolve('extension')});
+  if (!installed.extensions.some(item => item.id === extension.id && item.enabled)) {
+    await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
+  }
   const targetsAfterRestart = await fetch(browserHttp + '/json/list').then(r => r.json());
   const restoredTarget = targetsAfterRestart.find(item => item.type === 'page' && item.url.includes('/rfc/rfc9110.html'));
   assert(restoredTarget, 'The previously open reading tab must be restored by Chrome');
   const restored = await connect(restoredTarget.webSocketDebuggerUrl);
   await restored.call('Page.enable');
   const restoredLoad = restored.event('Page.loadEventFired');
-  if (!await evalIn(restored, `document.readyState === 'complete' && location.pathname === '/rfc/rfc9110.html'`)) await within(restoredLoad, 'Restored reading page load');
-  assert.equal(await evalIn(restored, overlay), false);
+  if (!await evalIn(restored, `document.readyState === 'complete' && location.pathname === '/rfc/rfc9110.html'`)) {
+    await within(restoredLoad, 'Restored reading page load');
+  }
+  assert.equal(await evalIn(restored, overlay), false, 'Paper must not auto-return after browser restart');
+  await browser.call('Target.activateTarget', {targetId: restoredTarget.id});
+  popup = await openPopup(extension.id);
+  const restartUi = await popupState(popup);
+  assert.equal(restartUi.statusState, 'off');
+  assert.equal(restartUi.selectedTexture, 'VellumMist', 'Local texture preference must survive browser restart');
+  assert.equal(restartUi.intensity, showcaseIntensity, 'Local intensity preference must survive browser restart');
+  await closePopup(extension.id, popup);
   restored.close();
-  console.log('Click toggling, tab isolation, navigation, idle, zoom, CSP and restart passed.');
+  console.log('Popup manual-on, 4 textures, 15%-30% intensity, local storage, rollback, CSP, idle, zoom, navigation, restricted page, and restart passed.');
 } finally {
   try {
-    if (debugSession) { try { await within(browser.call('Debugger.resume', {}, debugSession), 'Release debugger'); } catch {} }
+    if (debugSession) {
+      try { await within(browser.call('Debugger.resume', {}, debugSession), 'Release debugger'); } catch {}
+    }
     await stopChrome();
+  } finally {
+    await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
   }
-  finally { await rm(profile, {recursive:true, force:true, maxRetries:5, retryDelay:200}); }
 }
