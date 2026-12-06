@@ -42,8 +42,10 @@ async function startChrome(restore = false) {
 
 async function stopChrome() {
   try {
-    if (browser) await browser.call('Browser.close');
-    else if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill();
+    if (browser) {
+      try { await browser.call('Browser.close'); }
+      catch (error) { if (error.message !== 'DevTools connection closed') throw error; }
+    } else if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill();
   } finally {
     browser?.close();
     browser = undefined;
@@ -59,6 +61,10 @@ async function connect(url) {
   const pending = new Map();
   const events = new Map();
   const contexts = [];
+  socket.onclose = () => {
+    for (const [, reject] of pending.values()) reject(new Error('DevTools connection closed'));
+    pending.clear();
+  };
   socket.onmessage = ({data}) => {
     const message = JSON.parse(data);
     if (message.method === 'Runtime.executionContextCreated') contexts.push(message.params.context);
@@ -104,6 +110,14 @@ const paperAction = async id => {
   assert(tab, 'The reading tab must be active');
   await browser.call('Extensions.triggerAction', {id, targetId:tab.targetId});
 };
+async function advancePaper(page, id) {
+  const changed = evalIn(page, `new Promise((resolve,reject)=>{const previous=${overlayNode};const observer=new MutationObserver(()=>{const current=${overlayNode};if(current!==previous){observer.disconnect();clearTimeout(timer);resolve(Boolean(current))}});observer.observe(document.documentElement,{childList:true});const timer=setTimeout(()=>{observer.disconnect();reject(Error('Paper did not advance'))},10000)})`);
+  await paperAction(id);
+  return changed;
+}
+async function closePaper(page, id) {
+  for (let i = 0; i < 4; i++) await advancePaper(page, id);
+}
 async function workerFor(id) {
   const {page} = await pageFor(browser, `chrome-extension://${id}/manifest.json`);
   return page;
@@ -163,7 +177,7 @@ async function cspFixture(strict, extensionId, worker) {
       assert.deepEqual(blocked, [{blocked:'data', disposition:'enforce'}, 'error']);
       console.log('Page image policy still enforced:', JSON.stringify(blocked));
     }
-    await paperAction(extensionId);
+    await closePaper(page, extensionId);
     await status(worker, '/已关闭/');
     const closed = await screenshot('closed');
     assert.equal(closed, before, `${name}: closing must restore the reading pixels`);
@@ -231,12 +245,23 @@ try {
   }
   await writeFile(join(evidence, 'idle.json'), JSON.stringify(idle, null, 2));
   assert(idle.every(item => item.present), 'Paper must stay visible throughout 70 seconds of idle');
-  await snap(reader.page, 'after-idle.png');
+  await evalIn(reader.page, `document.querySelector('#mattepulp-input-fixture').style.display='none'; getSelection().removeAllRanges()`);
+  await snap(reader.page, 'cycle-classic.png');
+  const pixels = [createHash('sha256').update(await readFile(join(evidence, 'cycle-classic.png'))).digest('hex')];
+  for (const name of ['weave', 'parchment', 'vellum']) {
+    assert.equal(await advancePaper(reader.page, extension.id), true);
+    await snap(reader.page, `${name}.png`);
+    pixels.push(createHash('sha256').update(await readFile(join(evidence, `${name}.png`))).digest('hex'));
+  }
+  assert.equal(new Set(pixels).size, 4, 'The four approved textures must render distinct pixels');
+  assert.equal(await advancePaper(reader.page, extension.id), false);
+  const classicAgain = state(reader.page, true); await paperAction(extension.id); await classicAgain;
+  await evalIn(reader.page, `document.querySelector('#mattepulp-input-fixture').style.display=''`);
   const second = await pageFor(browser, 'https://www.rfc-editor.org/rfc/rfc9110.html');
   await browser.call('Target.activateTarget', {targetId:second.id});
   assert.equal(await evalIn(second.page, overlay), false);
   const secondShown = state(second.page, true); await paperAction(extension.id); await secondShown;
-  const secondHidden = state(second.page, false); await paperAction(extension.id); await secondHidden;
+  await closePaper(second.page, extension.id);
   assert.equal(await evalIn(reader.page, overlay), true);
   await browser.call('Target.closeTarget', {targetId:second.id}); second.page.close();
   await browser.call('Target.activateTarget', {targetId:reader.id});
@@ -278,7 +303,7 @@ try {
   assert.equal(await evalIn(reader.page, overlay), false);
   await reader.page.call('Runtime.enable');
   const wakeShown = state(reader.page, true); await paperAction(extension.id); await wakeShown;
-  const wakeHidden = state(reader.page, false); await paperAction(extension.id); await wakeHidden;
+  await closePaper(reader.page, extension.id);
   const isolated = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
   assert(isolated, 'The action must create an extension isolated context in the current document');
   readValue(await reader.page.call('Runtime.evaluate', {contextId:isolated.id, expression:`globalThis.__decodeOriginal = globalThis.createImageBitmap;
@@ -338,7 +363,7 @@ try {
   console.log('Interrupted action:', JSON.stringify({calls:trace.length, world:trace[0].world, replacementLayer:false, backFromCache:restoredRace, restoredController:false,oldAction}));
   await browser.call('Target.detachFromTarget', {sessionId}); debugSession = undefined;
   const freshClick = state(reader.page, true); await paperAction(extension.id); await freshClick;
-  const freshClose = state(reader.page, false); await paperAction(extension.id); await freshClose;
+  await closePaper(reader.page, extension.id);
   const restricted = await pageFor(browser, 'chrome://extensions/');
   await browser.call('Target.activateTarget', {targetId:restricted.id});
   await paperAction(extension.id);
@@ -355,6 +380,9 @@ try {
   const restoredTarget = targetsAfterRestart.find(item => item.type === 'page' && item.url.includes('/rfc/rfc9110.html'));
   assert(restoredTarget, 'The previously open reading tab must be restored by Chrome');
   const restored = await connect(restoredTarget.webSocketDebuggerUrl);
+  await restored.call('Page.enable');
+  const restoredLoad = restored.event('Page.loadEventFired');
+  if (!await evalIn(restored, `document.readyState === 'complete' && location.pathname === '/rfc/rfc9110.html'`)) await within(restoredLoad, 'Restored reading page load');
   assert.equal(await evalIn(restored, overlay), false);
   restored.close();
   console.log('Click toggling, tab isolation, navigation, idle, zoom, CSP and restart passed.');

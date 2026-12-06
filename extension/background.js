@@ -1,4 +1,8 @@
-import {texturePng} from './texture.js';
+import {texturePng as classic} from './texture.js';
+import {texturePng as weave} from './texture-WhisperWeave.js';
+import {texturePng as parchment} from './texture-Parchment.js';
+import {texturePng as vellum} from './texture-VellumMist.js';
+const textures = [classic, weave, parchment, vellum];
 import {toggleOverlay} from './overlay.js';
 
 let nextAction = 0;
@@ -10,7 +14,7 @@ chrome.action.onClicked.addListener(tab => {
   const token = ++nextAction;
   latest.set(tabId, token);
   chrome.scripting.executeScript({
-    target: {tabId, frameIds: [0]}, world: 'ISOLATED', func: toggleOverlay, args: [texturePng]
+    target: {tabId, frameIds: [0]}, world: 'ISOLATED', func: toggleOverlay, args: [textures]
   }).then(async ([result]) => {
     if (latest.get(tabId) !== token || result.result === 'cancelled') return;
     if (result.result !== 'shown' && result.result !== 'closed') throw new Error('Paper unavailable');

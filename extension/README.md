@@ -1,15 +1,17 @@
 # MattePulp 网页纸层（Chrome）
 
-这是独立于桌面程序的 Chrome 扩展。点击工具栏图标，即可在当前网页显示或关闭经典哑光纸纹，无需配置规则或运行桌面程序。
+这是独立于桌面程序的 Chrome 扩展。点击工具栏图标，依次在当前网页显示经典哑光、织物纹理、羊皮纸、薄纱雾面并关闭纸层，无需配置规则或运行桌面程序。
+
+本说明描述源码中的行为；已发布的 0.1.3 和包含 Canvas 修复的 0.1.4 候选版仍为单击开关经典哑光。
 
 ## Installation and use
 
-On Windows or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
+This guide describes the source version; the released 0.1.3 and the 0.1.4 candidate with the Canvas fix still toggle Classic Matte. On Windows or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
 
 1. Open [GitHub Releases](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.4`, and download `MattePulp-Chrome-v0.1.4.zip` under Assets, not `Source code (zip)`. If the asset is not listed, it is not yet available there.
 2. Extract the ZIP to a folder you will keep. Chrome cannot load the ZIP directly; keep the extracted folder in place.
 3. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder directly containing `manifest.json`. If Chrome cannot find the manifest, check which folder you selected.
-4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. Click its icon to show the paper layer and click again to hide it. Activate other tabs separately; the layer does not automatically return after a refresh, navigation, or restart.
+4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. In the source build, click its icon to cycle through Classic Matte, Whisper Weave, Parchment, Vellum Mist, and off. The released 0.1.3 and the 0.1.4 candidate with the Canvas fix instead toggle Classic Matte on and off. Activate other tabs separately; the layer does not automatically return after a refresh, navigation, or restart.
 5. An exclamation mark on the icon means the layer cannot be shown on that page. Hover over the icon for details.
 
 The extension does not update automatically: download, extract, and manually load each new version. If you installed an older source version, remove it and completely restart Chrome before installing the new one. The extension ID and old settings may not be retained. If a managed browser disables developer mode, contact its administrator rather than bypassing the restriction.
@@ -21,7 +23,7 @@ The extension does not update automatically: download, extract, and manually loa
 1. 打开 [GitHub Releases](https://github.com/SueBwj/MattePulp/releases)，在 `chrome-extension-v0.1.4` 的 Assets 中下载 `MattePulp-Chrome-v0.1.4.zip`，不要选择 `Source code (zip)`。如果看不到该附件，则目前尚不能从这里下载。
 2. 将 ZIP 解压到长期保留的目录。Chrome 不能直接加载 ZIP；请保留解压后的文件夹。
 3. 在 Chrome 地址栏打开 `chrome://extensions`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择直接包含 `manifest.json` 的文件夹。如果提示找不到清单，请检查是否选中了该文件夹。
-4. 打开普通网页，必要时通过工具栏的扩展程序菜单固定 MattePulp 图标。点击图标显示纸层，再点一次关闭。其他标签页需分别点击；刷新、导航或重启后纸层不会自动恢复。
+4. 打开普通网页，必要时通过工具栏的扩展程序菜单固定 MattePulp 图标。源码构建版点击图标依次显示经典哑光、织物纹理、羊皮纸、薄纱雾面，再次点击关闭；已发布的 0.1.3 和包含 Canvas 修复的 0.1.4 候选版则仅开关经典哑光。其他标签页需分别点击；刷新、导航或重启后纸层不会自动恢复。
 5. 图标出现感叹号表示无法在当前页面显示纸层，可将指针移到图标上查看提示。
 
 扩展不会自动更新：更新时需重新下载、解压并手动加载新版。旧源码安装用户应先卸载旧版并完全重启 Chrome，再按上述步骤安装；不承诺保留扩展 ID 或旧设置。受管理的浏览器如果禁用了开发者模式，请联系管理员，不要尝试绕过。
@@ -47,6 +49,6 @@ unzip -t MattePulp-Chrome.zip
 
 ## 测试
 
-使用 Node.js 运行 `npm --prefix extension test`。还需要在隔离 Chrome 中验证实际页面、站内导航、权限和阅读交互。纸纹来自项目的共享纹理生成器，使用经典哑光、原色、15% 强度。
+使用 Node.js 运行 `npm --prefix extension test`。还需要在隔离 Chrome 中验证实际页面、站内导航、权限和阅读交互。纸纹来自项目的共享纹理生成器，使用四种纹理、原色、15% 强度。
 
-重新生成纸纹：运行 `cargo run --locked --release --bin export_textures -- <临时输出目录>`，然后运行 `python3 extension/export_texture.py <临时输出目录>/ClassicMatte-15.bgra extension/texture.js`。
+重新生成纸纹：运行 `cargo run --locked --release --bin export_textures -- <临时输出目录>`，然后对 `ClassicMatte`、`WhisperWeave`、`Parchment` 和 `VellumMist` 的 `-15.bgra` 分别运行 `python3 extension/export_texture.py <输入文件> <输出文件>`，输出依次为 `extension/texture.js` 和 `extension/texture-<名称>.js`。
