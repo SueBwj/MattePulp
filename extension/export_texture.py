@@ -27,7 +27,7 @@ def main():
     png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
            + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
     encoded = base64.b64encode(png).decode('ascii')
-    pathlib.Path(sys.argv[2]).write_text(f'export const textureData = "data:image/png;base64,{encoded}";\n', encoding='utf-8')
+    pathlib.Path(sys.argv[2]).write_text(f'export const texturePng = "{encoded}";\n', encoding='utf-8')
 
 
 if __name__ == '__main__':
