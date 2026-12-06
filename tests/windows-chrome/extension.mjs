@@ -380,6 +380,9 @@ try {
   const restoredTarget = targetsAfterRestart.find(item => item.type === 'page' && item.url.includes('/rfc/rfc9110.html'));
   assert(restoredTarget, 'The previously open reading tab must be restored by Chrome');
   const restored = await connect(restoredTarget.webSocketDebuggerUrl);
+  await restored.call('Page.enable');
+  const restoredLoad = restored.event('Page.loadEventFired');
+  if (!await evalIn(restored, `document.readyState === 'complete' && location.pathname === '/rfc/rfc9110.html'`)) await within(restoredLoad, 'Restored reading page load');
   assert.equal(await evalIn(restored, overlay), false);
   restored.close();
   console.log('Click toggling, tab isolation, navigation, idle, zoom, CSP and restart passed.');
