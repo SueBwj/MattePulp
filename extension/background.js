@@ -1,4 +1,4 @@
-import {textureData} from './texture.js';
+import {texturePng} from './texture.js';
 import {toggleOverlay} from './overlay.js';
 
 let nextAction = 0;
@@ -10,7 +10,7 @@ chrome.action.onClicked.addListener(tab => {
   const token = ++nextAction;
   latest.set(tabId, token);
   chrome.scripting.executeScript({
-    target: {tabId, frameIds: [0]}, world: 'ISOLATED', func: toggleOverlay, args: [textureData]
+    target: {tabId, frameIds: [0]}, world: 'ISOLATED', func: toggleOverlay, args: [texturePng]
   }).then(async ([result]) => {
     if (latest.get(tabId) !== token || result.result === 'cancelled') return;
     if (result.result !== 'shown' && result.result !== 'closed') throw new Error('Paper unavailable');

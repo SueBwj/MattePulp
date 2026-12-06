@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, rm, writeFile, mkdir} from 'node:fs/promises';
+import {mkdtemp, rm, readFile, writeFile, mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import assert from 'node:assert/strict';
@@ -90,7 +90,8 @@ async function pageFor(browser, url) {
   await page.call('Page.navigate', {url}); await within(loaded, 'Page load');
   return {page, id:target.targetId};
 }
-const overlay = `Array.from(document.documentElement.children).some(e => e.getAttribute('aria-hidden') === 'true' && e.style.position === 'fixed' && e.style.pointerEvents === 'none')`;
+const overlayNode = `Array.from(document.documentElement.children).find(e => e.getAttribute('aria-hidden') === 'true' && e.style.position === 'fixed' && e.style.pointerEvents === 'none')`;
+const overlay = `Boolean(${overlayNode})`;
 async function state(page, value) {
   const result = await page.call('Runtime.evaluate', {expression:`new Promise((resolve,reject)=>{const check=()=>${overlay};if(check()===${value})return resolve(check());const observer=new MutationObserver(()=>{if(check()===${value}){observer.disconnect();clearTimeout(timer);resolve(check())}});observer.observe(document.documentElement,{childList:true});const timer=setTimeout(()=>{observer.disconnect();reject(new Error('Paper layer did not reach expected state'))},10000)})`, awaitPromise:true, returnByValue:true});
   return readValue(result);
@@ -111,6 +112,68 @@ async function status(worker, pattern) {
   return within(evalIn(worker, `new Promise((resolve,reject)=>{const end=Date.now()+10000;const check=async()=>{try{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});const title=await chrome.action.getTitle({tabId:tab.id});if(${pattern}.test(title))return resolve({title,badge:await chrome.action.getBadgeText({tabId:tab.id})});if(Date.now()>end)return reject(Error(title));setTimeout(check,20)}catch(error){reject(error)}};check()})`), 'Action status');
 }
 
+// The strict-image-policy regression uses identical reading content with and without the policy.
+async function cspFixture(strict, extensionId, worker) {
+  const name = strict ? 'strict' : 'normal';
+  const {targetId} = await browser.call('Target.createTarget', {url:'about:blank'});
+  const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
+  const page = await connect(targets.find(info => info.id === targetId).webSocketDebuggerUrl);
+  try {
+    await page.call('Page.enable');
+    await page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
+    await page.call('Fetch.enable', {patterns:[{urlPattern:'https://paper.test/*'}]});
+    const request = page.event('Fetch.requestPaused'), loaded = page.event('Page.loadEventFired');
+    const navigating = page.call('Page.navigate', {url:`https://paper.test/read/${name}`});
+    const {requestId} = await within(request, 'CSP request');
+    const responseHeaders = [{name:'Content-Type',value:'text/html; charset=utf-8'}];
+    if (strict) responseHeaders.push({name:'Content-Security-Policy',value:"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'"});
+    const body = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Terms and definitions</title><main><h1>HTTP Semantics</h1><p>HTTP is a family of stateless, application-level, request/response protocols that share a generic interface, extensible semantics, and self-descriptive messages.</p></main></html>';
+    await page.call('Fetch.fulfillRequest', {requestId,responseCode:200,responseHeaders,body:Buffer.from(body).toString('base64')});
+    await navigating; await within(loaded, 'CSP fixture load');
+    await browser.call('Target.activateTarget', {targetId});
+    await evalIn(page, `window.imageViolations = []; document.addEventListener('securitypolicyviolation', event => {
+      if (event.effectiveDirective === 'img-src') imageViolations.push({blocked:event.blockedURI, disposition:event.disposition});
+    })`);
+    const screenshot = async state => {
+      const {data} = await page.call('Page.captureScreenshot', {format:'png',clip:{x:30,y:180,width:128,height:128,scale:1}});
+      const bytes = Buffer.from(data,'base64');
+      await writeFile(join(evidence, `${name}-${state}.png`), bytes);
+      return createHash('sha256').update(bytes).digest('hex');
+    };
+    const before = await screenshot('before');
+    await paperAction(extensionId);
+    const result = await status(worker, '/已显示|无法/');
+    const after = await screenshot('after');
+    const hasLayer = await evalIn(page, overlay);
+    const imageViolations = await evalIn(page, 'imageViolations');
+    console.log('Paper on reading page:', JSON.stringify({name,before,after,...result,hasLayer,imageViolations}));
+    assert.equal(hasLayer, true, `${name}: clicking should display a paper layer`);
+    assert.notEqual(after, before, `${name}: the paper layer must change rendered pixels`);
+    assert.equal(result.badge, '');
+    assert.deepEqual(imageViolations, [], 'Drawing the bundled tile must not load a blocked image');
+    if (strict) {
+      const icon = (await readFile(resolve('extension/icon-128.png'))).toString('base64');
+      const blocked = await within(evalIn(page, `Promise.all([
+        new Promise(resolve => document.addEventListener('securitypolicyviolation', event => {
+          if (event.effectiveDirective === 'img-src') resolve({blocked:event.blockedURI, disposition:event.disposition});
+        })),
+        new Promise(resolve => { const image = new Image(); image.onerror = () => resolve('error');
+          image.onload = () => resolve('load'); image.src = 'data:image/png;base64,${icon}'; })
+      ])`), 'Page image policy enforcement');
+      assert.deepEqual(blocked, [{blocked:'data', disposition:'enforce'}, 'error']);
+      console.log('Page image policy still enforced:', JSON.stringify(blocked));
+    }
+    await paperAction(extensionId);
+    await status(worker, '/已关闭/');
+    const closed = await screenshot('closed');
+    assert.equal(closed, before, `${name}: closing must restore the reading pixels`);
+    console.log('Paper closed:', JSON.stringify({name,closed}));
+    return after;
+  } finally {
+    page.close(); await browser.call('Target.closeTarget', {targetId});
+  }
+}
+
 try {
   await startChrome();
   const extension = await browser.call('Extensions.loadUnpacked', {path:resolve('extension')});
@@ -118,6 +181,8 @@ try {
   const permissions = await evalIn(worker, 'chrome.permissions.getAll()');
   assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting']);
   assert.deepEqual(permissions.origins, []);
+  const normal = await cspFixture(false, extension.id, worker);
+  assert.equal(await cspFixture(true, extension.id, worker), normal, 'The image policy must not change the rendered paper');
   const reader = await pageFor(browser, 'https://www.rfc-editor.org/rfc/rfc9110.html');
   await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
   assert.match(await evalIn(reader.page, 'document.title'), /RFC 9110/, 'The reading page must load before testing the extension');
@@ -140,10 +205,22 @@ try {
   await evalIn(reader.page, 'window.scrollTo(0,0)');
   const zoom = await evalIn(worker, `(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});await chrome.tabs.setZoom(tab.id,1.25);return chrome.tabs.getZoom(tab.id)})()`);
   assert.equal(zoom, 1.25);
-  await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:2,mobile:false});
-  const highDensity = await evalIn(reader.page, `({dpr:devicePixelRatio, paper:${overlay}})`);
+  await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1150,height:750,deviceScaleFactor:2,mobile:false});
+  const highDensity = await within(evalIn(reader.page, `new Promise(resolve => {
+    const canvas = ${overlayNode};
+    const check = () => {
+      if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) return;
+      observer.disconnect();
+      const corner = canvas.getContext('2d').getImageData(canvas.width - 32, canvas.height - 32, 32, 32).data;
+      resolve({dpr:devicePixelRatio, width:canvas.width, height:canvas.height, painted:corner.some((value, index) => index % 4 === 3 && value > 0)});
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(canvas, {attributes:true,attributeFilter:['width','height']});
+    check();
+  })`), 'Resized canvas at 125% zoom and 2× density');
   assert(highDensity.dpr > 1, 'The second rendering must use a higher pixel density');
-  assert.equal(highDensity.paper, true);
+  assert.equal(highDensity.painted, true, 'The resized paper must reach the viewport corner');
+  console.log('Resized paper backing at 125% zoom, 2× density:', JSON.stringify(highDensity));
   await snap(reader.page, 'after-zoom-125-density-2.png');
   await evalIn(worker, `(async()=>{const [tab]=await chrome.tabs.query({active:true,currentWindow:true});await chrome.tabs.setZoom(tab.id,1)})()`);
   await reader.page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
@@ -204,16 +281,34 @@ try {
   const wakeHidden = state(reader.page, false); await paperAction(extension.id); await wakeHidden;
   const isolated = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
   assert(isolated, 'The action must create an extension isolated context in the current document');
-  readValue(await reader.page.call('Runtime.evaluate', {contextId:isolated.id, expression:`globalThis.__rafOriginal = [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame]; globalThis.__scheduled = new Promise(resolve => {globalThis.requestAnimationFrame = callback => {globalThis.__frame = callback; resolve(true); return 1}; globalThis.cancelAnimationFrame = () => {}})`}));
+  readValue(await reader.page.call('Runtime.evaluate', {contextId:isolated.id, expression:`globalThis.__decodeOriginal = globalThis.createImageBitmap;
+    globalThis.__decodeStarted = new Promise(started => {
+      globalThis.createImageBitmap = async (...args) => {
+        await new Promise(release => { globalThis.__releaseDecode = release; started(); });
+        return globalThis.__decodeOriginal(...args);
+      };
+    });`}));
   const allTargets = await browser.call('Target.getTargets');
   const service = allTargets.targetInfos.find(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`));
   assert(service, 'The extension worker must be available to record the in-flight action');
   const {sessionId} = await browser.call('Target.attachToTarget', {targetId:service.targetId, flatten:true});
   debugSession = sessionId;
   await browser.call('Runtime.enable', {}, sessionId);
-  readValue(await browser.call('Runtime.evaluate', {expression:`(()=>{const original=chrome.scripting.executeScript;globalThis.__mattepulpTrace=[];chrome.scripting.executeScript=async function(request){const entry={target:request.target,stage:request.func.name,world:request.world};globalThis.__mattepulpTrace.push(entry);const result=await original.call(this,request);if(result[0]?.documentId)entry.documentId=result[0].documentId;return result}})()`}, sessionId));
+  readValue(await browser.call('Runtime.evaluate', {expression:`(() => {
+    const original = chrome.scripting.executeScript;
+    const {promise, resolve} = Promise.withResolvers();
+    globalThis.__mattepulpTrace = [];
+    globalThis.__mattepulpFirstResult = promise;
+    chrome.scripting.executeScript = async function(request) {
+      const {target, func, world} = request;
+      globalThis.__mattepulpTrace.push({target, stage:func.name, world});
+      const result = await original.call(this, request);
+      resolve(result[0]?.result);
+      return result;
+    };
+  })()`}, sessionId));
   await paperAction(extension.id);
-  await within(reader.page.call('Runtime.evaluate', {contextId:isolated.id,expression:'globalThis.__scheduled',awaitPromise:true,returnByValue:true}), 'Original document probe scheduled');
+  await within(reader.page.call('Runtime.evaluate', {contextId:isolated.id,expression:'globalThis.__decodeStarted',awaitPromise:true,returnByValue:true}), 'Original document bitmap decode started');
   await evalIn(reader.page, 'window.__mattepulpRestored = undefined');
   const raceHistory = await reader.page.call('Page.getNavigationHistory');
   const raceEntry = raceHistory.entries[raceHistory.currentIndex].id;
@@ -233,46 +328,17 @@ try {
   const originalWorld = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
   assert(originalWorld, 'The restored document must retain its isolated context');
   assert.equal(readValue(await reader.page.call('Runtime.evaluate', {contextId:originalWorld.id, expression:'globalThis.__mattepulp_overlay_controller__ === undefined',returnByValue:true})), true, 'The interrupted controller must be removed');
-  await reader.page.call('Runtime.evaluate', {contextId:originalWorld.id, expression:'[globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame] = globalThis.__rafOriginal'});
+  await reader.page.call('Runtime.evaluate', {contextId:originalWorld.id, expression:'globalThis.createImageBitmap = globalThis.__decodeOriginal; globalThis.__releaseDecode()'});
+  const oldAction = readValue(await within(browser.call('Runtime.evaluate', {
+    expression:'globalThis.__mattepulpFirstResult', awaitPromise:true, returnByValue:true
+  }, sessionId), 'Cancelled decode result'));
+  assert.equal(oldAction, 'cancelled');
+  assert.equal(await evalIn(reader.page, overlay), false);
   assert.equal(readValue(await browser.call('Runtime.evaluate', {expression:'globalThis.__mattepulpTrace.length',returnByValue:true}, sessionId)), 1, 'Returning must not reinject the old action');
-  console.log('Interrupted action:', JSON.stringify({calls:trace.length, world:trace[0].world, replacementLayer:false, backFromCache:restoredRace, restoredController:false}));
+  console.log('Interrupted action:', JSON.stringify({calls:trace.length, world:trace[0].world, replacementLayer:false, backFromCache:restoredRace, restoredController:false,oldAction}));
   await browser.call('Target.detachFromTarget', {sessionId}); debugSession = undefined;
   const freshClick = state(reader.page, true); await paperAction(extension.id); await freshClick;
   const freshClose = state(reader.page, false); await paperAction(extension.id); await freshClose;
-  async function fixture(strict) {
-    const {targetId} = await browser.call('Target.createTarget', {url:'about:blank'});
-    const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
-    const page = await connect(targets.find(info => info.id === targetId).webSocketDebuggerUrl);
-    await page.call('Page.enable');
-    await page.call('Emulation.setDeviceMetricsOverride', {width:1000,height:700,deviceScaleFactor:1,mobile:false});
-    await page.call('Fetch.enable', {patterns:[{urlPattern:'https://paper.test/*'}]});
-    const request = page.event('Fetch.requestPaused'), loaded = page.event('Page.loadEventFired');
-    const navigating = page.call('Page.navigate', {url:`https://paper.test/read/${strict ? 'strict' : 'normal'}`});
-    const {requestId} = await within(request, 'CSP request');
-    const responseHeaders = [{name:'Content-Type',value:'text/html; charset=utf-8'}];
-    if (strict) responseHeaders.push({name:'Content-Security-Policy',value:"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'"});
-    await page.call('Fetch.fulfillRequest', {requestId,responseCode:200,responseHeaders,body:Buffer.from('<!doctype html><title>Reading fixture</title><h1>Reading page</h1><p>Paper texture sample text for reading.</p>').toString('base64')});
-    await navigating; await within(loaded, 'CSP fixture load');
-    await browser.call('Target.activateTarget', {targetId});
-    const screenshot = async name => {
-      const {data} = await page.call('Page.captureScreenshot', {format:'png',clip:{x:30,y:180,width:128,height:128,scale:1}});
-      const bytes = Buffer.from(data,'base64'); await writeFile(join(evidence,name),bytes);
-      return createHash('sha256').update(bytes).digest('hex');
-    };
-    const before = await screenshot(`${strict ? 'strict' : 'normal'}-before.png`);
-    await paperAction(extension.id);
-    const result = await status(worker, strict ? '/无法/' : '/已显示/');
-    const after = await screenshot(`${strict ? 'strict' : 'normal'}-after.png`);
-    const hasLayer = await evalIn(page, overlay);
-    if (strict) {
-      assert.equal(after,before); assert.equal(hasLayer,false); assert.equal(result.badge,'!');
-    } else {
-      assert.notEqual(after,before); assert.equal(hasLayer,true); assert.equal(result.badge,'');
-    }
-    console.log('CSP:', JSON.stringify({strict,before,after,...result,hasLayer}));
-    page.close(); await browser.call('Target.closeTarget',{targetId});
-  }
-  await fixture(false); await fixture(true);
   const restricted = await pageFor(browser, 'chrome://extensions/');
   await browser.call('Target.activateTarget', {targetId:restricted.id});
   await paperAction(extension.id);

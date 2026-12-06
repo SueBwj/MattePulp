@@ -1,125 +1,159 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {toggleOverlay} from './overlay.js';
-import {textureData} from './texture.js';
+import {texturePng} from './texture.js';
 
-test('Approved single isolated action: toggling, committed navigation and cancellation never read addresses', async () => {
-  const saved = {window:globalThis.window, document:globalThis.document, raf:globalThis.requestAnimationFrame, cancel:globalThis.cancelAnimationFrame, location:Object.getOwnPropertyDescriptor(globalThis,'location')};
+function documentHarness(t) {
   const listeners = new Map();
-  const forbidden = () => { throw Error('unexpected address access'); };
-  const navigation = new Proxy({addEventListener:(name,fn)=>listeners.set('nav:'+name,fn),removeEventListener:name=>listeners.delete('nav:'+name)}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
-  globalThis.window = new Proxy({navigation,addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
-  Object.defineProperty(globalThis,'location',{configurable:true,get:forbidden});
-  let nodes = new Set(), defer = false, frameId = 0, probes = 0;
-  const frames = new Map();
-  globalThis.requestAnimationFrame = fn => { const id = ++frameId; frames.set(id, fn); if (!defer) queueMicrotask(() => { if (frames.delete(id)) fn(); }); return id; };
-  globalThis.cancelAnimationFrame = id => frames.delete(id);
-  const make = tag => ({tag,style:{},setAttribute() {},get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return 512; },get offsetHeight() { return 512; }});
-  globalThis.document = new Proxy({createElement:make,documentElement:{append(node) { nodes.add(node); }}}, {get(target,key) { if (!(key in target)) return forbidden(); return target[key]; }});
-  const event = type => new Proxy({navigationType:type},{get(target,key) { if (key !== 'navigationType') return forbidden(); return target[key]; }});
-  try {
-    assert.equal(await toggleOverlay(textureData),'shown');
-    assert.equal(nodes.size,1);
-    listeners.get('nav:currententrychange')(event(null)); assert.equal(nodes.size,1);
-    listeners.get('nav:currententrychange')(event('push')); assert.equal(nodes.size,0);
-    assert.equal(await toggleOverlay(textureData),'shown');
-    const beforeClose = probes;
-    assert.equal(await toggleOverlay(textureData),'closed'); assert.equal(probes,beforeClose); assert.equal(nodes.size,0);
-    assert.equal(await toggleOverlay(textureData),'shown');
-    nodes.clear(); assert.equal(await toggleOverlay(textureData),'shown'); assert.equal(nodes.size,1);
-    assert.equal(await toggleOverlay(textureData),'closed');
-    defer = true;
-    const opening = toggleOverlay(textureData);
-    listeners.get('pagehide')();
-    assert.equal(await opening,'cancelled'); assert.equal(nodes.size,0);
-    const firstClick = toggleOverlay(textureData);
-    const beforeSecondClick = probes;
-    assert.equal(await toggleOverlay(textureData),'closed');
-    assert.equal(await firstClick,'cancelled');
-    assert.equal(nodes.size,0); assert.equal(probes,beforeSecondClick); assert.equal(frames.size,0);
-  } finally {
-    delete globalThis.__mattepulp_overlay_controller__;
-    globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel;
-    if (saved.location) Object.defineProperty(globalThis,'location',saved.location); else delete globalThis.location;
-  }
-});
-
-test('Approved single isolated action: toolbar uses only tab id and one top-frame injection', {timeout:1000}, async () => {
-  const saved=globalThis.chrome, calls=[];
-  let click, finish;
-  const completed=new Promise(resolve=>{finish=resolve;});
-  globalThis.chrome=new Proxy({action:{onClicked:{addListener(fn){click=fn;}},setBadgeText:async value=>calls.push(['badge',value]),setTitle:async value=>{calls.push(['title',value]);finish();}},scripting:{executeScript:async request=>{calls.push(['script',request]);return [{result:'shown'}];}}},{get(target,key){if(!(key in target))throw Error(`unexpected Chrome API ${String(key)}`);return target[key];}});
-  try {
-    await import('./background.js'); assert.deepEqual(calls,[]);
-    click(new Proxy({id:42},{get(target,key){if(key!=='id')throw Error(`unexpected tab property ${String(key)}`);return target[key];}}));
-    await completed;
-    const scripts=calls.filter(([kind])=>kind==='script').map(([,value])=>value);
-    assert.equal(scripts.length,1); assert.deepEqual(scripts[0].target,{tabId:42,frameIds:[0]});
-    assert.equal(scripts[0].world,'ISOLATED'); assert.equal(scripts[0].func,toggleOverlay); assert.deepEqual(scripts[0].args,[textureData]);
-    assert.equal(calls.find(([kind])=>kind==='badge')[1].text,'');
-  } finally { globalThis.chrome=saved; }
-});
-
-for (const failedStage of ['probe', 'draw']) test(`Approved click-only plan: failed ${failedStage} clears its document preparation before retry`, async () => {
-  const saved = {window:globalThis.window, document:globalThis.document, raf:globalThis.requestAnimationFrame, cancel:globalThis.cancelAnimationFrame};
   const nodes = new Set();
-  let failing = true, probes = 0;
-  globalThis.window = {navigation:{addEventListener() {},removeEventListener() {}},addEventListener() {},removeEventListener() {}};
-  globalThis.requestAnimationFrame = fn => { queueMicrotask(fn); return 1; };
-  globalThis.cancelAnimationFrame = () => {};
-  globalThis.document = {
-    createElement: tag => ({style:{},setAttribute() { this.layer = true; },get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { probes++; return {append() {}}; },get offsetWidth() { return failing && failedStage === 'probe' ? 32 : 512; },get offsetHeight() { return failing && failedStage === 'probe' ? 32 : 512; }}),
-    documentElement: {append(node) { if (failing && failedStage === 'draw' && node.layer) throw Error('draw blocked'); nodes.add(node); }}
+  const operations = [];
+  const decode = () => ({close() { operations.push('release tile'); }});
+  const restricted = (kind, value) => new Proxy(value, {get(target, key) {
+    if (!Object.hasOwn(target, key)) throw Error(`unexpected ${kind} property ${String(key)}`);
+    return target[key];
+  }});
+  const events = prefix => ({
+    addEventListener: (name, fn) => listeners.set(prefix + name, fn),
+    removeEventListener: name => listeners.delete(prefix + name)
+  });
+  const documentElement = {append(node) { nodes.add(node); }};
+  const globals = {
+    window: restricted('window', {navigation:restricted('navigation', events('nav:')), ...events('')}),
+    document: restricted('document', {
+      documentElement,
+      createElement(tag) {
+        assert.equal(tag, 'canvas');
+        return {
+          clientWidth:1000, clientHeight:700, style:{}, setAttribute() {},
+          get isConnected() { return nodes.has(this); }, remove() { nodes.delete(this); },
+          getContext() { return {createPattern() { return {}; }, fillRect() { operations.push('paint'); }}; }
+        };
+      }
+    }),
+    createImageBitmap: async () => decode(),
+    ResizeObserver: class {
+      observe() { operations.push('observe'); }
+      disconnect() { operations.push('disconnect'); }
+    },
+    location: undefined
   };
-  try {
-    if (failedStage === 'probe') assert.equal(await toggleOverlay(textureData), 'failed');
-    else await assert.rejects(toggleOverlay(textureData), /draw blocked/);
-    assert.equal(nodes.size, 0);
-    assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
-    failing = false;
-    assert.equal(await toggleOverlay(textureData), 'shown');
-    assert.equal(nodes.size, 1);
-    const probesBeforeClose = probes;
-    assert.equal(await toggleOverlay(textureData), 'closed');
-    assert.equal(nodes.size, 0);
-    assert.equal(probes, probesBeforeClose);
-  } finally {
-    delete globalThis.__mattepulp_overlay_controller__;
-    globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel;
+  const saved = Object.fromEntries(Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  for (const [name, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, name, {configurable:true, writable:true, value});
   }
+  Object.defineProperty(globalThis, 'location', {get() { throw Error('unexpected location read'); }});
+  t.after(() => {
+    globalThis.__mattepulp_overlay_controller__?.();
+    for (const [name, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const delayDecode = () => {
+    const {promise, resolve} = Promise.withResolvers();
+    t.mock.method(globalThis, 'createImageBitmap', () => promise);
+    return () => resolve(decode());
+  };
+  return {listeners, nodes, operations, documentElement, delayDecode, restricted};
+}
+
+test('Approved click-only action: toggling and committed navigation never read addresses', async t => {
+  const {listeners, nodes, operations, restricted} = documentHarness(t);
+  const toggle = () => toggleOverlay(texturePng);
+  assert.equal(await toggle(), 'shown');
+  assert.equal(nodes.size, 1);
+  listeners.get('nav:currententrychange')(restricted('event', {navigationType:null}));
+  assert.equal(nodes.size, 1);
+  listeners.get('nav:currententrychange')(restricted('event', {navigationType:'push'}));
+  assert.equal(nodes.size, 0);
+  assert.equal(await toggle(), 'shown');
+  operations.length = 0;
+  assert.equal(await toggle(), 'closed');
+  assert.deepEqual(operations, ['disconnect']);
+  assert.equal(nodes.size, 0);
+  assert.equal(await toggle(), 'shown');
+  nodes.clear();
+  assert.equal(await toggle(), 'shown');
+  assert.equal(nodes.size, 1);
 });
 
-for (const outcome of ['delayed texture', 'deadline']) test(`Approved real CSP reporting: ${outcome} keeps the same document action pending until resolved`, async () => {
-  const saved = {window:globalThis.window, document:globalThis.document, raf:globalThis.requestAnimationFrame, cancel:globalThis.cancelAnimationFrame, timeout:globalThis.setTimeout, clear:globalThis.clearTimeout};
-  const nodes = new Set(), frames = new Map();
-  let id = 0, timer, ready = false, completed = false;
-  globalThis.window = {navigation:{addEventListener() {},removeEventListener() {}},addEventListener() {},removeEventListener() {}};
-  globalThis.requestAnimationFrame = fn => { frames.set(++id,fn); return id; };
-  globalThis.cancelAnimationFrame = frame => frames.delete(frame);
-  globalThis.setTimeout = fn => { timer=fn; return 1; };
-  globalThis.clearTimeout = () => { timer=undefined; };
-  globalThis.document = {createElement:() => ({style:{},setAttribute() {},get isConnected() { return nodes.has(this); },remove() { nodes.delete(this); },attachShadow() { return {append() {}}; },get offsetWidth() { return ready ? 512 : 0; },get offsetHeight() { return ready ? 512 : 0; }}),documentElement:{append(node) { nodes.add(node); }}};
-  const frame = () => { const [frameId, fn] = frames.entries().next().value; frames.delete(frameId); fn(); };
-  try {
-    const pending = toggleOverlay(textureData).then(result => { completed=true; return result; });
-    frame(); frame();
-    await Promise.resolve();
-    assert.equal(completed,false, 'An unloaded image must not be reported as blocked');
-    assert.equal(nodes.size,1);
-    if (outcome === 'delayed texture') {
-      ready=true; frame();
-      assert.equal(await pending,'shown');
-      assert.equal(nodes.size,1);
-      assert.equal(await toggleOverlay(textureData),'closed');
-    } else {
-      timer();
-      assert.equal(await pending,'failed');
-    }
-    assert.equal(nodes.size,0);
-    assert.equal(frames.size,0);
-    assert.equal(timer,undefined);
-  } finally {
-    delete globalThis.__mattepulp_overlay_controller__;
-    globalThis.window=saved.window; globalThis.document=saved.document; globalThis.requestAnimationFrame=saved.raf; globalThis.cancelAnimationFrame=saved.cancel; globalThis.setTimeout=saved.timeout; globalThis.clearTimeout=saved.clear;
-  }
+test('Approved click-only action: toolbar uses only tab ID and one top-frame injection', {timeout:1000}, async t => {
+  const saved = globalThis.chrome;
+  t.after(() => { if (saved === undefined) delete globalThis.chrome; else globalThis.chrome = saved; });
+  const calls = [];
+  let click;
+  const {promise:completed, resolve:finish} = Promise.withResolvers();
+  globalThis.chrome = new Proxy({
+    action: {
+      onClicked:{addListener(fn) { click = fn; }},
+      setBadgeText:async value => calls.push(['badge', value]),
+      setTitle:async value => { calls.push(['title', value]); finish(); }
+    },
+    scripting:{executeScript:async request => { calls.push(['script', request]); return [{result:'shown'}]; }}
+  }, {get(target, key) {
+    if (!Object.hasOwn(target, key)) throw Error(`unexpected Chrome API ${String(key)}`);
+    return target[key];
+  }});
+  await import('./background.js');
+  assert.deepEqual(calls, []);
+  click(new Proxy({id:42}, {get(target, key) {
+    if (key !== 'id') throw Error(`unexpected tab property ${String(key)}`);
+    return target[key];
+  }}));
+  await completed;
+  assert.deepEqual(calls.filter(([kind]) => kind === 'script'), [['script', {
+    target:{tabId:42, frameIds:[0]}, world:'ISOLATED', func:toggleOverlay, args:[texturePng]
+  }]]);
+  assert.deepEqual(calls.find(([kind]) => kind === 'badge'), ['badge', {tabId:42, text:''}]);
+});
+
+for (const failedStage of ['decode', 'draw']) test(`Approved click-only action: ${failedStage} failure leaves the document ready for a new click`, async t => {
+  const {nodes, listeners, documentElement, operations} = documentHarness(t);
+  const toggle = () => toggleOverlay(texturePng);
+  const failed = failedStage === 'decode'
+    ? t.mock.method(globalThis, 'createImageBitmap', blob => {
+      assert.equal(blob.type, 'image/png');
+      assert(blob.size > 0);
+      return Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'));
+    })
+    : t.mock.method(documentElement, 'append', node => {
+      nodes.add(node);
+      throw Error('draw blocked');
+    });
+  await assert.rejects(toggle(), failedStage === 'decode' ? {name:'InvalidStateError'} : /draw blocked/);
+  assert.equal(nodes.size, 0);
+  assert.equal(listeners.size, 0);
+  assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
+  assert(!operations.includes('paint'));
+  failed.mock.restore();
+  assert.equal(await toggle(), 'shown');
+  assert.equal(nodes.size, 1);
+});
+
+test('Approved Canvas action: a pending decode cannot claim the layer was shown', async t => {
+  const {nodes, operations, delayDecode} = documentHarness(t);
+  const finish = delayDecode();
+  const pending = toggleOverlay(texturePng);
+  assert.equal(nodes.size, 0);
+  finish();
+  assert.equal(await pending, 'shown');
+  assert.equal(nodes.size, 1);
+  assert.deepEqual(operations, ['paint', 'observe', 'release tile']);
+});
+
+test('Approved click-only action: navigation or a second click cancels a pending decode', async t => {
+  const {nodes, listeners, operations, delayDecode} = documentHarness(t);
+  const finishNavigationDecode = delayDecode();
+  const navigationDecode = toggleOverlay(texturePng);
+  listeners.get('pagehide')();
+  finishNavigationDecode();
+  assert.equal(await navigationDecode, 'cancelled');
+  const finishFirstClick = delayDecode();
+  const firstClick = toggleOverlay(texturePng);
+  assert.equal(await toggleOverlay(texturePng), 'closed');
+  finishFirstClick();
+  assert.equal(await firstClick, 'cancelled');
+  assert.equal(nodes.size, 0);
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(operations, ['release tile', 'release tile']);
 });
