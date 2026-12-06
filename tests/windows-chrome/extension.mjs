@@ -42,8 +42,10 @@ async function startChrome(restore = false) {
 
 async function stopChrome() {
   try {
-    if (browser) await browser.call('Browser.close');
-    else if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill();
+    if (browser) {
+      try { await browser.call('Browser.close'); }
+      catch (error) { if (error.message !== 'DevTools connection closed') throw error; }
+    } else if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill();
   } finally {
     browser?.close();
     browser = undefined;
@@ -59,6 +61,10 @@ async function connect(url) {
   const pending = new Map();
   const events = new Map();
   const contexts = [];
+  socket.onclose = () => {
+    for (const [, reject] of pending.values()) reject(new Error('DevTools connection closed'));
+    pending.clear();
+  };
   socket.onmessage = ({data}) => {
     const message = JSON.parse(data);
     if (message.method === 'Runtime.executionContextCreated') contexts.push(message.params.context);
