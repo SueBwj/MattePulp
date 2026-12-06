@@ -15,6 +15,9 @@ RUNTIME_FILES = (
     "manifest.json",
     "overlay.js",
     "texture.js",
+    "texture-WhisperWeave.js",
+    "texture-Parchment.js",
+    "texture-VellumMist.js",
 )
 
 
