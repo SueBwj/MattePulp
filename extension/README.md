@@ -6,7 +6,7 @@
 
 On Windows or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
 
-1. Open [GitHub Releases](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.3`, and download `MattePulp-Chrome-v0.1.3.zip` under Assets, not `Source code (zip)`. If the asset is not listed, it is not yet available there.
+1. Open [GitHub Releases](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.4`, and download `MattePulp-Chrome-v0.1.4.zip` under Assets, not `Source code (zip)`. If the asset is not listed, it is not yet available there.
 2. Extract the ZIP to a folder you will keep. Chrome cannot load the ZIP directly; keep the extracted folder in place.
 3. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder directly containing `manifest.json`. If Chrome cannot find the manifest, check which folder you selected.
 4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. Click its icon to show the paper layer and click again to hide it. Activate other tabs separately; the layer does not automatically return after a refresh, navigation, or restart.
@@ -18,7 +18,7 @@ The extension does not update automatically: download, extract, and manually loa
 
 适用于能够开启开发者模式的 Windows 或 macOS 桌面 Chrome，无需安装桌面程序或构建工具。
 
-1. 打开 [GitHub Releases](https://github.com/SueBwj/MattePulp/releases)，在 `chrome-extension-v0.1.3` 的 Assets 中下载 `MattePulp-Chrome-v0.1.3.zip`，不要选择 `Source code (zip)`。如果看不到该附件，则目前尚不能从这里下载。
+1. 打开 [GitHub Releases](https://github.com/SueBwj/MattePulp/releases)，在 `chrome-extension-v0.1.4` 的 Assets 中下载 `MattePulp-Chrome-v0.1.4.zip`，不要选择 `Source code (zip)`。如果看不到该附件，则目前尚不能从这里下载。
 2. 将 ZIP 解压到长期保留的目录。Chrome 不能直接加载 ZIP；请保留解压后的文件夹。
 3. 在 Chrome 地址栏打开 `chrome://extensions`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择直接包含 `manifest.json` 的文件夹。如果提示找不到清单，请检查是否选中了该文件夹。
 4. 打开普通网页，必要时通过工具栏的扩展程序菜单固定 MattePulp 图标。点击图标显示纸层，再点一次关闭。其他标签页需分别点击；刷新、导航或重启后纸层不会自动恢复。

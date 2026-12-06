@@ -43,7 +43,7 @@ A lightweight, click-through paper-texture overlay for Windows and macOS.
 
 ### Chrome extension
 
-On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.3` and select `MattePulp-Chrome-v0.1.3.zip` under Assets, not `Source code (zip)`. If that asset is not listed yet, it is not available to download from this page. Extract the ZIP before loading it in Chrome; see the [installation guide](extension/README.md).
+On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.4` and select `MattePulp-Chrome-v0.1.4.zip` under Assets, not `Source code (zip)`. If that asset is not listed yet, it is not available to download from this page. Extract the ZIP before loading it in Chrome; see the [installation guide](extension/README.md).
 
 ## Usage
 

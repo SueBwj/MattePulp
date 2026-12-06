@@ -43,7 +43,7 @@
 
 ### Chrome 扩展
 
-在 [Releases 页面](https://github.com/SueBwj/MattePulp/releases)找到 `chrome-extension-v0.1.3`，在 Assets 中选择 `MattePulp-Chrome-v0.1.3.zip`，不要选择 `Source code (zip)`。如果尚未列出该附件，则目前无法从此页面下载。加载到 Chrome 前须先解压，详见[安装说明](extension/README.md)。
+在 [Releases 页面](https://github.com/SueBwj/MattePulp/releases)找到 `chrome-extension-v0.1.4`，在 Assets 中选择 `MattePulp-Chrome-v0.1.4.zip`，不要选择 `Source code (zip)`。如果尚未列出该附件，则目前无法从此页面下载。加载到 Chrome 前须先解压，详见[安装说明](extension/README.md)。
 
 ## 使用
 
