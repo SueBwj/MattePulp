@@ -902,3 +902,51 @@ test('Approved render-failure fix: a newer close cancels delayed failure handlin
     });
   }
 });
+
+test('Approved render-failure fix: a newer close wins while the failure indicator is updating', async t => {
+  for (const type of ['apply', 'preview-intensity']) {
+    for (const state of ['off', 'shown', 'unavailable']) {
+      for (const delayed of ['badge', 'title']) {
+        await t.test(`${type}, ${state}, ${delayed}`, async t => {
+          const tabId = 500 + ['apply', 'preview-intensity'].indexOf(type) * 6 + ['off', 'shown', 'unavailable'].indexOf(state) * 2 + ['badge', 'title'].indexOf(delayed);
+          const waiting = Promise.withResolvers();
+          const release = Promise.withResolvers();
+          const badges = [];
+          const titles = [];
+          let inspections = 0;
+          installChromeProxy(t, {
+            storageGet: async () => ({texture: 'ClassicMatte', intensity: 15}),
+            setBadgeText: async value => {
+              badges.push(value);
+              if (delayed === 'badge' && badges.length === 1) { waiting.resolve(); await release.promise; }
+            },
+            setTitle: async value => {
+              titles.push(value);
+              if (delayed === 'title' && titles.length === 1) { waiting.resolve(); await release.promise; }
+            },
+            executeScript: async request => {
+              if (request.func === inspectOverlay) {
+                inspections++;
+                if (state === 'unavailable' && inspections === 2) throw Error('Page unavailable');
+                return [{result: state === 'shown' ? {active: true, textureId: 'ClassicMatte', intensity: 15} : {active: false}}];
+              }
+              if (request.func === applyOverlay) throw Error('Image decoding failed');
+              if (request.func === closeOverlay) return [{result: {status: 'closed'}}];
+              throw Error(`unexpected function ${request.func.name}`);
+            },
+          });
+          const {handleMessage} = await loadBackground();
+          const old = handleMessage({type, tabId, texture: 'Parchment', intensity: 24, persist: false});
+          await waiting.promise;
+          const closed = await handleMessage({type: 'close', tabId});
+          assert.equal(closed.ok, true);
+          assert.equal(closed.active, false);
+          release.resolve();
+          assert.deepEqual(await old, {ok: false, cancelled: true});
+          assert.deepEqual(badges.at(-1), {tabId, text: ''});
+          assert.deepEqual(titles.at(-1), {tabId, title: '已关闭当前页纸层。'});
+        });
+      }
+    }
+  }
+});
