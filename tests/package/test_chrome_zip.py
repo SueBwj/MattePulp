@@ -72,7 +72,11 @@ def runtime_dependencies(archive, entries):
             parser.feed(data.decode("utf-8"))
             references = parser.paths
         elif suffix == ".js":
-            references = re.findall(r"\b(?:from|import)\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*(?:\(\s*)?[\"']([./][^\"']+)[\"']", data.decode("utf-8"))
+            trivia = r"\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*"
+            module = r"[\"']([./][^\"']+)[\"']"
+            script = data.decode("utf-8")
+            references = re.findall(r"(?<![\w$.])from" + trivia + module, script)
+            references += re.findall(r"(?<![\w$.])import" + trivia + r"(?:\(" + trivia + r")?" + module, script)
         elif suffix == ".css":
             references = re.findall(r"url\(\s*['\"]?([^)'\"]+)", data.decode("utf-8"))
         else:
@@ -121,11 +125,19 @@ class ChromePackageTest(unittest.TestCase):
                 self.assertEqual(decode_png(icon, directory), (int(size), int(size)))
                 self.assertEqual(icon, committed(f"extension/{name}"))
 
+    def test_non_import_from_call_is_not_a_dependency(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as package:
+            package.writestr("popup.js", "Array.from('./label');")
+        with zipfile.ZipFile(data) as package:
+            runtime_dependencies(package, ["popup.js"])
+
     def test_root_relative_resources_are_required(self):
         cases = (
             ("views/popup.html", '<link rel="stylesheet" href="/popup.css">', "popup.css", "body {}"),
             ("styles/popup.css", 'body { background: url(/paper.png ); }', "paper.png", "image"),
             ("scripts/popup.js", 'import { texture } from /* comment */ "/textures.js";', "textures.js", "export const texture = '';"),
+            ("scripts/dynamic.js", 'import(/* comment */ "./texture.js");', "scripts/texture.js", "export const texture = '';"),
         )
         for entry, content, dependency, payload in cases:
             with self.subTest(entry=entry):

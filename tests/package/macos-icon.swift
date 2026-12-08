@@ -9,18 +9,17 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-func pixels(_ image: CGImage) -> [UInt8] {
-    let size = 128
-    var bytes = [UInt8](repeating: 0, count: size * size * 4)
+func pixels(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
     bytes.withUnsafeMutableBytes { buffer in
-        guard let context = CGContext(data: buffer.baseAddress, width: size, height: size,
-                                      bitsPerComponent: 8, bytesPerRow: size * 4,
+        guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             fail("Could not create image context")
         }
         context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
     }
     return bytes
 }
@@ -38,9 +37,9 @@ func resized(_ image: CGImage, width: Int, height: Int) -> CGImage {
     return result
 }
 
-func difference(_ lhs: CGImage, _ rhs: CGImage) -> Double {
-    let a = pixels(lhs)
-    let b = pixels(rhs)
+func difference(_ lhs: CGImage, _ rhs: CGImage, width: Int, height: Int) -> Double {
+    let a = pixels(lhs, width: width, height: height)
+    let b = pixels(rhs, width: width, height: height)
     return Double(zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(a.count)
 }
 
@@ -90,13 +89,13 @@ for index in 0..<CGImageSourceGetCount(iconSource) {
         fail("Could not decode ICNS representation \(index)")
     }
     let expected = resized(source, width: packaged.width, height: packaged.height)
-    let bundleDifference = difference(expected, packaged)
+    let bundleDifference = difference(expected, packaged, width: packaged.width, height: packaged.height)
     print("ICNS representation \(index): source mean channel difference \(bundleDifference)")
     guard bundleDifference < 12 else {
         fail("The bundle icon does not match the product source")
     }
 }
-let systemDifference = difference(source, systemContent)
+let systemDifference = difference(source, systemContent, width: 128, height: 128)
 print("Icon reference: \(name); source-to-system mean channel difference: \(systemDifference)")
 guard systemDifference < 12 else {
     fail("The system icon does not match the product source")
