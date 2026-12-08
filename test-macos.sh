@@ -10,6 +10,7 @@ shift
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/sue-paper-test.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$output/rust-target}"
+swift "$root/tests/package/macos-icon.swift" "$output/Sue-Paper.app" "$root/assets/app-icon.png"
 cargo fmt --manifest-path "$root/Cargo.toml" -- --check
 xcrun swift-format lint --strict "$root"/macos/*.swift
 cargo test --locked --manifest-path "$root/Cargo.toml" --lib --bin export_textures

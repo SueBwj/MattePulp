@@ -1,10 +1,17 @@
 name: Chrome extension
 on:
+  workflow_dispatch:
+    inputs:
+      upload_evidence:
+        description: Upload isolated test screenshots
+        type: boolean
+        default: false
   push:
     paths:
       - .github/workflows/chrome-extension.yml
       - extension/**
       - LICENSE
+      - tests/package/**
       - tests/windows-chrome/extension.mjs
       - tests/windows-chrome/cleanup.mjs
       - tests/windows-chrome/reading.html
@@ -13,6 +20,7 @@ on:
       - .github/workflows/chrome-extension.yml
       - extension/**
       - LICENSE
+      - tests/package/**
       - tests/windows-chrome/extension.mjs
       - tests/windows-chrome/cleanup.mjs
       - tests/windows-chrome/reading.html
@@ -53,6 +61,8 @@ jobs:
           $cleanup = Resolve-Path 'tests/windows-chrome/cleanup.mjs'
           python extension/package_upload.py HEAD $zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/package/test_chrome_zip.py --verify $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $lab 'extension')
           Push-Location $lab
           try {
@@ -64,7 +74,7 @@ jobs:
             Pop-Location
           }
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.upload_evidence
         with:
           name: chrome-extension-observations
           path: ${{ runner.temp }}/extension-evidence

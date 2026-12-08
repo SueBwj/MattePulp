@@ -49,6 +49,6 @@ unzip -t MattePulp-Chrome.zip
 
 ## 测试
 
-使用 Node.js 运行 `npm --prefix extension test`。还需要在隔离 Chrome 中验证实际页面、弹窗交互、强度缩放、本地偏好、站内导航、权限和阅读交互。纸纹来自项目的共享纹理生成器，使用四种纹理、原色、30% 基准强度并在绘制时按 15%–30% 缩放。
+使用 Node.js 22 或更新版本、Python 3 和 Git 运行 `npm --prefix extension test`。ZIP 检查从当前 `HEAD` 取文件，不包含未提交的扩展改动；图标解码使用 macOS 或 Windows 的系统图像库；Linux 会明确跳过 ZIP 检查，打包验证必须另在 macOS 或 Windows 运行。还需要在隔离 Chrome 中验证实际页面、弹窗交互、强度缩放、本地偏好、站内导航、权限和阅读交互。纸纹来自项目的共享纹理生成器，使用四种纹理、原色、30% 基准强度并在绘制时按 15%–30% 缩放。
 
 重新生成纸纹：运行 `cargo run --locked --release --bin export_textures -- <临时输出目录>`，然后对 `ClassicMatte`、`WhisperWeave`、`Parchment` 和 `VellumMist` 的 `-30.bgra` 分别运行 `python3 extension/export_texture.py <输入文件> <输出文件>`，输出依次为 `extension/texture.js` 和 `extension/texture-<名称>.js`。
