@@ -82,7 +82,7 @@ private func measure(_ a: [UInt8]?, _ b: [UInt8]?) -> Any {
     return rounded(difference(a, b))
 }
 
-private func values(_ file: Sample, _ generic: Sample, _ source: [UInt8], _ sourceCrop: [UInt8]) -> [String: Any] {
+private func values(_ file: Sample, _ generic: Sample, _ source: [UInt8]?, _ sourceCrop: [UInt8]?) -> [String: Any] {
     ["file_available": file.size != nil, "generic_available": generic.size != nil,
      "file_full_available": file.full != nil, "file_crop_available": file.crop != nil,
      "generic_full_available": generic.full != nil, "generic_crop_available": generic.crop != nil,
@@ -123,15 +123,24 @@ private func dimensions(_ image: NSImage) -> [[Int]] {
 
 private func run() -> [String: Any]? {
     guard CommandLine.arguments.count == 3,
-          let sourceImage = image(at: CommandLine.arguments[2]),
-          let source = raster(sourceImage, crop: false),
-          let sourceCrop = raster(sourceImage, crop: true) else { return nil }
+          let sourceImage = image(at: CommandLine.arguments[2]) else { return nil }
+    let source = raster(sourceImage, crop: false)
+    let sourceCrop = raster(sourceImage, crop: true)
     let bundleURL = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).standardizedFileURL
     var isDirectory: ObjCBool = false
     let bundle = FileManager.default.fileExists(atPath: bundleURL.path, isDirectory: &isDirectory)
         && isDirectory.boolValue ? Bundle(url: bundleURL) : nil
     let name = bundle?.object(forInfoDictionaryKey: "CFBundleIconFile") as? String
-    let valid = name.map { !$0.isEmpty && !$0.contains("/") } ?? false
+    let iconSource: CGImageSource? = name.flatMap { name in
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        let filename = name.hasSuffix(".icns") ? name : "\(name).icns"
+        let url = bundleURL.appendingPathComponent("Contents/Resources").appendingPathComponent(filename)
+        return CGImageSourceCreateWithURL(url as CFURL, nil)
+    }
+    let valid = iconSource.map {
+        CGImageSourceGetType($0) as String? == "com.apple.icns"
+            && CGImageSourceGetCount($0) > 0 && CGImageSourceCreateImageAtIndex($0, 0, nil) != nil
+    } ?? false
     let file = valid ? NSWorkspace.shared.icon(forFile: bundleURL.path) : nil
     let generic = NSWorkspace.shared.icon(for: .application)
     let fileTIFF = file.flatMap { tiffImage($0) }
@@ -147,16 +156,18 @@ private func run() -> [String: Any]? {
     let genericBaseline = genericDevice.flatMap { generic in sourceDevice.map { difference(generic, $0) } }
     var control = "undetermined"
     var result = "undetermined"
-    if let genericBaseline, genericBaseline >= originalLimit,
+    if let source, let genericBaseline, genericBaseline >= originalLimit,
        let controlOld = pair(genericOld, genericOld),
        let controlAlternate = pair(genericAlternate, genericAlternate) {
         control = classify(controlOld, controlAlternate, source, baseline: genericBaseline)
     }
-    if control == "likely-generic-fallback", let baseline,
+    if control == "likely-generic-fallback", let source, sourceCrop != nil, let baseline,
        let old = pair(fileOld, genericOld), let alternate = pair(fileAlternate, genericAlternate) {
         result = classify(old, alternate, source, baseline: baseline)
     }
     return ["classification": result, "generic_control": control, "bundle_valid": valid,
+            "source_full_available": source != nil, "source_crop_available": sourceCrop != nil,
+            "source_device_available": sourceDevice != nil,
             "raster_pixels": [rasterSize, rasterSize],
             "file_logical_size": file.map { [$0.size.width, $0.size.height] } as Any? ?? NSNull(),
             "generic_logical_size": [generic.size.width, generic.size.height],
