@@ -5,16 +5,18 @@ import {mkdtemp, readFile, rm, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {connect} from 'node:net';
 
 const chrome = process.argv[2];
 assert(chrome, 'Usage: node cleanup.mjs CHROME');
 const dir = await mkdtemp(join(tmpdir(), 'mattepulp-cleanup-check-'));
 const pidFile = join(dir, 'browser.pid');
 const profileFile = join(dir, 'profile.txt');
+const portFile = join(dir, 'fixture.port');
 let browserPid, profile;
 try {
   const child = spawn(process.execPath, [fileURLToPath(new URL('./extension.mjs', import.meta.url)), chrome, resolve(dir, 'evidence')], {
-    env: {...process.env, MATTEPULP_PIDFILE: pidFile, MATTEPULP_PROFILE_FILE: profileFile, MATTEPULP_TEST_FAIL_AFTER_START: '1'},
+    env: {...process.env, MATTEPULP_PIDFILE: pidFile, MATTEPULP_PROFILE_FILE: profileFile, MATTEPULP_FIXTURE_PORT_FILE: portFile, MATTEPULP_TEST_FAIL_AFTER_START: '1'},
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -33,7 +35,15 @@ try {
   await rm(pidFile);
   browserPid = undefined;
   await assert.rejects(stat(profile), {code: 'ENOENT'}, 'The temporary profile must be removed');
-  console.log('Early failure closed the browser process and removed its temporary profile.');
+  const port = Number(await readFile(portFile, 'utf8'));
+  assert(port > 0 && port < 65536);
+  await new Promise((resolveCheck, reject) => {
+    const socket = connect({host: '127.0.0.1', port});
+    socket.setTimeout(2000, () => { socket.destroy(); reject(Error('Fixture listener check timed out')); });
+    socket.on('connect', () => { socket.destroy(); reject(Error('Fixture listener remains open')); });
+    socket.on('error', error => error.code === 'ECONNREFUSED' ? resolveCheck() : reject(error));
+  });
+  console.log('Early failure closed the browser process, removed its temporary profile and closed the fixture listener.');
 } finally {
   if (!browserPid) {
     try { browserPid = Number(await readFile(pidFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }

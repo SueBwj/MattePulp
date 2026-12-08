@@ -11,10 +11,7 @@ console.log('Approved plan: toolbar popup (manual-on) with 4 paper textures, 15%
 const chrome = process.argv[2];
 const evidence = resolve(process.argv[3]);
 if (!chrome || !process.argv[3]) throw new Error('Usage: node extension.mjs CHROME EVIDENCE');
-const profile = await mkdtemp(join(tmpdir(), 'mattepulp-extension-'));
-await mkdir(evidence, {recursive: true});
-let child, browser, browserHttp, debugSession, fixtureServer;
-const reading = await readFile(new URL('./reading.html', import.meta.url));
+let profile, child, browser, browserHttp, debugSession, fixtureServer;
 
 async function within(promise, label, ms = 15000) {
   let timer;
@@ -63,17 +60,23 @@ async function startChrome(restore = false) {
 }
 
 async function stopChrome() {
+  const running = () => child?.pid && child.exitCode === null && child.signalCode === null;
+  const exited = running() ? once(child, 'exit') : null;
   try {
     if (browser) {
-      try { await browser.call('Browser.close'); }
-      catch (error) { if (error.message !== 'DevTools connection closed') throw error; }
-    } else if (child?.pid && child.exitCode === null && child.signalCode === null) {
-      child.kill();
+      try { await within(browser.call('Browser.close'), 'Browser close', 5000); }
+      catch (error) { if (error.message !== 'DevTools connection closed' && running()) child.kill(); }
+    } else if (running()) child.kill();
+    if (exited) {
+      try { await within(exited, 'Browser exit', 5000); }
+      catch {
+        if (running()) child.kill('SIGKILL');
+        await within(exited, 'Forced browser exit', 5000);
+      }
     }
   } finally {
     browser?.close();
     browser = undefined;
-    if (child?.pid && child.exitCode === null && child.signalCode === null) await once(child, 'exit');
     child = undefined;
   }
 }
@@ -399,6 +402,9 @@ async function cspFixture(strict, extensionId, worker) {
 }
 
 try {
+  await mkdir(evidence, {recursive: true});
+  const reading = await readFile(new URL('./reading.html', import.meta.url));
+  profile = await mkdtemp(join(tmpdir(), 'mattepulp-extension-'));
   fixtureServer = createServer((request, response) => {
     if (request.method !== 'GET' || !['/read', '/next'].includes(new URL(request.url, 'http://localhost').pathname)) {
       response.writeHead(404).end();
@@ -410,6 +416,7 @@ try {
   });
   fixtureServer.listen(0, '127.0.0.1');
   await once(fixtureServer, 'listening');
+  if (process.env.MATTEPULP_FIXTURE_PORT_FILE) await writeFile(process.env.MATTEPULP_FIXTURE_PORT_FILE, String(fixtureServer.address().port));
   const fixtureOrigin = `http://127.0.0.1:${fixtureServer.address().port}`;
   const readingUrl = `${fixtureOrigin}/read`;
   const nextUrl = `${fixtureOrigin}/next`;
@@ -441,6 +448,51 @@ try {
   assert.equal(offUi.selectedTexture, 'ClassicMatte');
   assert.equal(offUi.intensity, 15);
   assert.equal(offUi.overflowX, false, 'Popup must have zero horizontal overflow');
+  await reader.page.call('Runtime.enable');
+  const failureWorld = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
+  assert(failureWorld, 'Inspecting the page must create an extension isolated context');
+  const inFailureWorld = expression => reader.page.call('Runtime.evaluate', {contextId: failureWorld.id, expression, awaitPromise: true, returnByValue: true}).then(readValue);
+  const waitFailureTexture = texture => within(inFailureWorld(`new Promise((resolve, reject) => {
+    const end = Date.now() + 10000;
+    const check = () => {
+      if (globalThis.__mattepulp_overlay_controller__?.textureId === ${JSON.stringify(texture)}) return resolve(true);
+      if (Date.now() > end) return reject(Error('Paper texture did not settle'));
+      setTimeout(check, 25);
+    };
+    check();
+  })`), 'Paper texture after retry');
+  for (const stage of ['decode', 'draw']) {
+    for (const initial of ['off', 'shown']) {
+      if (initial === 'shown') {
+        await clickInPopup(popup, '#toggle-btn');
+        await waitOverlayState(reader.page, true);
+      }
+      await evalIn(reader.page, `window.__previousPaper = ${overlayNode} || null`);
+      await inFailureWorld(stage === 'decode'
+        ? `globalThis.__originalFailureHook = createImageBitmap; globalThis.createImageBitmap = () => Promise.reject(Error('fixture decode failure'))`
+        : `globalThis.__originalFailureHook = CanvasRenderingContext2D.prototype.fillRect; CanvasRenderingContext2D.prototype.fillRect = () => { throw Error('fixture draw failure'); }`);
+      await clickInPopup(popup, initial === 'off' ? '#toggle-btn' : '.texture-card[data-texture="Parchment"]');
+      await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, `${initial} ${stage} failure`);
+      const failureUi = await popupState(popup);
+      assert.equal(failureUi.statusState, initial === 'off' ? 'off' : 'on');
+      assert.equal(await evalIn(reader.page, `(${overlayNode} || null) === window.__previousPaper`), true);
+      assert.match(failureUi.noticeText, /未能更新当前网页纸层/);
+      await inFailureWorld(stage === 'decode'
+        ? 'globalThis.createImageBitmap = globalThis.__originalFailureHook'
+        : 'CanvasRenderingContext2D.prototype.fillRect = globalThis.__originalFailureHook');
+      await clickInPopup(popup, '#retry-btn');
+      await waitOverlayState(reader.page, true);
+      await waitFailureTexture(initial === 'off' ? 'ClassicMatte' : 'Parchment');
+      await waitPopupCondition(popup, `document.getElementById('notice').hidden && document.getElementById('status-pill').dataset.state === 'on'`, `${initial} ${stage} retry`);
+      if (initial === 'shown') {
+        await clickInPopup(popup, '.texture-card[data-texture="ClassicMatte"]');
+        await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'ClassicMatte'`, 'Restore initial texture');
+        await waitFailureTexture('ClassicMatte');
+      }
+      await clickInPopup(popup, '#toggle-btn');
+      await waitOverlayState(reader.page, false);
+    }
+  }
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
   await snap(popup, 'after-popup-light-off.png');
 
@@ -661,6 +713,25 @@ try {
   assert.equal(secondUi.statusState, 'off');
   assert.equal(secondUi.selectedTexture, 'VellumMist', 'New tab popup must reuse locally saved texture');
   assert.equal(secondUi.intensity, showcaseIntensity, 'New tab popup must reuse locally saved intensity');
+  await closePopup(extension.id, popup);
+  await evalIn(second.page, `navigation.updateCurrentEntry({state: {reading: true}})`);
+  assert.equal(await evalIn(second.page, 'navigation.currentEntry.getState().reading'), true);
+  assert.equal(await evalIn(second.page, overlay), false);
+  const cancelledWhileOff = await evalIn(second.page, `(async () => {
+    const before = location.href;
+    let count = 0;
+    navigation.addEventListener('navigate', event => { count++; event.preventDefault(); }, {once: true});
+    try { await navigation.navigate('#cancelled-off').finished; } catch {}
+    return {count, unchanged: location.href === before};
+  })()`);
+  assert.deepEqual(cancelledWhileOff, {count: 1, unchanged: true});
+  assert.equal(await evalIn(second.page, overlay), false);
+  const offLoad = second.page.event('Page.loadEventFired');
+  await second.page.call('Page.navigate', {url: nextUrl});
+  await within(offLoad, 'Off-state navigation');
+  assert.equal(await evalIn(second.page, 'location.pathname'), '/next');
+  assert.equal(await evalIn(second.page, overlay), false);
+  popup = await openPopup(extension.id);
   await clickInPopup(popup, '#toggle-btn');
   await waitOverlayState(second.page, true);
   await clickInPopup(popup, '#toggle-btn');
@@ -672,12 +743,16 @@ try {
 
   await browser.call('Target.activateTarget', {targetId: reader.id});
   await evalIn(reader.page, `navigation.updateCurrentEntry({state: {reading: true}})`);
+  assert.equal(await evalIn(reader.page, 'navigation.currentEntry.getState().reading'), true);
   assert.equal(await evalIn(reader.page, overlay), true, 'Updating only history state must keep the paper');
   const link = await evalIn(reader.page, `(() => { const e = document.querySelector('#mattepulp-link'), r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2, hit: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e}; })()`);
   assert.equal(link.hit, true, 'The paper layer must not cover the link');
-  await evalIn(reader.page, `navigation.addEventListener('navigate', event => event.preventDefault(), {once: true})`);
+  const beforeCancelled = await evalIn(reader.page, 'location.href');
+  await evalIn(reader.page, `window.__cancelledNavigation = 0; navigation.addEventListener('navigate', event => { window.__cancelledNavigation++; event.preventDefault(); }, {once: true})`);
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1});
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1});
+  assert.equal(await evalIn(reader.page, 'window.__cancelledNavigation'), 1, 'The cancelled navigation event must occur');
+  assert.equal(await evalIn(reader.page, 'location.href'), beforeCancelled);
   assert.equal(await evalIn(reader.page, overlay), true, 'A cancelled navigation must leave the paper visible');
 
   await evalIn(reader.page, `${overlayNode}.remove()`);
@@ -760,11 +835,13 @@ try {
       const {promise, resolve} = Promise.withResolvers();
       globalThis.__mattepulpTrace = [];
       globalThis.__mattepulpFirstResult = promise;
+      let firstTabId;
       chrome.scripting.executeScript = async function(request) {
         const {target, func, world} = request;
+        if (func.name === 'applyOverlay' && firstTabId === undefined) firstTabId = target.tabId;
         globalThis.__mattepulpTrace.push({target, stage: func.name, world});
         const result = await original.call(this, request);
-        if (func.name === 'applyOverlay') resolve(result[0]?.result);
+        if (func.name === 'applyOverlay' && target.tabId === firstTabId) resolve(result[0]?.result);
         return result;
       };
     })()`,
@@ -786,6 +863,15 @@ try {
   assert.equal(applyCalls[0].world, 'ISOLATED');
   assert.deepEqual(applyCalls[0].target.frameIds, [0]);
   assert.equal(await evalIn(reader.page, overlay), false, 'The old click must not draw on a replacement document');
+  const concurrent = await pageFor(readingUrl);
+  await browser.call('Target.activateTarget', {targetId: concurrent.id});
+  const concurrentPopup = await openPopup(extension.id);
+  await clickInPopup(concurrentPopup, '#toggle-btn');
+  await waitOverlayState(concurrent.page, true);
+  assert.equal((await popupState(concurrentPopup)).statusState, 'on');
+  await closePopup(extension.id, concurrentPopup);
+  assert.equal(await evalIn(reader.page, overlay), false);
+  await browser.call('Target.activateTarget', {targetId: reader.id});
   const raceBack = reader.page.event('Page.frameNavigated');
   await reader.page.call('Page.navigateToHistoryEntry', {entryId: raceEntry});
   await within(raceBack, 'Return to interrupted document');
@@ -806,8 +892,11 @@ try {
   assert.deepEqual(oldAction, {status: 'cancelled'});
   assert.equal(await evalIn(reader.page, overlay), false);
   assert.equal(readValue(await browser.call('Runtime.evaluate', {
-    expression: 'globalThis.__mattepulpTrace.filter(e => e.stage === "applyOverlay").length', returnByValue: true,
+    expression: `globalThis.__mattepulpTrace.filter(e => e.stage === "applyOverlay" && e.target.tabId === ${applyCalls[0].target.tabId}).length`, returnByValue: true,
   }, sessionId)), 1);
+  assert.equal(await evalIn(concurrent.page, overlay), true, 'Cancelling the old action must not remove the other tab paper');
+  concurrent.page.close();
+  await browser.call('Target.closeTarget', {targetId: concurrent.id});
   console.log('Interrupted action:', JSON.stringify({applyCalls: applyCalls.length, world: applyCalls[0].world, oldAction}));
   await browser.call('Target.detachFromTarget', {sessionId});
   debugSession = undefined;
@@ -834,6 +923,9 @@ try {
   await clickInPopup(popup, '#toggle-btn');
   await waitOverlayState(reader.page, true);
   await closePopup(extension.id, popup);
+  const otherRestoredPage = await pageFor(nextUrl);
+  otherRestoredPage.page.close();
+  await browser.call('Target.activateTarget', {targetId: reader.id});
   reader.page.close();
   worker.close();
   await stopChrome();
@@ -842,22 +934,23 @@ try {
   if (!installed.extensions.some(item => item.id === extension.id && item.enabled)) {
     await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
   }
-  const restoredTarget = await (async () => {
+  const {restoredTarget, restored} = await (async () => {
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
-      const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
-      const match = targets.find(item => item.type === 'page' && item.url.split('#')[0] === readingUrl);
-      if (match) return match;
+      const targets = await fetch(browserHttp + '/json/list', {signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))}).then(r => r.json());
+      const other = targets.find(item => item.type === 'page' && item.url.split('#')[0] === nextUrl);
+      const ordered = other ? [other, ...targets.filter(item => item.id !== other.id)] : [];
+      const match = ordered.find(item => item.type === 'page' && item.url.split('#')[0] === readingUrl);
+      if (match) {
+        const page = await within(connect(match.webSocketDebuggerUrl), 'Restored page connection', Math.max(1, deadline - Date.now()));
+        const ready = await within(evalIn(page, `document.readyState === 'complete' && location.origin === ${JSON.stringify(fixtureOrigin)} && location.pathname === '/read' && Boolean(document.querySelector('#probe-state'))`), 'Restored reading document', Math.max(1, deadline - Date.now()));
+        if (ready) return {restoredTarget: match, restored: page};
+        page.close();
+      }
       await new Promise(resolveWait => setTimeout(resolveWait, 50));
     }
-    throw Error('The previously open reading tab must be restored by Chrome');
+    throw Error('The previously open reading document must be restored and loaded');
   })();
-  const restored = await connect(restoredTarget.webSocketDebuggerUrl);
-  await restored.call('Page.enable');
-  const restoredLoad = restored.event('Page.loadEventFired');
-  if (!await evalIn(restored, `document.readyState === 'complete' && location.pathname === '/read'`)) {
-    await within(restoredLoad, 'Restored reading page load');
-  }
   assert.equal(await evalIn(restored, overlay), false, 'Paper must not auto-return after browser restart');
   await browser.call('Target.activateTarget', {targetId: restoredTarget.id});
   popup = await openPopup(extension.id);
@@ -876,7 +969,7 @@ try {
     await stopChrome();
   } finally {
     try {
-      await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+      if (profile) await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
     } finally {
       if (fixtureServer?.listening) await new Promise((resolveClose, reject) => fixtureServer.close(error => error ? reject(error) : resolveClose()));
     }

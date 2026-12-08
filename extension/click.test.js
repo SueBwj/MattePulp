@@ -27,6 +27,7 @@ function documentHarness(t) {
   const paints = [];
   const resizeCallbacks = [];
   let decodeCount = 0;
+  let failPaint = false;
   const decode = () => {
     decodeCount += 1;
     return {close() { operations.push('release tile'); }};
@@ -62,6 +63,7 @@ function documentHarness(t) {
               createPattern() { return {id: Symbol('pattern')}; },
               clearRect(x, y, w, h) { operations.push(['clear', x, y, w, h]); },
               fillRect(x, y, w, h) {
+                if (failPaint) throw Error('draw blocked');
                 operations.push('paint');
                 paints.push({alpha: ctx.globalAlpha, width: w, height: h, pattern: ctx.fillStyle});
               },
@@ -109,6 +111,7 @@ function documentHarness(t) {
     restricted,
     resizeCallbacks,
     getDecodeCount: () => decodeCount,
+    setFailPaint: value => { failPaint = value; },
   };
 }
 
@@ -290,17 +293,15 @@ test('Approved intensity scaling: same-texture adjustment updates globalAlpha wi
 
 for (const failedStage of ['decode', 'draw']) {
   test(`Approved error recovery: ${failedStage} failure leaves the document ready for a new attempt`, async t => {
-    const {nodes, listeners, documentElement, operations} = documentHarness(t);
+    const {nodes, listeners, operations, setFailPaint} = documentHarness(t);
     const failed = failedStage === 'decode'
       ? t.mock.method(globalThis, 'createImageBitmap', blob => {
         assert.equal(blob.type, 'image/png');
         assert(blob.size > 0);
         return Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'));
       })
-      : t.mock.method(documentElement, 'append', node => {
-        nodes.add(node);
-        throw Error('draw blocked');
-      });
+      : null;
+    if (failedStage === 'draw') setFailPaint(true);
     await assert.rejects(
       applyOverlay('ClassicMatte', classicPng, 15),
       failedStage === 'decode' ? {name: 'InvalidStateError'} : /draw blocked/,
@@ -309,7 +310,8 @@ for (const failedStage of ['decode', 'draw']) {
     assert.equal(listeners.size, 0);
     assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
     assert(!operations.includes('paint'));
-    failed.mock.restore();
+    failed?.mock.restore();
+    setFailPaint(false);
     assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
       status: 'shown', textureId: 'ClassicMatte', intensity: 15,
     });
@@ -655,7 +657,7 @@ test('Approved regression E6: completion order and close cannot revive obsolete 
   for (const order of [[0, 1], [1, 0]]) {
     for (const closeAfter of [0, 1, 2, null]) {
       await t.test(`completion ${order.join('-')}, close after ${closeAfter}`, async t => {
-        const {nodes} = documentHarness(t);
+        const {nodes, paints} = documentHarness(t);
         const pending = [];
         t.mock.method(globalThis, 'createImageBitmap', () => {
           const deferred = Promise.withResolvers();
@@ -666,8 +668,15 @@ test('Approved regression E6: completion order and close cannot revive obsolete 
           applyOverlay('ClassicMatte', classicPng, 15),
           applyOverlay('Parchment', parchmentPng, 24),
         ];
+        const settled = [false, false];
+        requests.forEach((request, index) => request.then(() => { settled[index] = true; }));
+        await Promise.resolve();
+        assert.deepEqual(settled, [false, false]);
         assert.equal(nodes.size, 0);
+        assert.equal(paints.length, 0);
         if (closeAfter === 0) closeOverlay();
+        let shown = false;
+        let paintCount = 0;
         for (const [index, request] of order.entries()) {
           pending[request].resolve({close() {}});
           const result = await requests[request];
@@ -675,7 +684,15 @@ test('Approved regression E6: completion order and close cannot revive obsolete 
             ? {status: 'shown', textureId: 'Parchment', intensity: 24}
             : {status: 'cancelled'};
           assert.deepEqual(result, expected);
-          if (closeAfter === index + 1) closeOverlay();
+          if (expected.status === 'shown') { shown = true; paintCount += 1; }
+          assert.equal(nodes.size, shown ? 1 : 0);
+          assert.equal(paints.length, paintCount);
+          if (closeAfter === index + 1) {
+            closeOverlay();
+            shown = false;
+            assert.equal(nodes.size, 0);
+            assert.equal(paints.length, paintCount);
+          }
         }
         assert.deepEqual(inspectOverlay(), closeAfter === null
           ? {active: true, textureId: 'Parchment', intensity: 24}
@@ -692,7 +709,16 @@ test('Approved regression E7: old resize callbacks cannot alter a replacement or
       const {nodes, resizeCallbacks, paints} = documentHarness(t);
       await applyOverlay('ClassicMatte', classicPng, 15);
       const [old] = nodes;
-      if (transition === 'close-reopen') closeOverlay();
+      if (transition === 'close-reopen') {
+        closeOverlay();
+        const count = paints.length;
+        old.clientWidth = 400;
+        old.clientHeight = 300;
+        resizeCallbacks[0]();
+        assert.equal(nodes.size, 0);
+        assert.equal(paints.length, count);
+        assert.deepEqual(inspectOverlay(), {active: false});
+      }
       await applyOverlay('Parchment', parchmentPng, 24);
       const [current] = nodes;
       current.clientWidth = 1200;
@@ -716,21 +742,20 @@ test('Approved regression E2: first render and replacement failures preserve the
   for (const initial of ['off', 'shown']) {
     for (const stage of ['decode', 'draw']) {
       await t.test(`${initial}, ${stage}`, async t => {
-        const {nodes, documentElement} = documentHarness(t);
+        const {nodes, setFailPaint} = documentHarness(t);
         if (initial === 'shown') await applyOverlay('ClassicMatte', classicPng, 18);
         const previous = [...nodes];
         const failed = stage === 'decode'
           ? t.mock.method(globalThis, 'createImageBitmap', () => Promise.reject(Error('decode blocked')))
-          : t.mock.method(documentElement, 'append', node => {
-            nodes.add(node);
-            throw Error('draw blocked');
-          });
+          : null;
+        if (stage === 'draw') setFailPaint(true);
         await assert.rejects(applyOverlay('Parchment', parchmentPng, 24), /blocked/);
         assert.deepEqual([...nodes], previous);
         assert.deepEqual(inspectOverlay(), initial === 'shown'
           ? {active: true, textureId: 'ClassicMatte', intensity: 18}
           : {active: false});
-        failed.mock.restore();
+        failed?.mock.restore();
+        setFailPaint(false);
         assert.deepEqual(await applyOverlay('Parchment', parchmentPng, 24), {
           status: 'shown', textureId: 'Parchment', intensity: 24,
         });
@@ -749,7 +774,11 @@ test('Approved regression E4: navigation classification respects the current on 
         await applyOverlay('ClassicMatte', classicPng, 15);
         if (initial === 'off') closeOverlay();
         const handler = navigation === 'pagehide' ? listeners.get('pagehide') : listeners.get('nav:currententrychange');
-        if (handler) handler(restricted('event', {navigationType: navigation}));
+        if (initial === 'off') assert.equal(handler, undefined);
+        else {
+          assert.equal(typeof handler, 'function');
+          handler(restricted('event', {navigationType: navigation}));
+        }
         const retained = initial === 'shown' && navigation === null;
         assert.equal(nodes.size, retained ? 1 : 0);
         assert.deepEqual(inspectOverlay(), retained
