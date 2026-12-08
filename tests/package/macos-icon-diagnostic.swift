@@ -50,37 +50,51 @@ private func difference(_ a: [UInt8], _ b: [UInt8]) -> Double {
     Double(zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(a.count)
 }
 
+private struct Sample {
+    let size: [Int]?
+    let full: [UInt8]?
+    let crop: [UInt8]?
+
+    init(_ image: CGImage?) {
+        size = image.map { [$0.width, $0.height] }
+        full = image.flatMap { raster($0, crop: false) }
+        crop = image.flatMap { raster($0, crop: true) }
+    }
+}
+
 private struct Pair {
     let fileFull: [UInt8]
     let fileCrop: [UInt8]
     let genericFull: [UInt8]
     let genericCrop: [UInt8]
-    let fileSize: [Int]
-    let genericSize: [Int]
 }
 
-private func pair(_ file: CGImage?, _ generic: CGImage?) -> Pair? {
-    guard let file, let generic,
-          let fileFull = raster(file, crop: false), let fileCrop = raster(file, crop: true),
-          let genericFull = raster(generic, crop: false), let genericCrop = raster(generic, crop: true) else {
-        return nil
-    }
-    return Pair(fileFull: fileFull, fileCrop: fileCrop, genericFull: genericFull, genericCrop: genericCrop,
-                fileSize: [file.width, file.height], genericSize: [generic.width, generic.height])
+private func pair(_ file: Sample, _ generic: Sample) -> Pair? {
+    guard let fileFull = file.full, let fileCrop = file.crop,
+          let genericFull = generic.full, let genericCrop = generic.crop else { return nil }
+    return Pair(fileFull: fileFull, fileCrop: fileCrop, genericFull: genericFull, genericCrop: genericCrop)
 }
 
 private func rounded(_ n: Double) -> Double { (n * 1_000_000).rounded() / 1_000_000 }
 
-private func values(_ p: Pair, _ source: [UInt8], _ sourceCrop: [UInt8]) -> [String: Any] {
-    ["file_pixels": p.fileSize, "generic_pixels": p.genericSize,
-     "file_generic_full": rounded(difference(p.fileFull, p.genericFull)),
-     "file_generic_crop": rounded(difference(p.fileCrop, p.genericCrop)),
-     "file_source_full": rounded(difference(p.fileFull, source)),
-     "file_source_crop": rounded(difference(p.fileCrop, source)),
-     "generic_source_full": rounded(difference(p.genericFull, source)),
-     "generic_source_crop": rounded(difference(p.genericCrop, source)),
-     "file_source_paired_crop": rounded(difference(p.fileCrop, sourceCrop)),
-     "generic_source_paired_crop": rounded(difference(p.genericCrop, sourceCrop))]
+private func measure(_ a: [UInt8]?, _ b: [UInt8]?) -> Any {
+    guard let a, let b else { return NSNull() }
+    return rounded(difference(a, b))
+}
+
+private func values(_ file: Sample, _ generic: Sample, _ source: [UInt8], _ sourceCrop: [UInt8]) -> [String: Any] {
+    ["file_available": file.size != nil, "generic_available": generic.size != nil,
+     "file_full_available": file.full != nil, "file_crop_available": file.crop != nil,
+     "generic_full_available": generic.full != nil, "generic_crop_available": generic.crop != nil,
+     "file_pixels": file.size as Any? ?? NSNull(), "generic_pixels": generic.size as Any? ?? NSNull(),
+     "file_generic_full": measure(file.full, generic.full),
+     "file_generic_crop": measure(file.crop, generic.crop),
+     "file_source_full": measure(file.full, source),
+     "file_source_crop": measure(file.crop, source),
+     "generic_source_full": measure(generic.full, source),
+     "generic_source_crop": measure(generic.crop, source),
+     "file_source_paired_crop": measure(file.crop, sourceCrop),
+     "generic_source_paired_crop": measure(generic.crop, sourceCrop)]
 }
 
 private func classify(_ old: Pair, _ alternate: Pair, _ source: [UInt8], baseline: Double) -> String {
@@ -112,40 +126,58 @@ private func run() -> [String: Any]? {
           let sourceImage = image(at: CommandLine.arguments[2]),
           let source = raster(sourceImage, crop: false),
           let sourceCrop = raster(sourceImage, crop: true) else { return nil }
-    let file = NSWorkspace.shared.icon(forFile: CommandLine.arguments[1])
+    let bundleURL = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).standardizedFileURL
+    var isDirectory: ObjCBool = false
+    let bundle = FileManager.default.fileExists(atPath: bundleURL.path, isDirectory: &isDirectory)
+        && isDirectory.boolValue ? Bundle(url: bundleURL) : nil
+    let name = bundle?.object(forInfoDictionaryKey: "CFBundleIconFile") as? String
+    let valid = name.map { !$0.isEmpty && !$0.contains("/") } ?? false
+    let file = valid ? NSWorkspace.shared.icon(forFile: bundleURL.path) : nil
     let generic = NSWorkspace.shared.icon(for: .application)
-    guard let fileTIFF = tiffImage(file), let genericTIFF = tiffImage(generic),
-          let sourceDevice = raster(sourceImage, crop: false, deviceRGB: true),
-          let fileDevice = raster(fileTIFF, crop: true, deviceRGB: true),
-          let genericDevice = raster(genericTIFF, crop: true, deviceRGB: true),
-          let old = pair(fileTIFF, genericTIFF),
-          let alternate = pair(proposedImage(file), proposedImage(generic)),
-          let controlOld = pair(genericTIFF, genericTIFF),
-          let controlAlternate = pair(proposedImage(generic), proposedImage(generic)) else { return nil }
-    let baseline = difference(fileDevice, sourceDevice)
-    let genericBaseline = difference(genericDevice, sourceDevice)
-    let control = genericBaseline >= originalLimit
-        ? classify(controlOld, controlAlternate, source, baseline: genericBaseline) : "undetermined"
-    let result = control == "likely-generic-fallback"
-        ? classify(old, alternate, source, baseline: baseline) : "undetermined"
-    return ["classification": result, "generic_control": control,
+    let fileTIFF = file.flatMap { tiffImage($0) }
+    let genericTIFF = tiffImage(generic)
+    let fileOld = Sample(fileTIFF)
+    let genericOld = Sample(genericTIFF)
+    let fileAlternate = Sample(file.flatMap { proposedImage($0) })
+    let genericAlternate = Sample(proposedImage(generic))
+    let sourceDevice = raster(sourceImage, crop: false, deviceRGB: true)
+    let fileDevice = fileTIFF.flatMap { raster($0, crop: true, deviceRGB: true) }
+    let genericDevice = genericTIFF.flatMap { raster($0, crop: true, deviceRGB: true) }
+    let baseline = fileDevice.flatMap { file in sourceDevice.map { difference(file, $0) } }
+    let genericBaseline = genericDevice.flatMap { generic in sourceDevice.map { difference(generic, $0) } }
+    var control = "undetermined"
+    var result = "undetermined"
+    if let genericBaseline, genericBaseline >= originalLimit,
+       let controlOld = pair(genericOld, genericOld),
+       let controlAlternate = pair(genericAlternate, genericAlternate) {
+        control = classify(controlOld, controlAlternate, source, baseline: genericBaseline)
+    }
+    if control == "likely-generic-fallback", let baseline,
+       let old = pair(fileOld, genericOld), let alternate = pair(fileAlternate, genericAlternate) {
+        result = classify(old, alternate, source, baseline: baseline)
+    }
+    return ["classification": result, "generic_control": control, "bundle_valid": valid,
             "raster_pixels": [rasterSize, rasterSize],
-            "file_logical_size": [file.size.width, file.size.height],
+            "file_logical_size": file.map { [$0.size.width, $0.size.height] } as Any? ?? NSNull(),
             "generic_logical_size": [generic.size.width, generic.size.height],
-            "file_representations": dimensions(file), "generic_representations": dimensions(generic),
-            "file_representations_truncated": file.representations.count > 32,
+            "file_representations": file.map { dimensions($0) } as Any? ?? NSNull(),
+            "generic_representations": dimensions(generic),
+            "file_representations_truncated": file.map { $0.representations.count > 32 } as Any? ?? NSNull(),
             "generic_representations_truncated": generic.representations.count > 32,
-            "baseline_device_rgb": rounded(baseline), "generic_device_rgb": rounded(genericBaseline),
-            "tiff": values(old, source, sourceCrop), "proposed": values(alternate, source, sourceCrop),
-            "file_path_difference_full": rounded(difference(old.fileFull, alternate.fileFull)),
-            "generic_path_difference_full": rounded(difference(old.genericFull, alternate.genericFull)),
-            "file_path_difference_crop": rounded(difference(old.fileCrop, alternate.fileCrop)),
-            "generic_path_difference_crop": rounded(difference(old.genericCrop, alternate.genericCrop))]
+            "baseline_device_rgb": measure(fileDevice, sourceDevice),
+            "generic_device_rgb": measure(genericDevice, sourceDevice),
+            "tiff": values(fileOld, genericOld, source, sourceCrop),
+            "proposed": values(fileAlternate, genericAlternate, source, sourceCrop),
+            "file_path_difference_full": measure(fileOld.full, fileAlternate.full),
+            "generic_path_difference_full": measure(genericOld.full, genericAlternate.full),
+            "file_path_difference_crop": measure(fileOld.crop, fileAlternate.crop),
+            "generic_path_difference_crop": measure(genericOld.crop, genericAlternate.crop)]
 }
 
 if let result = run(), let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]),
    let text = String(data: data, encoding: .utf8) {
     print(text)
+    if result["bundle_valid"] as? Bool == false { exit(1) }
 } else {
     print("{\"classification\":\"undetermined\",\"error\":\"unavailable\"}")
     exit(1)
