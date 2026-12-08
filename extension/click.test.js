@@ -650,3 +650,112 @@ test('Approved popup UI: restricted page disables controls and shows honest noti
   assert.equal(dom.toggleBtn.disabled, true);
   assert(dom.textureButtons.every(button => button.disabled));
 });
+
+test('Approved regression E6: completion order and close cannot revive obsolete requests', async t => {
+  for (const order of [[0, 1], [1, 0]]) {
+    for (const closeAfter of [0, 1, 2, null]) {
+      await t.test(`completion ${order.join('-')}, close after ${closeAfter}`, async t => {
+        const {nodes} = documentHarness(t);
+        const pending = [];
+        t.mock.method(globalThis, 'createImageBitmap', () => {
+          const deferred = Promise.withResolvers();
+          pending.push(deferred);
+          return deferred.promise;
+        });
+        const requests = [
+          applyOverlay('ClassicMatte', classicPng, 15),
+          applyOverlay('Parchment', parchmentPng, 24),
+        ];
+        assert.equal(nodes.size, 0);
+        if (closeAfter === 0) closeOverlay();
+        for (const [index, request] of order.entries()) {
+          pending[request].resolve({close() {}});
+          const result = await requests[request];
+          const expected = request === 1 && (closeAfter === null || closeAfter > index)
+            ? {status: 'shown', textureId: 'Parchment', intensity: 24}
+            : {status: 'cancelled'};
+          assert.deepEqual(result, expected);
+          if (closeAfter === index + 1) closeOverlay();
+        }
+        assert.deepEqual(inspectOverlay(), closeAfter === null
+          ? {active: true, textureId: 'Parchment', intensity: 24}
+          : {active: false});
+        assert.equal(nodes.size, closeAfter === null ? 1 : 0);
+      });
+    }
+  }
+});
+
+test('Approved regression E7: old resize callbacks cannot alter a replacement or reopened layer', async t => {
+  for (const transition of ['replace', 'close-reopen']) {
+    await t.test(transition, async t => {
+      const {nodes, resizeCallbacks, paints} = documentHarness(t);
+      await applyOverlay('ClassicMatte', classicPng, 15);
+      const [old] = nodes;
+      if (transition === 'close-reopen') closeOverlay();
+      await applyOverlay('Parchment', parchmentPng, 24);
+      const [current] = nodes;
+      current.clientWidth = 1200;
+      current.clientHeight = 800;
+      resizeCallbacks[1]();
+      const count = paints.length;
+      old.clientWidth = 400;
+      old.clientHeight = 300;
+      resizeCallbacks[0]();
+      assert.deepEqual([...nodes], [current]);
+      assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+      assert.equal(current.width, 1200);
+      assert.equal(current.height, 800);
+      assert.equal(paints.length, count);
+      assert.equal(paints.at(-1).alpha, 24 / 30);
+    });
+  }
+});
+
+test('Approved regression E2: first render and replacement failures preserve the last visible state and allow recovery', async t => {
+  for (const initial of ['off', 'shown']) {
+    for (const stage of ['decode', 'draw']) {
+      await t.test(`${initial}, ${stage}`, async t => {
+        const {nodes, documentElement} = documentHarness(t);
+        if (initial === 'shown') await applyOverlay('ClassicMatte', classicPng, 18);
+        const previous = [...nodes];
+        const failed = stage === 'decode'
+          ? t.mock.method(globalThis, 'createImageBitmap', () => Promise.reject(Error('decode blocked')))
+          : t.mock.method(documentElement, 'append', node => {
+            nodes.add(node);
+            throw Error('draw blocked');
+          });
+        await assert.rejects(applyOverlay('Parchment', parchmentPng, 24), /blocked/);
+        assert.deepEqual([...nodes], previous);
+        assert.deepEqual(inspectOverlay(), initial === 'shown'
+          ? {active: true, textureId: 'ClassicMatte', intensity: 18}
+          : {active: false});
+        failed.mock.restore();
+        assert.deepEqual(await applyOverlay('Parchment', parchmentPng, 24), {
+          status: 'shown', textureId: 'Parchment', intensity: 24,
+        });
+        assert.equal(nodes.size, 1);
+        assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+      });
+    }
+  }
+});
+
+test('Approved regression E4: navigation classification respects the current on or off state', async t => {
+  for (const initial of ['off', 'shown']) {
+    for (const navigation of [null, 'push', 'replace', 'reload', 'traverse', 'pagehide']) {
+      await t.test(`${initial}, ${navigation}`, async t => {
+        const {listeners, nodes, restricted} = documentHarness(t);
+        await applyOverlay('ClassicMatte', classicPng, 15);
+        if (initial === 'off') closeOverlay();
+        const handler = navigation === 'pagehide' ? listeners.get('pagehide') : listeners.get('nav:currententrychange');
+        if (handler) handler(restricted('event', {navigationType: navigation}));
+        const retained = initial === 'shown' && navigation === null;
+        assert.equal(nodes.size, retained ? 1 : 0);
+        assert.deepEqual(inspectOverlay(), retained
+          ? {active: true, textureId: 'ClassicMatte', intensity: 15}
+          : {active: false});
+      });
+    }
+  }
+});

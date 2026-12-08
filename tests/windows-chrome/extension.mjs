@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {createServer} from 'node:http';
 
 console.log('Approved plan: toolbar popup (manual-on) with 4 paper textures, 15%-30% intensity, and local preference storage');
 const chrome = process.argv[2];
@@ -12,7 +13,8 @@ const evidence = resolve(process.argv[3]);
 if (!chrome || !process.argv[3]) throw new Error('Usage: node extension.mjs CHROME EVIDENCE');
 const profile = await mkdtemp(join(tmpdir(), 'mattepulp-extension-'));
 await mkdir(evidence, {recursive: true});
-let child, browser, browserHttp, debugSession;
+let child, browser, browserHttp, debugSession, fixtureServer;
+const reading = await readFile(new URL('./reading.html', import.meta.url));
 
 async function within(promise, label, ms = 15000) {
   let timer;
@@ -397,6 +399,20 @@ async function cspFixture(strict, extensionId, worker) {
 }
 
 try {
+  fixtureServer = createServer((request, response) => {
+    if (request.method !== 'GET' || !['/read', '/next'].includes(new URL(request.url, 'http://localhost').pathname)) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'}).end(
+      reading.toString().replace('</head>', '<style>body { min-height: 1800px; }</style></head>'),
+    );
+  });
+  fixtureServer.listen(0, '127.0.0.1');
+  await once(fixtureServer, 'listening');
+  const fixtureOrigin = `http://127.0.0.1:${fixtureServer.address().port}`;
+  const readingUrl = `${fixtureOrigin}/read`;
+  const nextUrl = `${fixtureOrigin}/next`;
   await startChrome();
   const extension = await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
   let worker = await workerFor(extension.id);
@@ -407,11 +423,9 @@ try {
   const normal = await cspFixture(false, extension.id, worker);
   assert.equal(await cspFixture(true, extension.id, worker), normal, 'The image policy must not change the rendered paper');
 
-  const reader = await pageFor('https://www.rfc-editor.org/rfc/rfc9110.html');
+  const reader = await pageFor(readingUrl);
   await reader.page.call('Emulation.setDeviceMetricsOverride', {width: 1000, height: 700, deviceScaleFactor: 1, mobile: false});
-  await evalIn(reader.page, `new Promise(res => { const check = () => document.querySelector('#rfcEditorBanner, .status') ? res() : setTimeout(check, 50); setTimeout(res, 2500); check(); })`);
-  await new Promise(resolveWait => setTimeout(resolveWait, 300));
-  assert.match(await evalIn(reader.page, 'document.title'), /RFC 9110/, 'The reading page must load before testing the extension');
+  assert.match(await evalIn(reader.page, 'document.title'), /MattePulp Windows Chrome lab/, 'The reading page must load before testing the extension');
   assert.equal(await evalIn(reader.page, overlay), false);
   const offHash = await snap(reader.page, 'after-reading-off.png');
 
@@ -620,7 +634,7 @@ try {
   assert.equal(afterIdleUi.intensity, showcaseIntensity);
   await closePopup(extension.id, popup);
 
-  const second = await pageFor('https://www.rfc-editor.org/rfc/rfc9110.html');
+  const second = await pageFor(readingUrl);
   await browser.call('Target.activateTarget', {targetId: second.id});
   assert.equal(await evalIn(second.page, overlay), false, 'New tab must not auto-apply paper');
   popup = await openPopup(extension.id);
@@ -688,7 +702,7 @@ try {
   const navHistory = await reader.page.call('Page.getNavigationHistory');
   const previousEntry = navHistory.entries[navHistory.currentIndex].id;
   const newLoad = reader.page.event('Page.loadEventFired');
-  await reader.page.call('Page.navigate', {url: 'https://www.rfc-editor.org/rfc/rfc9111.html'});
+  await reader.page.call('Page.navigate', {url: nextUrl});
   await within(newLoad, 'Cross-document navigation');
   assert.equal(await evalIn(reader.page, overlay), false);
   const back = reader.page.event('Page.frameNavigated');
@@ -745,7 +759,7 @@ try {
   const raceHistory = await reader.page.call('Page.getNavigationHistory');
   const raceEntry = raceHistory.entries[raceHistory.currentIndex].id;
   const replaced = reader.page.event('Page.loadEventFired');
-  await reader.page.call('Page.navigate', {url: 'https://www.rfc-editor.org/rfc/rfc9111.html'});
+  await reader.page.call('Page.navigate', {url: nextUrl});
   await within(replaced, 'Document replacement');
   const trace = readValue(await browser.call('Runtime.evaluate', {expression: 'globalThis.__mattepulpTrace', returnByValue: true}, sessionId));
   const applyCalls = trace.filter(entry => entry.stage === 'applyOverlay');
@@ -809,13 +823,20 @@ try {
   if (!installed.extensions.some(item => item.id === extension.id && item.enabled)) {
     await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
   }
-  const targetsAfterRestart = await fetch(browserHttp + '/json/list').then(r => r.json());
-  const restoredTarget = targetsAfterRestart.find(item => item.type === 'page' && item.url.includes('/rfc/rfc9110.html'));
-  assert(restoredTarget, 'The previously open reading tab must be restored by Chrome');
+  const restoredTarget = await (async () => {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const targets = await fetch(browserHttp + '/json/list').then(r => r.json());
+      const match = targets.find(item => item.type === 'page' && item.url.split('#')[0] === readingUrl);
+      if (match) return match;
+      await new Promise(resolveWait => setTimeout(resolveWait, 50));
+    }
+    throw Error('The previously open reading tab must be restored by Chrome');
+  })();
   const restored = await connect(restoredTarget.webSocketDebuggerUrl);
   await restored.call('Page.enable');
   const restoredLoad = restored.event('Page.loadEventFired');
-  if (!await evalIn(restored, `document.readyState === 'complete' && location.pathname === '/rfc/rfc9110.html'`)) {
+  if (!await evalIn(restored, `document.readyState === 'complete' && location.pathname === '/read'`)) {
     await within(restoredLoad, 'Restored reading page load');
   }
   assert.equal(await evalIn(restored, overlay), false, 'Paper must not auto-return after browser restart');
@@ -835,6 +856,10 @@ try {
     }
     await stopChrome();
   } finally {
-    await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+    try {
+      await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+    } finally {
+      if (fixtureServer?.listening) await new Promise((resolveClose, reject) => fixtureServer.close(error => error ? reject(error) : resolveClose()));
+    }
   }
 }
