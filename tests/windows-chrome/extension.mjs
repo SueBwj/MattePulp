@@ -518,10 +518,21 @@ try {
       }
       await evalIn(reader.page, `window.__previousPaper = ${overlayNode} || null`);
       await inFailureWorld(stage === 'decode'
-        ? `globalThis.__originalFailureHook = createImageBitmap; globalThis.createImageBitmap = () => Promise.reject(Error('fixture decode failure'))`
-        : `globalThis.__originalFailureHook = CanvasRenderingContext2D.prototype.fillRect; CanvasRenderingContext2D.prototype.fillRect = () => { throw Error('fixture draw failure'); }`);
+        ? `globalThis.__failureHookCalls = 0; globalThis.__originalFailureHook = createImageBitmap; globalThis.createImageBitmap = () => { globalThis.__failureHookCalls++; return Promise.reject(Error('fixture decode failure')); }`
+        : `globalThis.__failureHookCalls = 0; globalThis.__originalFailureHook = CanvasRenderingContext2D.prototype.fillRect; CanvasRenderingContext2D.prototype.fillRect = () => { globalThis.__failureHookCalls++; throw Error('fixture draw failure'); }`);
       await clickInPopup(popup, initial === 'off' ? '#toggle-btn' : '.texture-card[data-texture="Parchment"]');
-      await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, `${initial} ${stage} failure`);
+      try {
+        await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, `${initial} ${stage} failure`);
+      } catch (error) {
+        const diagnostic = {
+          stage, initial,
+          popup: await popupState(popup),
+          layerPresent: await evalIn(reader.page, overlay),
+          hookCalls: await inFailureWorld('globalThis.__failureHookCalls'),
+        };
+        console.error('Render failure diagnostic:', JSON.stringify(diagnostic));
+        throw error;
+      }
       const failureUi = await popupState(popup);
       assert.equal(failureUi.statusState, initial === 'off' ? 'off' : 'on');
       assert.equal(failureUi.selectedTexture, 'ClassicMatte');
