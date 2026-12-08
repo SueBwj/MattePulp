@@ -524,14 +524,20 @@ try {
       try {
         await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, `${initial} ${stage} failure`);
       } catch (error) {
-        const diagnostic = {
-          stage, initial,
-          popup: await popupState(popup),
-          layerPresent: await evalIn(reader.page, overlay),
-          hookCalls: await inFailureWorld('globalThis.__failureHookCalls'),
-        };
-        console.error('Render failure diagnostic:', JSON.stringify(diagnostic));
-        throw error;
+        try {
+          const reads = {
+            popup: () => popupState(popup),
+            layerPresent: () => evalIn(reader.page, overlay),
+            hookCalls: () => inFailureWorld('globalThis.__failureHookCalls'),
+          };
+          const entries = await Promise.all(Object.entries(reads).map(async ([name, read]) => {
+            try { return [name, await within(Promise.resolve().then(read), `Diagnostic ${name}`, 1500)]; }
+            catch (failure) { return [name, {unavailable: String(failure)}]; }
+          }));
+          console.error('Render failure diagnostic:', JSON.stringify({stage, initial, ...Object.fromEntries(entries)}));
+        } finally {
+          throw error;
+        }
       }
       const failureUi = await popupState(popup);
       assert.equal(failureUi.statusState, initial === 'off' ? 'off' : 'on');
