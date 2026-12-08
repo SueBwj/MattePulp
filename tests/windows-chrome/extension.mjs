@@ -413,7 +413,9 @@ try {
   const fixtureOrigin = `http://127.0.0.1:${fixtureServer.address().port}`;
   const readingUrl = `${fixtureOrigin}/read`;
   const nextUrl = `${fixtureOrigin}/next`;
+  if (process.env.MATTEPULP_PROFILE_FILE) await writeFile(process.env.MATTEPULP_PROFILE_FILE, profile);
   await startChrome();
+  if (process.env.MATTEPULP_TEST_FAIL_AFTER_START === '1') throw Error('Requested early failure after browser startup');
   const extension = await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
   let worker = await workerFor(extension.id);
   const permissions = await evalIn(worker, 'chrome.permissions.getAll()');
@@ -632,6 +634,23 @@ try {
   assert.equal(afterIdleUi.statusState, 'on', 'Reopening popup after 70s idle must report active state');
   assert.equal(afterIdleUi.selectedTexture, 'VellumMist');
   assert.equal(afterIdleUi.intensity, showcaseIntensity);
+  await closePopup(extension.id, popup);
+
+  const beforeRestart = await browser.call('Target.getTargets');
+  const oldWorker = beforeRestart.targetInfos.find(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`));
+  assert(oldWorker, 'The extension worker must be running before the restart');
+  assert.equal((await browser.call('Target.closeTarget', {targetId: oldWorker.targetId})).success, true);
+  const stoppedTargets = await browser.call('Target.getTargets');
+  assert(!stoppedTargets.targetInfos.some(item => item.targetId === oldWorker.targetId), 'The old worker must have stopped');
+  assert.equal(await evalIn(reader.page, overlay), true, 'Stopping the worker must not remove the paper');
+  popup = await openPopup(extension.id);
+  const restartedUi = await popupState(popup);
+  assert.equal(restartedUi.statusState, 'on');
+  assert.equal(restartedUi.selectedTexture, 'VellumMist');
+  assert.equal(restartedUi.intensity, showcaseIntensity);
+  const afterRestart = await browser.call('Target.getTargets');
+  assert(afterRestart.targetInfos.some(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`) && item.targetId !== oldWorker.targetId), 'Reopening the popup must start a new worker');
+  assert.equal(await evalIn(reader.page, overlay), true);
   await closePopup(extension.id, popup);
 
   const second = await pageFor(readingUrl);

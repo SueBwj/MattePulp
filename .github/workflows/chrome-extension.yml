@@ -6,12 +6,16 @@ on:
       - extension/**
       - LICENSE
       - tests/windows-chrome/extension.mjs
+      - tests/windows-chrome/cleanup.mjs
+      - tests/windows-chrome/reading.html
   pull_request:
     paths:
       - .github/workflows/chrome-extension.yml
       - extension/**
       - LICENSE
       - tests/windows-chrome/extension.mjs
+      - tests/windows-chrome/cleanup.mjs
+      - tests/windows-chrome/reading.html
 permissions:
   contents: read
 jobs:
@@ -46,11 +50,14 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP 'MattePulp-Chrome.zip'
           $lab = Join-Path $env:RUNNER_TEMP 'packaged-extension'
           $test = Resolve-Path 'tests/windows-chrome/extension.mjs'
+          $cleanup = Resolve-Path 'tests/windows-chrome/cleanup.mjs'
           python extension/package_upload.py HEAD $zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $lab 'extension')
           Push-Location $lab
           try {
+            node "$cleanup" "$env:LAB_CHROME"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             node "$test" "$env:LAB_CHROME" "$env:RUNNER_TEMP/extension-evidence"
             exit $LASTEXITCODE
           } finally {
