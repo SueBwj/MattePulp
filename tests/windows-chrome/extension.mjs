@@ -184,6 +184,17 @@ async function waitForPopupTarget(extensionId, present) {
   throw new Error(present ? 'Extension popup did not open' : 'Extension popup did not close');
 }
 
+async function waitForWorker(extensionId, predicate, label) {
+  const end = Date.now() + 10000;
+  while (Date.now() < end) {
+    const {targetInfos} = await within(browser.call('Target.getTargets'), label, Math.max(1, end - Date.now()));
+    const workers = targetInfos.filter(info => info.type === 'service_worker' && info.url.startsWith(`chrome-extension://${extensionId}/`));
+    if (predicate(workers)) return;
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 30));
+  }
+  throw Error(label);
+}
+
 async function openPopup(extensionId) {
   const {targetInfos} = await browser.call('Target.getTargets', {filter: [{type: 'tab', exclude: false}]});
   const tab = targetInfos.find(info => info.embedderData?.tabActive);
@@ -475,6 +486,9 @@ try {
       await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, `${initial} ${stage} failure`);
       const failureUi = await popupState(popup);
       assert.equal(failureUi.statusState, initial === 'off' ? 'off' : 'on');
+      assert.equal(failureUi.selectedTexture, 'ClassicMatte');
+      assert.equal(failureUi.intensity, 15);
+      assert.deepEqual(await inFailureWorld(`(() => { const c = globalThis.__mattepulp_overlay_controller__; return c?.layer?.isConnected ? {texture: c.textureId, intensity: c.intensity} : null; })()`), initial === 'off' ? null : {texture: 'ClassicMatte', intensity: 15});
       assert.equal(await evalIn(reader.page, `(${overlayNode} || null) === window.__previousPaper`), true);
       assert.match(failureUi.noticeText, /未能更新当前网页纸层/);
       await inFailureWorld(stage === 'decode'
@@ -484,15 +498,28 @@ try {
       await waitOverlayState(reader.page, true);
       await waitFailureTexture(initial === 'off' ? 'ClassicMatte' : 'Parchment');
       await waitPopupCondition(popup, `document.getElementById('notice').hidden && document.getElementById('status-pill').dataset.state === 'on'`, `${initial} ${stage} retry`);
+      const retryTexture = initial === 'off' ? 'ClassicMatte' : 'Parchment';
+      const retryUi = await popupState(popup);
+      assert.equal(retryUi.selectedTexture, retryTexture);
+      assert.equal(retryUi.intensity, 15);
+      assert.deepEqual(await inFailureWorld(`(() => { const c = globalThis.__mattepulp_overlay_controller__; return {texture: c.textureId, intensity: c.intensity}; })()`), {texture: retryTexture, intensity: 15});
       if (initial === 'shown') {
+        await within(evalIn(worker, `new Promise((resolve, reject) => { const end = Date.now() + 5000; const check = async () => { const saved = await chrome.storage.local.get(['texture']); if (saved.texture === 'Parchment') return resolve(); if (Date.now() > end) return reject(Error('Retry preference did not settle')); setTimeout(check, 25); }; check(); })`), 'Persist retried texture');
         await clickInPopup(popup, '.texture-card[data-texture="ClassicMatte"]');
         await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'ClassicMatte'`, 'Restore initial texture');
         await waitFailureTexture('ClassicMatte');
+        await within(evalIn(worker, `new Promise((resolve, reject) => { const end = Date.now() + 5000; const check = async () => { const saved = await chrome.storage.local.get(['texture']); if (saved.texture === 'ClassicMatte') return resolve(); if (Date.now() > end) return reject(Error('Restored preference did not settle')); setTimeout(check, 25); }; check(); })`), 'Persist restored texture');
       }
       await clickInPopup(popup, '#toggle-btn');
       await waitOverlayState(reader.page, false);
     }
   }
+  await closePopup(extension.id, popup);
+  popup = await openPopup(extension.id);
+  const freshKeyboardUi = await popupState(popup);
+  assert.equal(freshKeyboardUi.statusState, 'off');
+  assert.equal(freshKeyboardUi.selectedTexture, 'ClassicMatte');
+  assert.equal(freshKeyboardUi.intensity, 15);
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
   await snap(popup, 'after-popup-light-off.png');
 
@@ -692,16 +719,14 @@ try {
   const oldWorker = beforeRestart.targetInfos.find(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`));
   assert(oldWorker, 'The extension worker must be running before the restart');
   assert.equal((await browser.call('Target.closeTarget', {targetId: oldWorker.targetId})).success, true);
-  const stoppedTargets = await browser.call('Target.getTargets');
-  assert(!stoppedTargets.targetInfos.some(item => item.targetId === oldWorker.targetId), 'The old worker must have stopped');
+  await waitForWorker(extension.id, workers => !workers.some(item => item.targetId === oldWorker.targetId), 'The old worker must have stopped');
   assert.equal(await evalIn(reader.page, overlay), true, 'Stopping the worker must not remove the paper');
   popup = await openPopup(extension.id);
   const restartedUi = await popupState(popup);
   assert.equal(restartedUi.statusState, 'on');
   assert.equal(restartedUi.selectedTexture, 'VellumMist');
   assert.equal(restartedUi.intensity, showcaseIntensity);
-  const afterRestart = await browser.call('Target.getTargets');
-  assert(afterRestart.targetInfos.some(item => item.type === 'service_worker' && item.url.startsWith(`chrome-extension://${extension.id}/`) && item.targetId !== oldWorker.targetId), 'Reopening the popup must start a new worker');
+  await waitForWorker(extension.id, workers => workers.some(item => item.targetId !== oldWorker.targetId), 'Reopening the popup must start a new worker');
   assert.equal(await evalIn(reader.page, overlay), true);
   await closePopup(extension.id, popup);
 
@@ -924,6 +949,10 @@ try {
   await waitOverlayState(reader.page, true);
   await closePopup(extension.id, popup);
   const otherRestoredPage = await pageFor(nextUrl);
+  const selectReadingTarget = targets => targets.find(item => item.type === 'page' && item.url.split('#')[0] === readingUrl);
+  const otherTarget = (await browser.call('Target.getTargets')).targetInfos.find(item => item.targetId === otherRestoredPage.id);
+  assert(otherTarget);
+  assert.equal(selectReadingTarget([otherTarget]), undefined, 'A different reading page cannot satisfy restoration');
   otherRestoredPage.page.close();
   await browser.call('Target.activateTarget', {targetId: reader.id});
   reader.page.close();
@@ -939,8 +968,8 @@ try {
     while (Date.now() < deadline) {
       const targets = await fetch(browserHttp + '/json/list', {signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))}).then(r => r.json());
       const other = targets.find(item => item.type === 'page' && item.url.split('#')[0] === nextUrl);
-      const ordered = other ? [other, ...targets.filter(item => item.id !== other.id)] : [];
-      const match = ordered.find(item => item.type === 'page' && item.url.split('#')[0] === readingUrl);
+      const ordered = other ? [other, ...targets.filter(item => item.id !== other.id)] : targets;
+      const match = selectReadingTarget(ordered);
       if (match) {
         const page = await within(connect(match.webSocketDebuggerUrl), 'Restored page connection', Math.max(1, deadline - Date.now()));
         const ready = await within(evalIn(page, `document.readyState === 'complete' && location.origin === ${JSON.stringify(fixtureOrigin)} && location.pathname === '/read' && Boolean(document.querySelector('#probe-state'))`), 'Restored reading document', Math.max(1, deadline - Date.now()));

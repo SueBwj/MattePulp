@@ -550,6 +550,38 @@ test('Approved background coordinator: rapid overlapping actions cancel stale op
   assert.deepEqual(badges.at(-1), {tabId: 88, text: '!'});
 });
 
+test('Approved regression E5: pending actions in separate tabs do not cancel each other', async t => {
+  const pending = [];
+  const firstStarted = Promise.withResolvers();
+  const bothStarted = Promise.withResolvers();
+  installChromeProxy(t, {
+    executeScript: request => {
+      if (request.func === inspectOverlay) return Promise.resolve([{result: {active: false}}]);
+      assert.equal(request.func, applyOverlay);
+      const deferred = Promise.withResolvers();
+      pending.push({request, deferred});
+      if (pending.length === 1) firstStarted.resolve();
+      if (pending.length === 2) bothStarted.resolve();
+      return deferred.promise;
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const first = handleMessage({type: 'apply', tabId: 301, texture: 'Parchment', intensity: 20, persist: false});
+  await firstStarted.promise;
+  const second = handleMessage({type: 'apply', tabId: 302, texture: 'VellumMist', intensity: 28, persist: false});
+  await bothStarted.promise;
+  assert.deepEqual(pending.map(item => item.request.target.tabId).sort(), [301, 302]);
+  for (const {request, deferred} of pending) {
+    const [textureId, , intensity] = request.args;
+    deferred.resolve([{result: {status: 'shown', textureId, intensity}}]);
+  }
+  const results = await Promise.all([first, second]);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].texture, 'Parchment');
+  assert.equal(results[1].ok, true);
+  assert.equal(results[1].texture, 'VellumMist');
+});
+
 test('Approved popup UI: reads only tab ID, opens read-only, previews slider, and rolls back with retry on save error', async t => {
   const dom = popupDomHarness();
   const sent = [];

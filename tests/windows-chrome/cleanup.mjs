@@ -13,7 +13,7 @@ const dir = await mkdtemp(join(tmpdir(), 'mattepulp-cleanup-check-'));
 const pidFile = join(dir, 'browser.pid');
 const profileFile = join(dir, 'profile.txt');
 const portFile = join(dir, 'fixture.port');
-let browserPid, profile;
+let browserPid, profile, browserExited = false;
 try {
   const child = spawn(process.execPath, [fileURLToPath(new URL('./extension.mjs', import.meta.url)), chrome, resolve(dir, 'evidence')], {
     env: {...process.env, MATTEPULP_PIDFILE: pidFile, MATTEPULP_PROFILE_FILE: profileFile, MATTEPULP_FIXTURE_PORT_FILE: portFile, MATTEPULP_TEST_FAIL_AFTER_START: '1'},
@@ -22,9 +22,15 @@ try {
   let output = '';
   child.stdout.on('data', bytes => { output += bytes; });
   child.stderr.on('data', bytes => { output += bytes; });
-  const timer = setTimeout(() => child.kill(), 45000);
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      reject(Error('Cleanup journey did not close within 45 seconds'));
+    }, 45000);
+  });
   let code, signal;
-  try { [code, signal] = await once(child, 'exit'); } finally { clearTimeout(timer); }
+  try { [code, signal] = await Promise.race([once(child, 'close'), timeout]); } finally { clearTimeout(timer); }
   browserPid = Number(await readFile(pidFile, 'utf8'));
   profile = await readFile(profileFile, 'utf8');
   assert(Number.isInteger(browserPid) && browserPid > 0, 'The test must observe a real browser process');
@@ -32,8 +38,7 @@ try {
   assert.notEqual(code, 0, 'The deliberate early failure must fail the journey');
   assert.match(output, /Requested early failure after browser startup/);
   assert.throws(() => process.kill(browserPid, 0), {code: 'ESRCH'}, 'The browser process must exit');
-  await rm(pidFile);
-  browserPid = undefined;
+  browserExited = true;
   await assert.rejects(stat(profile), {code: 'ENOENT'}, 'The temporary profile must be removed');
   const port = Number(await readFile(portFile, 'utf8'));
   assert(port > 0 && port < 65536);
@@ -45,15 +50,6 @@ try {
   });
   console.log('Early failure closed the browser process, removed its temporary profile and closed the fixture listener.');
 } finally {
-  if (!browserPid) {
-    try { browserPid = Number(await readFile(pidFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  if (!profile) {
-    try { profile = await readFile(profileFile, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  if (browserPid) {
-    try { process.kill(browserPid); } catch (error) { if (error.code !== 'ESRCH') throw error; }
-  }
-  if (profile) await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
+  if (browserExited && profile) await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
   await rm(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 200});
 }
