@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MattePulp 网页纸层",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "打开面板切换当前网页的纸纹并调整强度。",
   "icons": {
     "128": "icon-128.png"

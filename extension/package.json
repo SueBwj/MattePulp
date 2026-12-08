@@ -1,1 +1,1 @@
-{"private":true,"type":"module","scripts":{"test":"node --test click.test.js ../tests/package/chrome-zip.test.mjs"}}
+{"private":true,"type":"module","scripts":{"test":"node --test click.test.js ../tests/package/chrome-zip.test.mjs ../tests/package/release-version.test.mjs"}}
