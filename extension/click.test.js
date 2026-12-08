@@ -27,6 +27,7 @@ function documentHarness(t) {
   const paints = [];
   const resizeCallbacks = [];
   let decodeCount = 0;
+  let failPaint = false;
   const decode = () => {
     decodeCount += 1;
     return {close() { operations.push('release tile'); }};
@@ -62,6 +63,7 @@ function documentHarness(t) {
               createPattern() { return {id: Symbol('pattern')}; },
               clearRect(x, y, w, h) { operations.push(['clear', x, y, w, h]); },
               fillRect(x, y, w, h) {
+                if (failPaint) throw Error('draw blocked');
                 operations.push('paint');
                 paints.push({alpha: ctx.globalAlpha, width: w, height: h, pattern: ctx.fillStyle});
               },
@@ -109,6 +111,7 @@ function documentHarness(t) {
     restricted,
     resizeCallbacks,
     getDecodeCount: () => decodeCount,
+    setFailPaint: value => { failPaint = value; },
   };
 }
 
@@ -290,17 +293,15 @@ test('Approved intensity scaling: same-texture adjustment updates globalAlpha wi
 
 for (const failedStage of ['decode', 'draw']) {
   test(`Approved error recovery: ${failedStage} failure leaves the document ready for a new attempt`, async t => {
-    const {nodes, listeners, documentElement, operations} = documentHarness(t);
+    const {nodes, listeners, operations, setFailPaint} = documentHarness(t);
     const failed = failedStage === 'decode'
       ? t.mock.method(globalThis, 'createImageBitmap', blob => {
         assert.equal(blob.type, 'image/png');
         assert(blob.size > 0);
         return Promise.reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'));
       })
-      : t.mock.method(documentElement, 'append', node => {
-        nodes.add(node);
-        throw Error('draw blocked');
-      });
+      : null;
+    if (failedStage === 'draw') setFailPaint(true);
     await assert.rejects(
       applyOverlay('ClassicMatte', classicPng, 15),
       failedStage === 'decode' ? {name: 'InvalidStateError'} : /draw blocked/,
@@ -309,7 +310,8 @@ for (const failedStage of ['decode', 'draw']) {
     assert.equal(listeners.size, 0);
     assert.equal(globalThis.__mattepulp_overlay_controller__, undefined);
     assert(!operations.includes('paint'));
-    failed.mock.restore();
+    failed?.mock.restore();
+    setFailPaint(false);
     assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
       status: 'shown', textureId: 'ClassicMatte', intensity: 15,
     });
@@ -548,6 +550,38 @@ test('Approved background coordinator: rapid overlapping actions cancel stale op
   assert.deepEqual(badges.at(-1), {tabId: 88, text: '!'});
 });
 
+test('Approved regression E5: pending actions in separate tabs do not cancel each other', async t => {
+  const pending = [];
+  const firstStarted = Promise.withResolvers();
+  const bothStarted = Promise.withResolvers();
+  installChromeProxy(t, {
+    executeScript: request => {
+      if (request.func === inspectOverlay) return Promise.resolve([{result: {active: false}}]);
+      assert.equal(request.func, applyOverlay);
+      const deferred = Promise.withResolvers();
+      pending.push({request, deferred});
+      if (pending.length === 1) firstStarted.resolve();
+      if (pending.length === 2) bothStarted.resolve();
+      return deferred.promise;
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const first = handleMessage({type: 'apply', tabId: 301, texture: 'Parchment', intensity: 20, persist: false});
+  await firstStarted.promise;
+  const second = handleMessage({type: 'apply', tabId: 302, texture: 'VellumMist', intensity: 28, persist: false});
+  await bothStarted.promise;
+  assert.deepEqual(pending.map(item => item.request.target.tabId).sort(), [301, 302]);
+  for (const {request, deferred} of pending) {
+    const [textureId, , intensity] = request.args;
+    deferred.resolve([{result: {status: 'shown', textureId, intensity}}]);
+  }
+  const results = await Promise.all([first, second]);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].texture, 'Parchment');
+  assert.equal(results[1].ok, true);
+  assert.equal(results[1].texture, 'VellumMist');
+});
+
 test('Approved popup UI: reads only tab ID, opens read-only, previews slider, and rolls back with retry on save error', async t => {
   const dom = popupDomHarness();
   const sent = [];
@@ -649,4 +683,270 @@ test('Approved popup UI: restricted page disables controls and shows honest noti
   assert.equal(dom.slider.disabled, true);
   assert.equal(dom.toggleBtn.disabled, true);
   assert(dom.textureButtons.every(button => button.disabled));
+});
+
+test('Approved regression E6: completion order and close cannot revive obsolete requests', async t => {
+  for (const order of [[0, 1], [1, 0]]) {
+    for (const closeAfter of [0, 1, 2, null]) {
+      await t.test(`completion ${order.join('-')}, close after ${closeAfter}`, async t => {
+        const {nodes, paints} = documentHarness(t);
+        const pending = [];
+        t.mock.method(globalThis, 'createImageBitmap', () => {
+          const deferred = Promise.withResolvers();
+          pending.push(deferred);
+          return deferred.promise;
+        });
+        const requests = [
+          applyOverlay('ClassicMatte', classicPng, 15),
+          applyOverlay('Parchment', parchmentPng, 24),
+        ];
+        const settled = [false, false];
+        requests.forEach((request, index) => request.then(() => { settled[index] = true; }));
+        await Promise.resolve();
+        assert.deepEqual(settled, [false, false]);
+        assert.equal(nodes.size, 0);
+        assert.equal(paints.length, 0);
+        if (closeAfter === 0) closeOverlay();
+        let shown = false;
+        let paintCount = 0;
+        for (const [index, request] of order.entries()) {
+          pending[request].resolve({close() {}});
+          const result = await requests[request];
+          const expected = request === 1 && (closeAfter === null || closeAfter > index)
+            ? {status: 'shown', textureId: 'Parchment', intensity: 24}
+            : {status: 'cancelled'};
+          assert.deepEqual(result, expected);
+          if (expected.status === 'shown') { shown = true; paintCount += 1; }
+          assert.equal(nodes.size, shown ? 1 : 0);
+          assert.equal(paints.length, paintCount);
+          if (closeAfter === index + 1) {
+            closeOverlay();
+            shown = false;
+            assert.equal(nodes.size, 0);
+            assert.equal(paints.length, paintCount);
+          }
+        }
+        assert.deepEqual(inspectOverlay(), closeAfter === null
+          ? {active: true, textureId: 'Parchment', intensity: 24}
+          : {active: false});
+        assert.equal(nodes.size, closeAfter === null ? 1 : 0);
+      });
+    }
+  }
+});
+
+test('Approved regression E7: old resize callbacks cannot alter a replacement or reopened layer', async t => {
+  for (const transition of ['replace', 'close-reopen']) {
+    await t.test(transition, async t => {
+      const {nodes, resizeCallbacks, paints} = documentHarness(t);
+      await applyOverlay('ClassicMatte', classicPng, 15);
+      const [old] = nodes;
+      if (transition === 'close-reopen') {
+        closeOverlay();
+        const count = paints.length;
+        old.clientWidth = 400;
+        old.clientHeight = 300;
+        resizeCallbacks[0]();
+        assert.equal(nodes.size, 0);
+        assert.equal(paints.length, count);
+        assert.deepEqual(inspectOverlay(), {active: false});
+      }
+      await applyOverlay('Parchment', parchmentPng, 24);
+      const [current] = nodes;
+      current.clientWidth = 1200;
+      current.clientHeight = 800;
+      resizeCallbacks[1]();
+      const count = paints.length;
+      old.clientWidth = 400;
+      old.clientHeight = 300;
+      resizeCallbacks[0]();
+      assert.deepEqual([...nodes], [current]);
+      assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+      assert.equal(current.width, 1200);
+      assert.equal(current.height, 800);
+      assert.equal(paints.length, count);
+      assert.equal(paints.at(-1).alpha, 24 / 30);
+    });
+  }
+});
+
+test('Approved regression E2: first render and replacement failures preserve the last visible state and allow recovery', async t => {
+  for (const initial of ['off', 'shown']) {
+    for (const stage of ['decode', 'draw']) {
+      await t.test(`${initial}, ${stage}`, async t => {
+        const {nodes, setFailPaint} = documentHarness(t);
+        if (initial === 'shown') await applyOverlay('ClassicMatte', classicPng, 18);
+        const previous = [...nodes];
+        const failed = stage === 'decode'
+          ? t.mock.method(globalThis, 'createImageBitmap', () => Promise.reject(Error('decode blocked')))
+          : null;
+        if (stage === 'draw') setFailPaint(true);
+        await assert.rejects(applyOverlay('Parchment', parchmentPng, 24), /blocked/);
+        assert.deepEqual([...nodes], previous);
+        assert.deepEqual(inspectOverlay(), initial === 'shown'
+          ? {active: true, textureId: 'ClassicMatte', intensity: 18}
+          : {active: false});
+        failed?.mock.restore();
+        setFailPaint(false);
+        assert.deepEqual(await applyOverlay('Parchment', parchmentPng, 24), {
+          status: 'shown', textureId: 'Parchment', intensity: 24,
+        });
+        assert.equal(nodes.size, 1);
+        assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+      });
+    }
+  }
+});
+
+test('Approved regression E4: navigation classification respects the current on or off state', async t => {
+  for (const initial of ['off', 'shown']) {
+    for (const navigation of [null, 'push', 'replace', 'reload', 'traverse', 'pagehide']) {
+      await t.test(`${initial}, ${navigation}`, async t => {
+        const {listeners, nodes, restricted} = documentHarness(t);
+        await applyOverlay('ClassicMatte', classicPng, 15);
+        if (initial === 'off') closeOverlay();
+        const handler = navigation === 'pagehide' ? listeners.get('pagehide') : listeners.get('nav:currententrychange');
+        if (initial === 'off') assert.equal(handler, undefined);
+        else {
+          assert.equal(typeof handler, 'function');
+          handler(restricted('event', {navigationType: navigation}));
+        }
+        const retained = initial === 'shown' && navigation === null;
+        assert.equal(nodes.size, retained ? 1 : 0);
+        assert.deepEqual(inspectOverlay(), retained
+          ? {active: true, textureId: 'ClassicMatte', intensity: 15}
+          : {active: false});
+      });
+    }
+  }
+});
+
+test('Approved render-failure fix: apply and preview report the last visible state and recover', async t => {
+  for (const type of ['apply', 'preview-intensity']) {
+    for (const initial of ['off', 'shown']) {
+      await t.test(`${type}, ${initial}`, async t => {
+        const tabId = type === 'apply' ? (initial === 'off' ? 401 : 402) : (initial === 'off' ? 403 : 404);
+        let pageState = initial === 'shown'
+          ? {active: true, textureId: 'ClassicMatte', intensity: 18}
+          : {active: false};
+        let fail = true;
+        let writes = 0;
+        const badges = [];
+        installChromeProxy(t, {
+          setBadgeText: async value => badges.push(value),
+          storageGet: async () => ({texture: 'ClassicMatte', intensity: 18}),
+          storageSet: async () => { writes++; },
+          executeScript: async request => {
+            assert.deepEqual(request.target, {tabId, frameIds: [0]});
+            if (request.func === inspectOverlay) return [{result: {...pageState}}];
+            assert.equal(request.func, applyOverlay);
+            if (fail) throw Error('Image decoding failed');
+            pageState = {active: true, textureId: 'Parchment', intensity: 24};
+            return [{result: {status: 'shown', textureId: 'Parchment', intensity: 24}}];
+          },
+        });
+        const {handleMessage} = await loadBackground();
+        const message = {type, tabId, texture: 'Parchment', intensity: 24, persist: false};
+        const failed = await handleMessage(message);
+        assert.equal(failed.ok, false);
+        assert.equal(failed.errorCode, 'apply-failed');
+        assert.equal(failed.supported, true);
+        assert.equal(failed.active, initial === 'shown');
+        assert.equal(failed.texture, 'ClassicMatte');
+        assert.equal(failed.intensity, 18);
+        assert.equal(badges.at(-1).text, initial === 'shown' ? '' : '!');
+        if (type === 'apply') assert.deepEqual(failed.retry, {texture: 'Parchment', intensity: 24, persist: false});
+        assert.equal(writes, 0);
+        fail = false;
+        const recovered = await handleMessage(message);
+        assert.equal(recovered.ok, true);
+        assert.equal(recovered.active, true);
+        assert.equal(recovered.texture, 'Parchment');
+        assert.equal(recovered.intensity, 24);
+        assert.equal(writes, 0);
+      });
+    }
+  }
+});
+
+test('Approved render-failure fix: a newer close cancels delayed failure handling', async t => {
+  for (const type of ['apply', 'preview-intensity']) {
+    await t.test(type, async t => {
+      const tabId = type === 'apply' ? 405 : 406;
+      const waiting = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      let reads = 0;
+      const badges = [];
+      installChromeProxy(t, {
+        setBadgeText: async value => badges.push(value),
+        storageGet: async () => {
+          if (++reads === 1) { waiting.resolve(); await release.promise; }
+          return {texture: 'ClassicMatte', intensity: 15};
+        },
+        executeScript: async request => {
+          if (request.func === inspectOverlay) return [{result: {active: false}}];
+          if (request.func === applyOverlay) throw Error('Image decoding failed');
+          if (request.func === closeOverlay) return [{result: {status: 'closed'}}];
+          throw Error(`unexpected function ${request.func.name}`);
+        },
+      });
+      const {handleMessage} = await loadBackground();
+      const old = handleMessage({type, tabId, texture: 'Parchment', intensity: 24, persist: false});
+      await waiting.promise;
+      const closed = await handleMessage({type: 'close', tabId});
+      assert.equal(closed.ok, true);
+      assert.equal(closed.active, false);
+      release.resolve();
+      assert.deepEqual(await old, {ok: false, cancelled: true});
+      assert.equal(badges.at(-1).text, '');
+    });
+  }
+});
+
+test('Approved render-failure fix: a newer close wins while the failure indicator is updating', async t => {
+  for (const type of ['apply', 'preview-intensity']) {
+    for (const state of ['off', 'shown', 'unavailable']) {
+      for (const delayed of ['badge', 'title']) {
+        await t.test(`${type}, ${state}, ${delayed}`, async t => {
+          const tabId = 500 + ['apply', 'preview-intensity'].indexOf(type) * 6 + ['off', 'shown', 'unavailable'].indexOf(state) * 2 + ['badge', 'title'].indexOf(delayed);
+          const waiting = Promise.withResolvers();
+          const release = Promise.withResolvers();
+          const badges = [];
+          const titles = [];
+          let inspections = 0;
+          installChromeProxy(t, {
+            storageGet: async () => ({texture: 'ClassicMatte', intensity: 15}),
+            setBadgeText: async value => {
+              badges.push(value);
+              if (delayed === 'badge' && badges.length === 1) { waiting.resolve(); await release.promise; }
+            },
+            setTitle: async value => {
+              titles.push(value);
+              if (delayed === 'title' && titles.length === 1) { waiting.resolve(); await release.promise; }
+            },
+            executeScript: async request => {
+              if (request.func === inspectOverlay) {
+                inspections++;
+                if (state === 'unavailable' && inspections === 2) throw Error('Page unavailable');
+                return [{result: state === 'shown' ? {active: true, textureId: 'ClassicMatte', intensity: 15} : {active: false}}];
+              }
+              if (request.func === applyOverlay) throw Error('Image decoding failed');
+              if (request.func === closeOverlay) return [{result: {status: 'closed'}}];
+              throw Error(`unexpected function ${request.func.name}`);
+            },
+          });
+          const {handleMessage} = await loadBackground();
+          const old = handleMessage({type, tabId, texture: 'Parchment', intensity: 24, persist: false});
+          await waiting.promise;
+          const closed = await handleMessage({type: 'close', tabId});
+          assert.equal(closed.ok, true);
+          assert.equal(closed.active, false);
+          release.resolve();
+          assert.deepEqual(await old, {ok: false, cancelled: true});
+          assert.deepEqual(badges.at(-1), {tabId, text: ''});
+          assert.deepEqual(titles.at(-1), {tabId, title: '已关闭当前页纸层。'});
+        });
+      }
+    }
+  }
 });

@@ -21,13 +21,16 @@ const latest = new Map();
 const baselines = new Map();
 const renderedTexture = new Map();
 
-async function setActionIndicator(tabId, badge, title) {
+async function setActionIndicator(tabId, badge, title, token) {
   try {
+    if (token !== undefined && latest.get(tabId) !== token) return false;
     await chrome.action.setBadgeText({tabId, text: badge});
+    if (token !== undefined && latest.get(tabId) !== token) return false;
     await chrome.action.setTitle({tabId, title});
   } catch {
     // Tab may have closed before the indicator update completed.
   }
+  return token === undefined || latest.get(tabId) === token;
 }
 
 async function readPreferences() {
@@ -149,7 +152,7 @@ async function handlePreview(tabId, texture, intensity) {
     return {ok: true, supported: true, active: true, texture, intensity};
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
-    return handleApplyFailure(tabId, token);
+    return await handleApplyFailure(tabId, token);
   } finally {
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
@@ -218,7 +221,7 @@ async function handleApply(tabId, texture, intensity, persist) {
     };
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
-    return handleApplyFailure(tabId, token, {texture, intensity, persist: Boolean(persist)});
+    return await handleApplyFailure(tabId, token, {texture, intensity, persist: Boolean(persist)});
   } finally {
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
@@ -232,7 +235,7 @@ async function handleApplyFailure(tabId, token, retry) {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     if (live.active) {
       renderedTexture.set(tabId, live.texture);
-      await setActionIndicator(tabId, '', TITLE_SHOWN);
+      if (!await setActionIndicator(tabId, '', TITLE_SHOWN, token)) return {ok: false, cancelled: true};
       return {
         ok: false,
         supported: true,
@@ -245,7 +248,7 @@ async function handleApplyFailure(tabId, token, retry) {
         retry,
       };
     }
-    await setActionIndicator(tabId, '!', TITLE_UNAVAILABLE);
+    if (!await setActionIndicator(tabId, '!', TITLE_UNAVAILABLE, token)) return {ok: false, cancelled: true};
     return {
       ok: false,
       supported: true,
@@ -259,7 +262,7 @@ async function handleApplyFailure(tabId, token, retry) {
     };
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
-    await setActionIndicator(tabId, '!', TITLE_UNAVAILABLE);
+    if (!await setActionIndicator(tabId, '!', TITLE_UNAVAILABLE, token)) return {ok: false, cancelled: true};
     return {
       ok: false,
       supported: false,
