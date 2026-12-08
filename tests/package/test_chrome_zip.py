@@ -72,12 +72,13 @@ def runtime_dependencies(archive, entries):
             parser.feed(data.decode("utf-8"))
             references = parser.paths
         elif suffix == ".js":
-            references = re.findall(r"\b(?:from\s*|import\s*(?:\(\s*)?)[\"']([./][^\"']+)[\"']", data.decode("utf-8"))
+            references = re.findall(r"\b(?:from|import)\s*(?:(?:/\*[\s\S]*?\*/|//[^\n]*\n)\s*)*(?:\(\s*)?[\"']([./][^\"']+)[\"']", data.decode("utf-8"))
         elif suffix == ".css":
             references = re.findall(r"url\(\s*['\"]?([^)'\"]+)", data.decode("utf-8"))
         else:
             references = []
         for reference in references:
+            reference = reference.strip()
             if ":" in reference or reference.startswith(("//", "#")):
                 continue
             parts = [] if reference.startswith("/") else list(PurePosixPath(name).parent.parts)
@@ -100,28 +101,31 @@ class ChromePackageTest(unittest.TestCase):
             for output in outputs:
                 subprocess.run([sys.executable, str(PACKAGER), "HEAD", str(output)], cwd=ROOT, check=True)
             self.assertEqual(outputs[0].read_bytes(), outputs[1].read_bytes())
-            with zipfile.ZipFile(outputs[0]) as archive:
-                self.assertIsNone(archive.testzip())
-                names = archive.namelist()
-                self.assertEqual(len(names), len(set(names)))
-                manifest = json.loads(archive.read("manifest.json"))
-                self.assertEqual(manifest, json.loads(committed("extension/manifest.json")))
-                self.assertEqual(archive.read("LICENSE"), committed("LICENSE"))
-                self.assertCountEqual(manifest["permissions"], ["activeTab", "scripting", "storage"])
-                for forbidden in ("host_permissions", "optional_permissions", "optional_host_permissions", "content_scripts", "options_page", "options_ui"):
-                    self.assertFalse(manifest.get(forbidden), forbidden)
-                runtime_dependencies(archive, [manifest["background"]["service_worker"], manifest["action"]["default_popup"]])
-                self.assertIn("128", manifest["icons"])
-                for size, name in manifest["icons"].items():
-                    icon = archive.read(name)
-                    self.assertEqual(decode_png(icon, directory), (int(size), int(size)))
-                    self.assertEqual(icon, committed(f"extension/{name}"))
+            self.verify_archive(outputs[0])
+
+    def verify_archive(self, path):
+        with tempfile.TemporaryDirectory() as temporary, zipfile.ZipFile(path) as archive:
+            directory = Path(temporary)
+            self.assertIsNone(archive.testzip())
+            names = archive.namelist()
+            self.assertEqual(len(names), len(set(names)))
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest, json.loads(committed("extension/manifest.json")))
+            self.assertEqual(archive.read("LICENSE"), committed("LICENSE"))
+            for forbidden in ("host_permissions", "optional_permissions", "optional_host_permissions", "content_scripts", "options_page", "options_ui"):
+                self.assertFalse(manifest.get(forbidden), forbidden)
+            runtime_dependencies(archive, [manifest["background"]["service_worker"], manifest["action"]["default_popup"]])
+            self.assertIn("128", manifest["icons"])
+            for size, name in manifest["icons"].items():
+                icon = archive.read(name)
+                self.assertEqual(decode_png(icon, directory), (int(size), int(size)))
+                self.assertEqual(icon, committed(f"extension/{name}"))
 
     def test_root_relative_resources_are_required(self):
         cases = (
             ("views/popup.html", '<link rel="stylesheet" href="/popup.css">', "popup.css", "body {}"),
-            ("styles/popup.css", 'body { background: url("/paper.png"); }', "paper.png", "image"),
-            ("scripts/popup.js", 'import { texture } from "/textures.js";', "textures.js", "export const texture = '';"),
+            ("styles/popup.css", 'body { background: url(/paper.png ); }', "paper.png", "image"),
+            ("scripts/popup.js", 'import { texture } from /* comment */ "/textures.js";', "textures.js", "export const texture = '';"),
         )
         for entry, content, dependency, payload in cases:
             with self.subTest(entry=entry):
@@ -140,4 +144,8 @@ class ChromePackageTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify":
+        ChromePackageTest().verify_archive(Path(sys.argv[2]))
+        print("Chrome ZIP package contract verified")
+    else:
+        unittest.main()

@@ -92,6 +92,8 @@ Requires macOS 12+, Rust stable, and Xcode 16+ (Swift 6):
 open /tmp/mattepulp-build/Sue-Paper.app
 ```
 
+For fixture-only checks without launching the app, use `./test-macos.sh /tmp/mattepulp-build --fixtures-only`. Both test modes check the built bundle's icon against the product source.
+
 See [macos/README.md](macos/README.md) for full macOS build and testing details.
 
 ## Credits

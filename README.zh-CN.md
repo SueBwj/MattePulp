@@ -92,6 +92,8 @@ cargo test --all-targets
 open /tmp/mattepulp-build/Sue-Paper.app
 ```
 
+如需只运行夹具检查而不启动应用，可使用 `./test-macos.sh /tmp/mattepulp-build --fixtures-only`。两种测试模式都会将构建出的应用图标与产品源图比较。
+
 更多细节见 [macos/README.md](macos/README.md)。
 
 ## 致谢

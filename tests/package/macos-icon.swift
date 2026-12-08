@@ -25,6 +25,19 @@ func pixels(_ image: CGImage) -> [UInt8] {
     return bytes
 }
 
+func resized(_ image: CGImage, width: Int, height: Int) -> CGImage {
+    guard let context = CGContext(data: nil, width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        fail("Could not create image context")
+    }
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    guard let result = context.makeImage() else { fail("Could not resize source image") }
+    return result
+}
+
 func difference(_ lhs: CGImage, _ rhs: CGImage) -> Double {
     let a = pixels(lhs)
     let b = pixels(rhs)
@@ -55,8 +68,7 @@ let iconURL = bundle.appendingPathComponent("Contents/Resources")
     .appendingPathComponent(name.hasSuffix(".icns") ? name : "\(name).icns")
 guard let iconSource = CGImageSourceCreateWithURL(iconURL as CFURL, nil),
       CGImageSourceGetType(iconSource) as String? == "com.apple.icns",
-      CGImageSourceGetCount(iconSource) > 0,
-      let packaged = CGImageSourceCreateImageAtIndex(iconSource, 0, nil) else {
+      CGImageSourceGetCount(iconSource) > 0 else {
     fail("Bundle icon is not a decodable ICNS")
 }
 let system = CommandLine.arguments.count == 4
@@ -73,9 +85,19 @@ guard let systemContent = systemImage.cropping(to: CGRect(x: marginX, y: marginY
     width: CGFloat(systemImage.width) * 0.8, height: CGFloat(systemImage.height) * 0.8)) else {
     fail("Could not read the system icon content")
 }
-let bundleDifference = difference(source, packaged)
+for index in 0..<CGImageSourceGetCount(iconSource) {
+    guard let packaged = CGImageSourceCreateImageAtIndex(iconSource, index, nil) else {
+        fail("Could not decode ICNS representation \(index)")
+    }
+    let expected = resized(source, width: packaged.width, height: packaged.height)
+    let bundleDifference = difference(expected, packaged)
+    print("ICNS representation \(index): source mean channel difference \(bundleDifference)")
+    guard bundleDifference < 12 else {
+        fail("The bundle icon does not match the product source")
+    }
+}
 let systemDifference = difference(source, systemContent)
-print("Icon reference: \(name); source-to-ICNS mean channel difference: \(bundleDifference); source-to-system: \(systemDifference)")
-guard bundleDifference < 12, systemDifference < 12 else {
-    fail("The bundle or system icon does not match the product source")
+print("Icon reference: \(name); source-to-system mean channel difference: \(systemDifference)")
+guard systemDifference < 12 else {
+    fail("The system icon does not match the product source")
 }

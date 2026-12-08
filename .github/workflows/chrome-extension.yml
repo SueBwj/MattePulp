@@ -11,12 +11,14 @@ on:
       - .github/workflows/chrome-extension.yml
       - extension/**
       - LICENSE
+      - tests/package/**
       - tests/windows-chrome/extension.mjs
   pull_request:
     paths:
       - .github/workflows/chrome-extension.yml
       - extension/**
       - LICENSE
+      - tests/package/**
       - tests/windows-chrome/extension.mjs
 permissions:
   contents: read
@@ -53,6 +55,8 @@ jobs:
           $lab = Join-Path $env:RUNNER_TEMP 'packaged-extension'
           $test = Resolve-Path 'tests/windows-chrome/extension.mjs'
           python extension/package_upload.py HEAD $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/package/test_chrome_zip.py --verify $zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $lab 'extension')
           Push-Location $lab
