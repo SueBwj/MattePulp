@@ -1,5 +1,11 @@
 name: Chrome extension
 on:
+  workflow_dispatch:
+    inputs:
+      upload_evidence:
+        description: Upload isolated test screenshots
+        type: boolean
+        default: false
   push:
     paths:
       - .github/workflows/chrome-extension.yml
@@ -57,7 +63,7 @@ jobs:
             Pop-Location
           }
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.upload_evidence
         with:
           name: chrome-extension-observations
           path: ${{ runner.temp }}/extension-evidence
