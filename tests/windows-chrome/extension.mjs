@@ -56,7 +56,12 @@ async function startChrome(restore = false) {
   });
   if (process.env.MATTEPULP_PIDFILE) await writeFile(process.env.MATTEPULP_PIDFILE, String(child.pid));
   browserHttp = ws.replace('ws://', 'http://').replace(/\/devtools\/browser\/.*/, '');
-  browser = await connect(ws);
+  try {
+    browser = await connect(ws);
+  } catch (error) {
+    await stopChrome();
+    throw error;
+  }
 }
 
 async function stopChrome() {
@@ -83,7 +88,18 @@ async function stopChrome() {
 
 async function connect(url) {
   const socket = new WebSocket(url);
-  await new Promise((resolveOpen, reject) => { socket.onopen = resolveOpen; socket.onerror = reject; });
+  await new Promise((resolveOpen, reject) => {
+    const timer = setTimeout(() => {
+      socket.onopen = null;
+      socket.onerror = () => {};
+      socket.onclose = null;
+      try { socket.close(); } catch {}
+      reject(Error('DevTools WebSocket handshake timed out'));
+    }, 5000);
+    socket.onopen = () => { clearTimeout(timer); resolveOpen(); };
+    socket.onerror = () => { clearTimeout(timer); try { socket.close(); } catch {} reject(Error('DevTools WebSocket handshake failed')); };
+    socket.onclose = () => { clearTimeout(timer); reject(Error('DevTools WebSocket closed during handshake')); };
+  });
   let next = 0;
   const pending = new Map();
   const events = new Map();
@@ -153,6 +169,28 @@ async function workerFor(id) {
 
 const overlayNode = `Array.from(document.documentElement.children).find(e => e.getAttribute('aria-hidden') === 'true' && e.style.position === 'fixed' && e.style.pointerEvents === 'none')`;
 const overlay = `Boolean(${overlayNode})`;
+
+async function observeVisiblePaper(page) {
+  const state = await evalIn(page, `(() => {
+    const canvas = ${overlayNode};
+    if (!canvas) return {visible: false, painted: false};
+    const style = getComputedStyle(canvas);
+    const rect = canvas.getBoundingClientRect();
+    const visible = style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity) > 0 && rect.width > 0 && rect.height > 0;
+    const pixels = canvas.getContext('2d').getImageData(0, 0, Math.min(32, canvas.width), Math.min(32, canvas.height)).data;
+    return {visible, painted: pixels.some((value, index) => index % 4 === 3 && value > 0)};
+  })()`);
+  if (!state.visible || !state.painted) return {...state, changesPixels: false};
+  const screenshot = async () => (await page.call('Page.captureScreenshot', {format: 'png', clip: {x: 800, y: 500, width: 128, height: 128, scale: 1}})).data;
+  const shown = await screenshot();
+  await evalIn(page, `(() => { const canvas = ${overlayNode}; window.__paperVisibility = [canvas.style.getPropertyValue('visibility'), canvas.style.getPropertyPriority('visibility')]; canvas.style.setProperty('visibility', 'hidden', 'important'); })()`);
+  try {
+    await within(evalIn(page, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'), 'Paper visibility paint');
+    return {...state, changesPixels: shown !== await screenshot()};
+  } finally {
+    await evalIn(page, `(() => { const canvas = ${overlayNode}; const [value, priority] = window.__paperVisibility; if (value) canvas.style.setProperty('visibility', value, priority); else canvas.style.removeProperty('visibility'); delete window.__paperVisibility; })()`);
+  }
+}
 
 async function waitOverlayState(page, expected) {
   const result = await page.call('Runtime.evaluate', {
@@ -700,14 +738,16 @@ try {
   await evalIn(worker, `(async () => { const [tab] = await chrome.tabs.query({active: true, currentWindow: true}); await chrome.tabs.setZoom(tab.id, 1); })()`);
   await reader.page.call('Emulation.setDeviceMetricsOverride', {width: 1000, height: 700, deviceScaleFactor: 1, mobile: false});
 
+  const beforeIdle = await observeVisiblePaper(reader.page);
+  assert.deepEqual(beforeIdle, {visible: true, painted: true, changesPixels: true}, 'Paper must visibly change reading pixels before idle');
   const idleStart = Date.now();
   const idle = [];
   for (let seconds = 5; seconds <= 70; seconds += 5) {
     await new Promise(resolveWait => setTimeout(resolveWait, Math.max(0, idleStart + seconds * 1000 - Date.now())));
-    idle.push({elapsedMs: Date.now() - idleStart, present: await evalIn(reader.page, overlay)});
+    idle.push({elapsedMs: Date.now() - idleStart, ...await observeVisiblePaper(reader.page)});
   }
   await writeFile(join(evidence, 'idle.json'), JSON.stringify(idle, null, 2));
-  assert(idle.every(item => item.present), 'Paper must stay visible throughout 70 seconds of idle');
+  assert(idle.every(item => item.visible && item.painted && item.changesPixels), 'Paper must visibly change reading pixels throughout 70 seconds of idle');
   popup = await openPopup(extension.id);
   const afterIdleUi = await popupState(popup);
   assert.equal(afterIdleUi.statusState, 'on', 'Reopening popup after 70s idle must report active state');
@@ -720,14 +760,14 @@ try {
   assert(oldWorker, 'The extension worker must be running before the restart');
   assert.equal((await browser.call('Target.closeTarget', {targetId: oldWorker.targetId})).success, true);
   await waitForWorker(extension.id, workers => !workers.some(item => item.targetId === oldWorker.targetId), 'The old worker must have stopped');
-  assert.equal(await evalIn(reader.page, overlay), true, 'Stopping the worker must not remove the paper');
+  assert.deepEqual(await observeVisiblePaper(reader.page), {visible: true, painted: true, changesPixels: true}, 'Stopping the worker must not hide or erase the paper');
   popup = await openPopup(extension.id);
   const restartedUi = await popupState(popup);
   assert.equal(restartedUi.statusState, 'on');
   assert.equal(restartedUi.selectedTexture, 'VellumMist');
   assert.equal(restartedUi.intensity, showcaseIntensity);
   await waitForWorker(extension.id, workers => workers.some(item => item.targetId !== oldWorker.targetId), 'Reopening the popup must start a new worker');
-  assert.equal(await evalIn(reader.page, overlay), true);
+  assert.deepEqual(await observeVisiblePaper(reader.page), {visible: true, painted: true, changesPixels: true}, 'Restarting the worker must not hide or erase the paper');
   await closePopup(extension.id, popup);
 
   const second = await pageFor(readingUrl);
