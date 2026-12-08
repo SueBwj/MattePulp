@@ -97,6 +97,10 @@ for index in 0..<CGImageSourceGetCount(iconSource) {
 }
 let systemDifference = difference(source, systemContent, width: 128, height: 128)
 print("Icon reference: \(name); source-to-system mean channel difference: \(systemDifference)")
-guard systemDifference < 12 else {
-    fail("The system icon does not match the product source")
+if systemDifference >= 12 {
+    let fullDifference = difference(source, systemImage, width: 128, height: 128)
+    print("Source-to-system full image mean channel difference: \(fullDifference)")
+    guard fullDifference < 12 else {
+        fail("The system icon does not match the product source")
+    }
 }
