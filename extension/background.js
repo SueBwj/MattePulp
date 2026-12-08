@@ -149,7 +149,7 @@ async function handlePreview(tabId, texture, intensity) {
     return {ok: true, supported: true, active: true, texture, intensity};
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
-    return handleApplyFailure(tabId, token);
+    return await handleApplyFailure(tabId, token);
   } finally {
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
@@ -218,7 +218,7 @@ async function handleApply(tabId, texture, intensity, persist) {
     };
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
-    return handleApplyFailure(tabId, token, {texture, intensity, persist: Boolean(persist)});
+    return await handleApplyFailure(tabId, token, {texture, intensity, persist: Boolean(persist)});
   } finally {
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
