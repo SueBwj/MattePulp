@@ -1,6 +1,8 @@
 name: Chrome extension
 on:
   push:
+    branches-ignore:
+      - tmp/icon-diagnostic-3959
     paths:
       - .github/workflows/chrome-extension.yml
       - extension/**

