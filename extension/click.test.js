@@ -198,7 +198,14 @@ function installChromeProxy(t, impl) {
     scripting: {
       executeScript: impl.executeScript,
     },
+    tabs: {
+      onUpdated: {addListener(fn) { chromeHooks.updated = fn; }},
+      onRemoved: {addListener(fn) { chromeHooks.removed = fn; }},
+    },
     storage: {
+      session: impl.session ?? {
+        get: async () => ({}), set: async () => {}, remove: async () => {},
+      },
       local: {
         get: impl.storageGet ?? (async () => ({})),
         set: impl.storageSet ?? (async () => {}),
@@ -219,8 +226,8 @@ async function loadBackground() {
   return backgroundModulePromise;
 }
 
-test('Approved manual-on action: read-only inspect, apply, close, and navigation never read addresses', async t => {
-  const {listeners, nodes, operations, restricted} = documentHarness(t);
+test('Navigation persistence: inspect, apply, close, and same-document navigation never read addresses', async t => {
+  const {listeners, nodes, operations} = documentHarness(t);
   assert.deepEqual(inspectOverlay(), {active: false});
   assert.equal(nodes.size, 0);
   assert.equal(listeners.size, 0);
@@ -232,11 +239,9 @@ test('Approved manual-on action: read-only inspect, apply, close, and navigation
   assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 15});
   assert.equal(nodes.size, 1);
 
-  listeners.get('nav:currententrychange')(restricted('event', {navigationType: null}));
+  listeners.get('nav:currententrychange')?.({navigationType: 'push'});
   assert.equal(nodes.size, 1);
-  listeners.get('nav:currententrychange')(restricted('event', {navigationType: 'push'}));
-  assert.equal(nodes.size, 0);
-  assert.deepEqual(inspectOverlay(), {active: false});
+  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 15});
 
   assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 20), {
     status: 'shown', textureId: 'ClassicMatte', intensity: 20,
@@ -798,7 +803,7 @@ test('Approved regression E2: first render and replacement failures preserve the
   }
 });
 
-test('Approved regression E4: navigation classification respects the current on or off state', async t => {
+test('Navigation persistence: same-document changes retain the active layer and pagehide removes it', async t => {
   for (const initial of ['off', 'shown']) {
     for (const navigation of [null, 'push', 'replace', 'reload', 'traverse', 'pagehide']) {
       await t.test(`${initial}, ${navigation}`, async t => {
@@ -806,12 +811,9 @@ test('Approved regression E4: navigation classification respects the current on 
         await applyOverlay('ClassicMatte', classicPng, 15);
         if (initial === 'off') closeOverlay();
         const handler = navigation === 'pagehide' ? listeners.get('pagehide') : listeners.get('nav:currententrychange');
-        if (initial === 'off') assert.equal(handler, undefined);
-        else {
-          assert.equal(typeof handler, 'function');
-          handler(restricted('event', {navigationType: navigation}));
-        }
-        const retained = initial === 'shown' && navigation === null;
+        if (navigation === 'pagehide' && initial === 'shown') assert.equal(typeof handler, 'function');
+        handler?.(restricted('event', {navigationType: navigation}));
+        const retained = initial === 'shown' && navigation !== 'pagehide';
         assert.equal(nodes.size, retained ? 1 : 0);
         assert.deepEqual(inspectOverlay(), retained
           ? {active: true, textureId: 'ClassicMatte', intensity: 15}
@@ -949,4 +951,52 @@ test('Approved render-failure fix: a newer close wins while the failure indicato
       }
     }
   }
+});
+
+test('Navigation recovery: a manual close wins over a pending restore', async t => {
+  const pendingRead = Promise.withResolvers();
+  const readStarted = Promise.withResolvers();
+  const session = {'active-tab-901': {texture: 'Parchment', intensity: 30}};
+  let pageActive = false;
+  let applied = 0;
+  installChromeProxy(t, {
+    session: {
+      get: async key => { readStarted.resolve(); return pendingRead.promise; },
+      set: async values => Object.assign(session, values),
+      remove: async key => { delete session[key]; },
+    },
+    executeScript: async ({func}) => {
+      if (func === closeOverlay) { pageActive = false; return [{result: {status: 'closed'}}]; }
+      if (func === applyOverlay) { applied++; pageActive = true; return [{result: {status: 'shown'}}]; }
+      throw Error(`Unexpected ${func.name}`);
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const restoring = chromeHooks.updated(901, {status: 'complete'});
+  await readStarted.promise;
+  const closed = await handleMessage({type: 'close', tabId: 901});
+  pendingRead.resolve({'active-tab-901': {texture: 'Parchment', intensity: 30}});
+  await restoring;
+  assert.equal(closed.active, false);
+  assert.equal(pageActive, false);
+  assert.equal(applied, 0);
+  assert.deepEqual(session, {});
+});
+
+test('Navigation recovery: denied access clears the tab state rather than retrying on a later page', async t => {
+  const session = {'active-tab-902': {texture: 'Parchment', intensity: 30}};
+  let attempts = 0;
+  installChromeProxy(t, {
+    session: {
+      get: async key => ({[key]: session[key]}),
+      set: async values => Object.assign(session, values),
+      remove: async key => { delete session[key]; },
+    },
+    executeScript: async () => { attempts++; throw Error('Cannot access this page'); },
+  });
+  await loadBackground();
+  await chromeHooks.updated(902, {status: 'complete'});
+  await chromeHooks.updated(902, {status: 'complete'});
+  assert.equal(attempts, 1);
+  assert.deepEqual(session, {});
 });

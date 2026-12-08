@@ -39,7 +39,6 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     controller = undefined;
   }
   if (!controller) {
-    const changed = event => { if (event.navigationType !== null) controller.remove(); };
     controller = {
       seq: 0,
       layer: null,
@@ -51,11 +50,6 @@ export async function applyOverlay(textureId, texturePng, intensity) {
       redraw: null,
       remove() {
         controller.seq += 1;
-        if (window.navigation) window.navigation.removeEventListener('currententrychange', changed);
-        else {
-          window.removeEventListener('popstate', controller.remove);
-          window.removeEventListener('hashchange', controller.remove);
-        }
         window.removeEventListener('pagehide', controller.remove);
         controller.resize?.disconnect();
         controller.layer?.remove();
@@ -68,11 +62,6 @@ export async function applyOverlay(textureId, texturePng, intensity) {
       },
     };
     globalThis[key] = controller;
-    if (window.navigation) window.navigation.addEventListener('currententrychange', changed);
-    else {
-      window.addEventListener('popstate', controller.remove);
-      window.addEventListener('hashchange', controller.remove);
-    }
     window.addEventListener('pagehide', controller.remove);
   }
   const token = ++controller.seq;

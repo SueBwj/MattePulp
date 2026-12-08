@@ -12,7 +12,7 @@ import {
 } from './overlay.js';
 
 const TITLE_DEFAULT = 'MattePulp';
-const TITLE_SHOWN = '已显示当前页纸层。刷新或离开页面后需重新点击。';
+const TITLE_SHOWN = '已显示当前页纸层。';
 const TITLE_CLOSED = '已关闭当前页纸层。';
 const TITLE_UNAVAILABLE = '无法在此网页显示纸层。';
 
@@ -20,6 +20,29 @@ let nextAction = 0;
 const latest = new Map();
 const baselines = new Map();
 const renderedTexture = new Map();
+const sessionWrites = new Map();
+
+function sessionKey(tabId) {
+  return `active-tab-${tabId}`;
+}
+
+function writeSession(tabId, value) {
+  const key = sessionKey(tabId);
+  const previous = sessionWrites.get(tabId) ?? Promise.resolve();
+  const write = previous.catch(() => {}).then(() => value
+    ? chrome.storage.session.set({[key]: value})
+    : chrome.storage.session.remove(key));
+  sessionWrites.set(tabId, write);
+  return write.finally(() => {
+    if (sessionWrites.get(tabId) === write) sessionWrites.delete(tabId);
+  });
+}
+
+async function readSession(tabId) {
+  await sessionWrites.get(tabId)?.catch(() => {});
+  const key = sessionKey(tabId);
+  return (await chrome.storage.session.get(key))[key];
+}
 
 async function setActionIndicator(tabId, badge, title, token) {
   try {
@@ -207,6 +230,8 @@ async function handleApply(tabId, texture, intensity, persist) {
       }
       if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     }
+    await writeSession(tabId, {texture, intensity});
+    if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     baselines.delete(tabId);
     await setActionIndicator(tabId, '', TITLE_SHOWN);
     const {prefs} = persist ? {prefs: {texture, intensity}} : await readPreferences();
@@ -308,7 +333,10 @@ async function handleClose(tabId) {
   baselines.delete(tabId);
   renderedTexture.delete(tabId);
   try {
+    const cleared = await writeSession(tabId, null).then(() => true, () => false);
+    if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     await runInTopFrame(tabId, closeOverlay);
+    if (!cleared) throw new Error('Unable to clear session state');
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     await setActionIndicator(tabId, '', TITLE_CLOSED);
     const {prefs} = await readPreferences();
@@ -358,6 +386,49 @@ export async function handleMessage(message) {
       return {ok: false, errorCode: 'unknown-message'};
   }
 }
+
+async function restoreAfterNavigation(tabId) {
+  const token = ++nextAction;
+  latest.set(tabId, token);
+  try {
+    const saved = await readSession(tabId);
+    if (latest.get(tabId) !== token || !saved) return;
+    if (!isValidTextureId(saved.texture) || !isValidIntensity(saved.intensity)) {
+      await writeSession(tabId, null);
+      return;
+    }
+    const result = await renderToTab(tabId, saved.texture, saved.intensity, false);
+    if (latest.get(tabId) !== token) return;
+    if (result?.status !== 'shown') throw new Error('Paper unavailable');
+    await setActionIndicator(tabId, '', TITLE_SHOWN, token);
+  } catch {
+    if (latest.get(tabId) !== token) return;
+    await writeSession(tabId, null).catch(() => {});
+    if (latest.get(tabId) === token) await setActionIndicator(tabId, '!', TITLE_UNAVAILABLE, token);
+  } finally {
+    if (latest.get(tabId) === token) latest.delete(tabId);
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === 'loading') {
+    latest.set(tabId, ++nextAction);
+    baselines.delete(tabId);
+    renderedTexture.delete(tabId);
+  } else if (changeInfo.status === 'complete') {
+    return restoreAfterNavigation(tabId);
+  }
+});
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  const token = ++nextAction;
+  latest.set(tabId, token);
+  baselines.delete(tabId);
+  renderedTexture.delete(tabId);
+  void writeSession(tabId, null).catch(() => {}).finally(() => {
+    if (latest.get(tabId) === token) latest.delete(tabId);
+  });
+});
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   handleMessage(message)
