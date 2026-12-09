@@ -38,6 +38,7 @@ async function startChrome(restore = false) {
       '--enable-unsafe-extension-debugging',
       '--remote-debugging-port=0',
       display,
+      ...(process.env.MATTEPULP_HEADLESS ? ['--use-mock-keychain'] : []),
       ...(restore ? ['--restore-last-session'] : ['about:blank']),
     ],
     {stdio: ['ignore', 'ignore', 'pipe']},
@@ -845,52 +846,33 @@ try {
 
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1});
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1});
-  assert.equal(await waitOverlayState(reader.page, false), false);
+  assert.equal(await evalIn(reader.page, overlay), true, 'Following a same-document link must retain paper');
 
-  popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
-  await waitOverlayState(reader.page, true);
-  await closePopup(extension.id, popup);
   await evalIn(reader.page, `history.pushState({}, '', '#mattepulp-test')`);
-  assert.equal(await waitOverlayState(reader.page, false), false);
-
-  popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
-  await waitOverlayState(reader.page, true);
-  await closePopup(extension.id, popup);
+  assert.equal(await evalIn(reader.page, overlay), true, 'pushState must retain paper');
   await evalIn(reader.page, `location.hash = 'mattepulp-anchor'`);
-  assert.equal(await waitOverlayState(reader.page, false), false);
+  assert.equal(await evalIn(reader.page, overlay), true, 'Hash navigation must retain paper');
 
-  popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
-  await waitOverlayState(reader.page, true);
-  await closePopup(extension.id, popup);
   const loaded = reader.page.event('Page.loadEventFired');
   await reader.page.call('Page.reload');
   await within(loaded, 'Reload');
-  assert.equal(await evalIn(reader.page, overlay), false);
+  assert.equal(await waitOverlayState(reader.page, true), true, 'An authorized reload must restore paper');
 
   await evalIn(reader.page, `window.addEventListener('pageshow', event => { window.__mattepulpRestored = event.persisted; }); window.__mattepulpRestored = undefined;`);
-  popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
-  await waitOverlayState(reader.page, true);
-  await closePopup(extension.id, popup);
   const navHistory = await reader.page.call('Page.getNavigationHistory');
   const previousEntry = navHistory.entries[navHistory.currentIndex].id;
   const newLoad = reader.page.event('Page.loadEventFired');
   await reader.page.call('Page.navigate', {url: nextUrl});
   await within(newLoad, 'Cross-document navigation');
-  assert.equal(await evalIn(reader.page, overlay), false);
+  assert.equal(await waitOverlayState(reader.page, true), true, 'An authorized new document must restore paper');
   const back = reader.page.event('Page.frameNavigated');
   await reader.page.call('Page.navigateToHistoryEntry', {entryId: previousEntry});
   await within(back, 'Back navigation');
   const cacheRestored = await within(evalIn(reader.page, `new Promise(resolve => { if (window.__mattepulpRestored !== undefined) resolve(window.__mattepulpRestored); else addEventListener('pageshow', event => resolve(event.persisted), {once: true}); })`), 'BFCache pageshow');
   assert.equal(cacheRestored, true, 'Back navigation must restore the prior document from BFCache');
-  assert.equal(await evalIn(reader.page, overlay), false);
+  assert.equal(await waitOverlayState(reader.page, true), true, 'An authorized history traversal must restore paper');
 
   popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
-  await waitOverlayState(reader.page, true);
   await clickInPopup(popup, '#toggle-btn');
   await waitOverlayState(reader.page, false);
   const isolated = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
