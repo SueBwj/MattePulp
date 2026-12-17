@@ -142,15 +142,28 @@ impl Settings {
         save_to_path(&settings_path(), self)
     }
 
-    pub fn change_tone(&mut self, tone: Tone) -> io::Result<bool> {
-        self.change_tone_at(tone, &settings_path())
+    pub fn change_paper(
+        &mut self,
+        texture: TextureKind,
+        intensity: u32,
+        tone: Tone,
+    ) -> io::Result<bool> {
+        self.change_paper_at(texture, intensity, tone, &settings_path())
     }
 
-    fn change_tone_at(&mut self, tone: Tone, path: &Path) -> io::Result<bool> {
-        if self.tone == tone {
+    fn change_paper_at(
+        &mut self,
+        texture: TextureKind,
+        intensity: u32,
+        tone: Tone,
+        path: &Path,
+    ) -> io::Result<bool> {
+        if (self.texture, self.intensity, self.tone) == (texture, intensity, tone) {
             return Ok(false);
         }
         let mut updated = self.clone();
+        updated.texture = texture;
+        updated.intensity = intensity;
         updated.tone = tone;
         save_to_path(path, &updated)?;
         *self = updated;
@@ -158,7 +171,7 @@ impl Settings {
     }
 
     fn normalized(mut self) -> Self {
-        if !matches!(self.intensity, 15 | 20 | 25 | 30) {
+        if !crate::INTENSITIES.contains(&self.intensity) {
             self.intensity = Self::default().intensity;
         }
         self.exclusions = self
@@ -441,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn tone_commit_preserves_state_on_failure_and_reopens_after_retry() {
+    fn paper_commit_preserves_state_on_failure_and_reopens_after_retry() {
         let dir = std::env::temp_dir().join(format!("mattepulp-tone-{}", std::process::id()));
         let path = dir.join("settings.json");
         let backup = dir.join("backup.json");
@@ -451,19 +464,29 @@ mod tests {
             intensity: 15,
             ..Settings::default()
         };
-        assert!(settings.change_tone_at(Tone::LightWarm, &path).unwrap());
+        assert!(settings
+            .change_paper_at(TextureKind::RicePaper, 17, Tone::LightWarm, &path)
+            .unwrap());
         assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
         std::fs::rename(&path, &backup).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert!(settings.change_tone_at(Tone::WarmPaper, &path).is_err());
+        assert!(settings
+            .change_paper_at(TextureKind::Mulberry, 23, Tone::WarmPaper, &path)
+            .is_err());
         assert_eq!(settings.tone, Tone::LightWarm);
         assert_eq!(Settings::load_from_paths(&backup, &legacy), settings);
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(&backup, &path).unwrap();
-        assert!(settings.change_tone_at(Tone::WarmPaper, &path).unwrap());
-        assert!(!settings.change_tone_at(Tone::WarmPaper, &path).unwrap());
+        assert!(settings
+            .change_paper_at(TextureKind::Mulberry, 23, Tone::WarmPaper, &path)
+            .unwrap());
+        assert!(!settings
+            .change_paper_at(TextureKind::Mulberry, 23, Tone::WarmPaper, &path)
+            .unwrap());
         assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
-        assert!(settings.change_tone_at(Tone::Original, &path).unwrap());
+        assert!(settings
+            .change_paper_at(TextureKind::Mulberry, 23, Tone::Original, &path)
+            .unwrap());
         assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -30,7 +30,7 @@ async function paintSwatches(root) {
       bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
       context.fillStyle = '#f7f5f0';
       context.fillRect(0, 0, canvas.width, canvas.height);
-      // Sample a 1:1 patch from the 30% tile twice so paper fibers remain readable at 22×22 CSS px.
+      // Sample a 1:1 patch from the 30% tile twice so paper fibers remain readable at 32×32 CSS px.
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
     } catch {
@@ -47,6 +47,28 @@ export function initPopup(root = document, api = chrome) {
   const notice = root.getElementById('notice');
   const noticeText = root.getElementById('notice-text');
   const retryBtn = root.getElementById('retry-btn');
+  const grid = root.getElementById('texture-grid');
+  if (grid) {
+    grid.replaceChildren(...TEXTURES.map(({id, label}) => {
+      const button = root.createElement('button');
+      button.type = 'button';
+      button.className = 'texture-card';
+      button.dataset.texture = id;
+      const canvas = root.createElement('canvas');
+      canvas.className = 'swatch';
+      canvas.width = canvas.height = 48;
+      canvas.setAttribute('aria-hidden', 'true');
+      const name = root.createElement('span');
+      name.className = 'texture-name';
+      name.textContent = label;
+      const check = root.createElement('span');
+      check.className = 'texture-check';
+      check.setAttribute('aria-hidden', 'true');
+      check.textContent = '✓';
+      button.append(canvas, name, check);
+      return button;
+    }));
+  }
   const textureButtons = Array.from(root.querySelectorAll('.texture-card'));
   const slider = root.getElementById('intensity-slider');
   const intensityValue = root.getElementById('intensity-value');
@@ -156,7 +178,7 @@ export function initPopup(root = document, api = chrome) {
 
     const response = await send({type: 'apply', texture, intensity, persist});
     if (seq !== uiSeq || response?.cancelled) return;
-    applyServerState(response);
+    applyServerState(response ?? {});
     if (response?.ok) {
       state.noticeMessage = '';
       state.retry = null;

@@ -216,7 +216,7 @@ pub unsafe fn show_menu(owner: HWND, request: &MenuRequest<'_>) -> u32 {
     let _ = SetForegroundWindow(owner);
     let cmd = TrackPopupMenu(
         menu,
-        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
         pt.x,
         pt.y,
         0,

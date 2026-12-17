@@ -6,10 +6,10 @@
 
 **Make your screen read like matte paper.**
 
-A lightweight, click-through paper-texture overlay for Windows and macOS.
+A lightweight, click-through paper-texture overlay for Windows and macOS, with experimental Linux support.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-lightgrey.svg)](#download)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#download)
 [![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases&filter=v*)](https://github.com/SueBwj/MattePulp/releases)
 
 **English** · [简体中文](README.zh-CN.md)
@@ -25,12 +25,18 @@ A lightweight, click-through paper-texture overlay for Windows and macOS.
 
 ## Features
 
-- **Seamless & Click-Through** — Procedurally generated fractal-noise textures tile cleanly across every display. Mouse and keyboard input pass straight through without stealing focus or appearing in window switchers.
-- **Textures & Tones** — Combine 4 paper textures with 3 color tones (*Original*, *Light Warm*, *Warm Paper*) and adjustable intensity (15%–30%).
+- **Seamless & Click-Through** — Procedurally generated textures tile cleanly across every display. Mouse and keyboard input pass straight through without stealing focus or appearing in window switchers.
+- **Textures & Tones** — Combine 8 paper textures with 3 color tones (*Original*, *Light Warm*, *Warm Paper*) and adjustable intensity (15%–30%).
 - **Smart Automation** — Supports quick snooze, per-app exclusion, launch at login, and automatic **Schedule & Sunset** rules (24-hour local schedule or solar sunset-to-sunrise based on coordinates).
 - **Privacy-First & Native** — Built with native Windows (Rust / Win32) and macOS (AppKit) APIs. No Accessibility or Screen Recording permissions required on macOS.
 - **Bilingual UI** — Follows your system language by default, with manual switching between English and Simplified Chinese.
-- **Optional Chrome Extension** — Switch between 4 paper textures and adjust intensity (15%–30%) on the current page from the toolbar panel without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
+- **Optional Chrome Extension** — Switch between 8 paper textures and adjust intensity (15%–30%) on the current page from the toolbar panel without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
+
+## Offline paper studio
+
+Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language preview works offline. Edit the sample text, compare the original and paper views with the divider, try dark backgrounds, and adjust all eight textures, three tones and 16 intensity levels. Only the paper selection is remembered by the browser.
+
+To preserve other settings, import this device’s existing `settings.json` before exporting. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions. The Chrome extension has its own controls.
 
 ## Download
 
@@ -48,7 +54,10 @@ On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chro
 ## Usage
 
 - **Windows:** Extract the archive and run `sue-paper.exe`. Right-click the system tray icon to configure textures, tones, intensity, snooze, app exclusions, and scheduling. Settings are stored in `%APPDATA%\Sue-Paper\settings.json`.
-- **macOS:** Open the `.dmg` and launch **MattePulp**. Click the menu bar icon to adjust settings (including a 15%–30% live intensity slider in source builds). Settings are stored in `~/Library/Application Support/Sue-Paper/settings.json`. See [macOS notes](macos/README.md#display-behavior) for display behavior details.
+- **macOS:** Open the `.dmg` and launch **MattePulp**. Click the menu bar icon to adjust settings (including a Paper Settings panel for texture, tone and a live 15% to 30% slider in source builds). Settings are stored in `~/Library/Application Support/Sue-Paper/settings.json`. See [macOS notes](macos/README.md#display-behavior) for display behavior details.
+
+- **Linux source build** uses a live settings window. Minimize it to keep the overlay and close it to quit. Settings live in `$XDG_CONFIG_HOME/MattePulp/settings.json`, defaulting to `~/.config/MattePulp/`. Scheduling, snooze, exclusions and login registration are available on Windows and macOS only.
+- **Windows source build** previews the highlighted texture, tone or intensity before selection. Escape cancels the preview. All desktops use one-percentage-point intensity steps.
 
 ### Textures
 
@@ -58,6 +67,10 @@ On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chro
 | **Whisper Weave** | `WhisperWeave` | Fine woven texture that softens bright UIs |
 | **Sunbaked Parchment** | `Parchment` | Warm tone with heavier paper grain |
 | **Vellum Mist** | `VellumMist` | Subtle, lightweight matte haze |
+| **Rice Paper** | `RicePaper` | Fine fibers on a light ground |
+| **Cotton Rag** | `CottonRag` | Cool, pebbled relief |
+| **Bamboo Laid** | `BambooLaid` | Horizontal laid lines and faint verticals |
+| **Mulberry** | `Mulberry` | Long curved fibers on a warm base |
 
 ### Automation
 
@@ -65,6 +78,17 @@ On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chro
 - **Launch at Login:** Toggle directly from the tray or menu bar. On Windows, place `sue-paper.exe` in a permanent directory before enabling.
 
 ## Building from Source
+
+### Linux (experimental)
+
+Build the resources with Rust stable. Run with Python 3.9+, GTK 3, PyGObject and Pycairo on composited X11. On Ubuntu install `python3-gi python3-gi-cairo gir1.2-gtk-3.0`. Wayland requires a layer-shell compositor and `gir1.2-gtklayershell-0.1`. Unsupported desktops disable overlay controls. The offline studio and Chrome extension remain usable.
+
+```sh
+./build-linux.sh
+./target/linux/mattepulp
+```
+
+The archive is `target/MattePulp-Linux.tar.gz`. See the [verification guide](tests/README.md) for test commands and texture regeneration.
 
 ### Windows
 

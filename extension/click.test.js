@@ -386,10 +386,8 @@ test('Approved rapid clicks: only the latest decode draws and closing removes th
   const requests = TEXTURES.map(item => applyOverlay(item.id, item.png, 20));
   for (const pending of decodes) pending.resolve({close() { operations.push('release tile'); }});
   assert.deepEqual(await Promise.all(requests), [
-    {status: 'cancelled'},
-    {status: 'cancelled'},
-    {status: 'cancelled'},
-    {status: 'shown', textureId: 'VellumMist', intensity: 20},
+    ...TEXTURES.slice(1).map(() => ({status: 'cancelled'})),
+    {status: 'shown', textureId: TEXTURES.at(-1).id, intensity: 20},
   ]);
   assert.equal(nodes.size, 1);
   assert.equal(operations.filter(item => item === 'paint').length, 1);

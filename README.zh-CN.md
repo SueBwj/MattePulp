@@ -6,10 +6,10 @@
 
 **让屏幕的光，柔和一点。**
 
-一款轻量、可穿透点击的 Windows / macOS 桌面纸纹覆盖工具。
+一款轻量、可穿透点击的 Windows / macOS 桌面纸纹覆盖工具，另有实验性 Linux 版本。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-lightgrey.svg)](#下载)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#下载)
 [![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases&filter=v*)](https://github.com/SueBwj/MattePulp/releases)
 
 [English](README.md) · **简体中文**
@@ -25,12 +25,18 @@
 
 ## 特性
 
-- **无缝覆盖，自由穿透** — 通过分形噪声生成的纸纹可无缝平铺于每块屏幕；鼠标与键盘操作直接穿透，不抢占焦点，也不出现在窗口切换列表中。
-- **多种纹理与色调** — 内置 4 种纸张纹理与 3 种色调（原色、浅暖、暖纸），支持 15%–30% 强度调节。
+- **无缝覆盖，自由穿透** — 通过分形噪声和纤维模拟生成的纸纹可无缝平铺于每块屏幕；鼠标与键盘操作直接穿透，不抢占焦点，也不出现在窗口切换列表中。
+- **多种纹理与色调** — 内置 8 种纸张纹理与 3 种色调（原色、浅暖、暖纸），支持 15%–30% 强度调节。
 - **智能控制** — 支持临时打盹、前景应用排除、登录时启动，以及基于本地时间或经纬度日出日落的**定时与日落**自动规则。
 - **原生轻量，注重隐私** — 基于 Windows 原生（Rust / Win32）与 macOS 原生（AppKit）实现，macOS 端无需辅助功能或屏幕录制权限。
 - **双语界面** — 默认跟随系统语言，支持在中文与 English 之间随时切换。
-- **可选 Chrome 扩展** — 无需运行桌面端，即可通过工具栏面板为当前网页切换 4 种纸纹并调节 15%–30% 强度。详见 [Chrome 扩展说明](extension/README.md) 与 [隐私政策](PRIVACY.md)。
+- **可选 Chrome 扩展** — 无需运行桌面端，即可通过工具栏面板为当前网页切换 8 种纸纹并调节 15%–30% 强度。详见 [Chrome 扩展说明](extension/README.md) 与 [隐私政策](PRIVACY.md)。
+
+## 离线试纸间
+
+用 Node.js 22+ 运行 `node studio/build.mjs`，双击 `target/MattePulp.html`。在样张内切换 8 款纸纹、3 种色调和 15% 至 30% 强度，可编辑样文、切换深色或拖动分界线对比。页面无需联网，只在浏览器中记住纸纹、色调与强度。
+
+要沿用桌面端已有设置，请先导入该设备的 `settings.json` 再导出，保留定时与排除列表等其他字段。退出桌面端并备份旧文件，再将新文件放到对应设置目录，重新启动。导出的设置可能包含原文件的经纬度或排除列表，请妥善保管。Chrome 扩展在自己的面板里单独调节。
 
 ## 下载
 
@@ -48,7 +54,10 @@
 ## 使用
 
 - **Windows：** 解压后运行 `sue-paper.exe`，右键系统托盘图标即可调整纹理、色调、强度、打盹、应用排除与定时规则。配置文件位于 `%APPDATA%\Sue-Paper\settings.json`。
-- **macOS：** 打开 `.dmg` 并启动 **MattePulp**，点击菜单栏图标进行配置。配置文件位于 `~/Library/Application Support/Sue-Paper/settings.json`，显示范围细节见 [macOS 说明](macos/README.md#display-behavior)。
+- **macOS：** 打开 `.dmg` 并启动 **MattePulp**，点击菜单栏图标，在「纸纹设置」中即时调节纹理、色调和强度。配置文件位于 `~/Library/Application Support/Sue-Paper/settings.json`，显示范围细节见 [macOS 说明](macos/README.md#display-behavior)。
+
+- **Linux 源码版** 在配置窗口切换纸纹、强度或色调，改动立即生效。最小化窗口保留覆盖，关闭窗口退出。设置位于 `$XDG_CONFIG_HOME/MattePulp/settings.json`，默认在 `~/.config/MattePulp/`。打盹、应用排除、登录启动和定时目前仅在 Windows 与 macOS 上提供。
+- **Windows 源码版** 菜单高亮时预览纸纹、强度或色调，确认后保存，按 Esc 取消。桌面版本的强度步长统一为 1%。
 
 ### 纹理一览
 
@@ -58,6 +67,10 @@
 | **织物纹理** | `WhisperWeave` | 细密织纹，柔化刺眼亮色 |
 | **羊皮纸** | `Parchment` | 偏暖色调，纸张颗粒更重 |
 | **薄纱雾面** | `VellumMist` | 轻盈柔和的薄雾质感 |
+| **云纤宣纸** | `RicePaper` | 浅色薄底，细短纤维 |
+| **冷压棉纸** | `CottonRag` | 冷白色，细小起伏 |
+| **竹帘纹纸** | `BambooLaid` | 横向帘纹和稀疏纵线 |
+| **桑皮纸** | `Mulberry` | 暖褐色，交叠的长纤维 |
 
 ### 自动化
 
@@ -65,6 +78,17 @@
 - **登录时启动：** 可在托盘或菜单栏直接开关。Windows 端建议先将 `sue-paper.exe` 放在长期保留的目录后再启用。
 
 ## 源码构建
+
+### Linux（实验性）
+
+使用 Rust stable 编译资源，运行时需要 Python 3.9+、GTK 3、PyGObject 和 Pycairo。Ubuntu 可安装 `python3-gi python3-gi-cairo gir1.2-gtk-3.0`。在启用合成的 X11 桌面运行。Wayland 还需合成器支持 layer-shell 并安装 `gir1.2-gtklayershell-0.1`。不支持透明覆盖时会禁用控件，仍可使用试纸间和 Chrome 扩展。
+
+```sh
+./build-linux.sh
+./target/linux/mattepulp
+```
+
+打包产物为 `target/MattePulp-Linux.tar.gz`。三平台测试、纸纹再生成及限制见[验证指南](tests/README.md)。
 
 ### Windows
 

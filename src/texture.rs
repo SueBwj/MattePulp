@@ -9,20 +9,36 @@ pub enum TextureKind {
     WhisperWeave,
     Parchment,
     VellumMist,
+    RicePaper,
+    CottonRag,
+    BambooLaid,
+    Mulberry,
 }
 
-pub const KINDS: [TextureKind; 4] = [
+pub const KINDS: [TextureKind; 8] = [
     TextureKind::ClassicMatte,
     TextureKind::WhisperWeave,
     TextureKind::Parchment,
     TextureKind::VellumMist,
+    TextureKind::RicePaper,
+    TextureKind::CottonRag,
+    TextureKind::BambooLaid,
+    TextureKind::Mulberry,
 ];
 
-pub const KIND_NAMES: [&str; 4] = [
+pub const KIND_NAMES: [&str; KINDS.len()] = [
     "Classic Matte 经典哑光",
     "Whisper Weave 织物纹理",
     "Sunbaked Parchment 羊皮纸",
     "Vellum Mist 薄纱雾面",
+    "Rice Paper 云纤宣纸",
+    "Cotton Rag 冷压棉纸",
+    "Bamboo Laid 竹帘纹纸",
+    "Mulberry 桑皮纸",
+];
+
+pub const INTENSITIES: [u32; 16] = [
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
 ];
 
 /// 平铺块边长（像素）
@@ -76,6 +92,10 @@ fn fractal(seed: u32, base: u32, octaves: u32, aspect: (u32, u32), x: usize, y: 
         wy *= 2;
     }
     sum / norm
+}
+
+fn sample(map: &[u8; TILE * TILE], x: usize, y: usize) -> f32 {
+    f32::from(map[y * TILE + x]) / 256.
 }
 
 /// 生成 512x512 BGRA 预乘 alpha 平铺块。
@@ -161,6 +181,27 @@ pub fn generate_tile(kind: TextureKind, intensity: u32) -> Vec<u8> {
                         ) + 0.75 * fractal(59, 4, 3, (1, 1), x, y);
                     (n, (140.0, 140.0, 140.0), 0.35)
                 }
+                // tools/paper.mjs produces periodic 8-bit relief maps, centered at 128.
+                TextureKind::RicePaper => (
+                    sample(include_bytes!("../assets/grain/RicePaper.gray"), x, y),
+                    (150., 145., 132.),
+                    0.92,
+                ),
+                TextureKind::CottonRag => (
+                    sample(include_bytes!("../assets/grain/CottonRag.gray"), x, y),
+                    (140., 144., 148.),
+                    0.88,
+                ),
+                TextureKind::BambooLaid => (
+                    sample(include_bytes!("../assets/grain/BambooLaid.gray"), x, y),
+                    (150., 139., 111.),
+                    0.96,
+                ),
+                TextureKind::Mulberry => (
+                    sample(include_bytes!("../assets/grain/Mulberry.gray"), x, y),
+                    (150., 129., 109.),
+                    0.92,
+                ),
             };
 
             // alpha：均值 = intensity，叠加轻微密度起伏（纸面厚薄不均）
@@ -196,6 +237,10 @@ mod tests {
                 "Whisper Weave 织物纹理",
                 "Sunbaked Parchment 羊皮纸",
                 "Vellum Mist 薄纱雾面",
+                "Rice Paper 云纤宣纸",
+                "Cotton Rag 冷压棉纸",
+                "Bamboo Laid 竹帘纹纸",
+                "Mulberry 桑皮纸",
             ]
         );
     }

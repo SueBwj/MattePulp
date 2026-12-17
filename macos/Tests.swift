@@ -340,7 +340,8 @@ func textureTests(resources: URL, evidence: URL) throws {
     "all texture/intensity combinations differ")
   try renderSyntheticSliderSnapshots(to: evidence)
   print(
-    "PASS: 4 textures x 16 intensities, monotonic strength, seamless repeats and 1x/2x equality")
+    "PASS: \(store.catalog.count) textures x 16 intensities, monotonic strength, seamless repeats and 1x/2x equality"
+  )
 }
 
 @MainActor
@@ -427,10 +428,10 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     let textureMenu = menu.item(withTitle: texture)!.submenu!
     require(textureMenu.items.map(\.title) == textures, "approved reduction: native texture titles")
     require(
-      textureMenu.items.map(\.state) == [.on, .off, .off, .off],
+      textureMenu.items.map(\.state) == textures.indices.map({ $0 == 0 ? .on : .off }),
       "approved reduction: native texture selection")
     require(
-      textureMenu.items.map(\.tag) == [0, 1, 2, 3]
+      textureMenu.items.map(\.tag) == Array(textures.indices)
         && textureMenu.items.allSatisfy { $0.action == #selector(AppController.selectTexture(_:)) },
       "approved reduction: native texture actions")
     require(
@@ -456,14 +457,18 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     require(menu.item(withTitle: resume) == nil, "approved reduction: native resume clears snooze")
   }
   checkMenu(
-    toggle: "启用纸张纹理", texture: "纹理", textures: ["经典哑光", "织物纹理", "羊皮纸", "薄纱雾面"],
-    intensity: "强度 - 17%", snooze5: "暂停 5 分钟", snooze15: "暂停 15 分钟", resume: "立即恢复",
+    toggle: "启用纸张纹理", texture: "纹理",
+    textures: ["经典哑光", "织物纹理", "羊皮纸", "薄纱雾面", "云纤宣纸", "冷压棉纸", "竹帘纹纸", "桑皮纸"],
+    intensity: "纸纹设置 - 17%…", snooze5: "暂停 5 分钟", snooze15: "暂停 15 分钟", resume: "立即恢复",
     quit: "退出柔纸")
   menu.item(withTitle: "语言")!.submenu!.performActionForItem(at: 1)
   checkMenu(
     toggle: "Enable paper texture", texture: "Texture",
-    textures: ["Classic Matte", "Whisper Weave", "Sunbaked Parchment", "Vellum Mist"],
-    intensity: "Intensity - 17%", snooze5: "Snooze 5 minutes", snooze15: "Snooze 15 minutes",
+    textures: [
+      "Classic Matte", "Whisper Weave", "Sunbaked Parchment", "Vellum Mist", "Rice Paper",
+      "Cotton Rag", "Bamboo Laid", "Mulberry",
+    ],
+    intensity: "Paper Settings - 17%…", snooze5: "Snooze 5 minutes", snooze15: "Snooze 15 minutes",
     resume: "Resume now", quit: "Quit MattePulp")
   let slider = IntensitySliderView(intensity: 17).slider
   require(
@@ -1014,6 +1019,22 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let view = panel!.contentView as! IntensitySliderView
     let slider = view.slider
     require(slider.window === panel, "slider lives in the native panel window")
+    require(view.texturePicker.indexOfSelectedItem == 2, "panel reflects menu texture")
+    view.texturePicker.selectItem(at: 4)
+    _ = view.texturePicker.sendAction(view.texturePicker.action, to: view.texturePicker.target)
+    require(
+      controller.settings.texture == "RicePaper" && currentOverlayIntensity() == 20,
+      "panel updates the texture without closing")
+    view.tonePicker.selectItem(at: 2)
+    _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
+    require(controller.settings.tone == .warmPaper && panel!.isVisible, "panel applies tone")
+    view.tonePicker.selectItem(at: 0)
+    _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
+    view.texturePicker.selectItem(at: 2)
+    _ = view.texturePicker.sendAction(view.texturePicker.action, to: view.texturePicker.target)
+    require(
+      controller.settings.tone == .original && controller.settings.texture == "Parchment",
+      "panel restores original combination")
     require(
       slider.minValue == 15 && slider.maxValue == 30 && slider.isContinuous
         && slider.numberOfTickMarks == 16 && slider.allowsTickMarkValuesOnly,
@@ -1397,9 +1418,9 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     require(controller.settings.language == "en", "English choice persisted")
     require(menu.item(at: 0)?.title == "Enable paper texture", "English menu refreshed")
     require(menu.item(at: 1)?.title == "Texture", "English texture menu")
-    require(menu.item(at: 2)?.title == "Intensity - 17%", "English intensity menu row")
+    require(menu.item(at: 2)?.title == "Paper Settings - 17%…", "English intensity menu row")
     require(
-      menu.item(at: 2)?.accessibilityLabel() == "Intensity - 17%",
+      menu.item(at: 2)?.accessibilityLabel() == "Paper Settings - 17%…",
       "English intensity accessibility label")
     require(controller.statusItem?.button?.title == "S", "menu bar mark stays S")
     require(
@@ -1409,7 +1430,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     controller.menuNeedsUpdate(menu)
     require(menu.item(at: 0)?.title == "启用纸张纹理", "Chinese menu refreshed")
     require(menu.item(at: 1)?.submenu?.item(at: 2)?.title == "羊皮纸", "Chinese texture name")
-    require(menu.item(at: 2)?.title == "强度 - 17%", "Chinese intensity menu row")
+    require(menu.item(at: 2)?.title == "纸纹设置 - 17%…", "Chinese intensity menu row")
     require(
       controller.statusItem?.button?.accessibilityLabel() == "柔纸", "Chinese accessibility name")
     do {
@@ -1536,7 +1557,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let menu = controller.statusItem!.menu!
         controller.menuNeedsUpdate(menu)
         require(
-          menu.item(at: 2)!.title == "强度 - 17%",
+          menu.item(at: 2)!.title == "纸纹设置 - 17%…",
           "restart recovers menu intensity readout")
         menu.performActionForItem(at: 2)
         let excludedView = controller.intensityPanel!.contentView as! IntensitySliderView
@@ -1640,10 +1661,16 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == fixturePID,
       "panel opens without stealing frontmost from the excluded application")
     let excludedView = panel!.contentView as! IntensitySliderView
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+    // The WindowServer can deliver key status after the menu action returns.
+    func awaitFocus(_ attempts: Int) {
+      guard panel!.isKeyWindow && panel!.firstResponder === excludedView.slider else {
+        require(attempts > 0, "panel takes keyboard focus while another application is frontmost")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { awaitFocus(attempts - 1) }
+        return
+      }
       require(
-        panel!.isKeyWindow && panel!.firstResponder === excludedView.slider,
-        "panel takes keyboard focus while another application is frontmost")
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == fixturePID,
+        "excluded app stays frontmost when the slider takes focus")
       self.keyboardStep(excludedView, keyCode: 124, characters: "\u{F703}", target: 18) {
         require(
           self.controller.overlays.allSatisfy { !$0.isVisible },
@@ -1688,6 +1715,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
       }
     }
+    awaitFocus(40)
   }
 
   func exerciseFullscreen() {

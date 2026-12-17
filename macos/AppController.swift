@@ -225,6 +225,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
 
   @discardableResult
   private func change(_ updated: Settings) -> Bool {
+    defer { (intensityPanel?.contentView as? IntensitySliderView)?.syncPaper(settings) }
     do {
       var images = intensityImages
       if updated.texture != settings.texture || updated.tone != settings.tone {
@@ -284,13 +285,21 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     let screen =
       NSScreen.screens.first { $0.frame.intersects(buttonRect) } ?? NSScreen.screens.first
     guard let screen else { return }
-    let title = MenuText.resolved(saved: settings.language).intensityMenu
+    let text = MenuText.resolved(saved: settings.language)
     let view = IntensitySliderView(
-      intensity: previewIntensity ?? settings.intensity, title: title)
+      intensity: previewIntensity ?? settings.intensity, text: text)
+    view.syncPaper(settings)
+    view.onPaperChange = { [weak self] texture, tone in
+      guard let self else { return }
+      var updated = self.settings
+      updated.texture = texture
+      updated.tone = tone
+      self.change(updated)
+    }
     view.onPreview = { [weak self] value in self?.previewIntensity(value) }
     view.onCommit = { [weak self] in self?.commitIntensity() }
     view.onCancel = { [weak self] in self?.cancelIntensityPreview() }
-    let panel = IntensityPanel(view: view, title: title)
+    let panel = IntensityPanel(view: view, title: text.paperSettings)
     intensityPanel = panel
     panel.delegate = self
     let size = panel.frame.size

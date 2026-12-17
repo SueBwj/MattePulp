@@ -1,13 +1,14 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdtemp, rm, readFile, writeFile, mkdir} from 'node:fs/promises';
+import {pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 
-console.log('Approved plan: toolbar popup (manual-on) with 4 paper textures, 15%-30% intensity, and local preference storage');
+console.log('Approved plan: toolbar popup (manual-on) with 8 paper textures, 15%-30% intensity, and local preference storage');
 const chrome = process.argv[2];
 const evidence = resolve(process.argv[3]);
 if (!chrome || !process.argv[3]) throw new Error('Usage: node extension.mjs CHROME EVIDENCE');
@@ -451,6 +452,42 @@ async function cspFixture(strict, extensionId, worker) {
   }
 }
 
+async function checkStudio(path) {
+  const {page, id} = await pageFor(pathToFileURL(resolve(path)).href);
+  try {
+    const result = await evalIn(page, `(() => {
+      const canvas = document.querySelector('#paper');
+      const context = canvas.getContext('2d');
+      const tiles = new Set();
+      for (const button of document.querySelectorAll('#cards button')) {
+        button.click();
+        tiles.add(context.getImageData(0,0,16,16).data.join(','));
+      }
+      document.querySelector('#dark').click();
+      document.querySelector('button[value=split]').click();
+      document.querySelector('button[value=LightWarm]').click();
+      const slider = document.querySelector('#intensity');
+      slider.value = '17';
+      slider.dispatchEvent(new Event('input'));
+      return [tiles.size, document.querySelector('#amount').textContent,
+        document.querySelector('#sheet').classList.contains('dark'), canvas.style.clipPath];
+    })()`);
+    assert.deepEqual(result, [8, '17%', true, 'inset(0px 0px 0px 50%)']);
+    await snap(page, 'studio.png');
+    const loaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(loaded, 'Offline preview reload');
+    assert.deepEqual(await evalIn(page, `[document.querySelector('#cards [aria-pressed=true]').value,
+      document.querySelector('#tone [aria-pressed=true]').value, document.querySelector('#intensity').value]`),
+      ['Mulberry', 'LightWarm', '17']);
+    await page.call('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 2, mobile: true});
+    assert(await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
+  } finally {
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+  }
+}
+
 try {
   await mkdir(evidence, {recursive: true});
   const reading = await readFile(new URL('./reading.html', import.meta.url));
@@ -473,6 +510,7 @@ try {
   if (process.env.MATTEPULP_PROFILE_FILE) await writeFile(process.env.MATTEPULP_PROFILE_FILE, profile);
   await startChrome();
   if (process.env.MATTEPULP_TEST_FAIL_AFTER_START === '1') throw Error('Requested early failure after browser startup');
+  if (process.argv[4]) await checkStudio(process.argv[4]);
   const extension = await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
   let worker = await workerFor(extension.id);
   const permissions = await evalIn(worker, 'chrome.permissions.getAll()');
@@ -590,12 +628,12 @@ try {
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
 
   const focusedIds = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 10; i++) {
     await sendKey(popup, 'Tab', 'Tab', 9);
     const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.tagName`);
     focusedIds.push(active);
   }
-  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'intensity-slider', 'toggle-btn']);
+  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'toggle-btn']);
 
   await sendKey(popup, 'Enter', 'Enter', 13, '\r');
   await waitOverlayState(reader.page, true);
@@ -646,13 +684,17 @@ try {
     ['WhisperWeave', 'after-reading-weave-15.png'],
     ['Parchment', 'after-reading-parchment-15.png'],
     ['VellumMist', 'after-reading-vellum-15.png'],
+    ['RicePaper', 'after-reading-RicePaper-15.png'],
+    ['CottonRag', 'after-reading-CottonRag-15.png'],
+    ['BambooLaid', 'after-reading-BambooLaid-15.png'],
+    ['Mulberry', 'after-reading-Mulberry-15.png'],
   ]) {
     await clickInPopup(popup, `.texture-card[data-texture="${id}"]`);
     await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === ${JSON.stringify(id)}`, `Select ${id}`);
     await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['texture']); if (s.texture === ${JSON.stringify(id)}) return res(s); if (Date.now() > end) return rej(new Error('storage texture mismatch')); setTimeout(f, 25); }; f(); })`), `Persist ${id}`);
     textureHashes.push(await snap(reader.page, file));
   }
-  assert.equal(new Set(textureHashes).size, 4, 'All four textures must render distinct pixels');
+  assert.equal(new Set(textureHashes).size, 8, 'All eight textures must render distinct pixels');
 
   await clickInPopup(popup, '.texture-card[data-texture="Parchment"]');
   await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'Parchment'`, 'Select Parchment');
@@ -740,7 +782,7 @@ try {
   const highDensity = await within(evalIn(reader.page, `new Promise(resolve => {
     const canvas = ${overlayNode};
     const check = () => {
-      if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) return;
+      if (canvas.width !== Math.round(canvas.clientWidth * devicePixelRatio) || canvas.height !== Math.round(canvas.clientHeight * devicePixelRatio)) return;
       observer.disconnect();
       const corner = canvas.getContext('2d').getImageData(canvas.width - 32, canvas.height - 32, 32, 32).data;
       resolve({dpr: devicePixelRatio, width: canvas.width, height: canvas.height, painted: corner.some((value, index) => index % 4 === 3 && value > 0)});
@@ -1028,7 +1070,7 @@ try {
   assert.equal(restartUi.intensity, showcaseIntensity, 'Local intensity preference must survive browser restart');
   await closePopup(extension.id, popup);
   restored.close();
-  console.log('Popup manual-on, 4 textures, 15%-30% intensity, local storage, rollback, CSP, idle, zoom, navigation, restricted page, and restart passed.');
+  console.log('Popup manual-on, 8 textures, 15%-30% intensity, local storage, rollback, CSP, idle, zoom, navigation, restricted page, and restart passed.');
 } finally {
   try {
     if (debugSession) {

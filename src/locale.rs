@@ -251,8 +251,6 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
         login_change_failed,
     } = *request;
     let copy = menu_copy(language);
-    debug_assert_eq!(KIND_NAMES.len(), 4);
-    debug_assert_eq!(INTENSITIES, [15, 20, 25, 30]);
 
     let textures = KIND_NAMES
         .iter()
@@ -498,8 +496,14 @@ mod tests {
             english_commands.chars().all(|ch| !is_cjk(ch)),
             "{english_commands}"
         );
-        assert_eq!(intensity_labels(&chinese), ["15%", "20%", "25%", "30%"]);
-        assert_eq!(intensity_labels(&english), ["15%", "20%", "25%", "30%"]);
+        assert_eq!(
+            intensity_labels(&chinese),
+            INTENSITIES.map(|v| format!("{v}%"))
+        );
+        assert_eq!(
+            intensity_labels(&english),
+            INTENSITIES.map(|v| format!("{v}%"))
+        );
         assert_eq!(
             language_entries(&chinese),
             vec![
@@ -553,7 +557,10 @@ mod tests {
             Some("Exclude current app (photos.exe)")
         );
         assert!(!command_checked(&awake, ID_EXCLUDE));
-        assert_eq!(intensity_labels(&awake), ["15%", "20%", "25%", "30%"]);
+        assert_eq!(
+            intensity_labels(&awake),
+            INTENSITIES.map(|v| format!("{v}%"))
+        );
 
         let snoozed = opened(Language::En, true, 0, 1, Some("photos.exe"), true, true);
         assert_eq!(

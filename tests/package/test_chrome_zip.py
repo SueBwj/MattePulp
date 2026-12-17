@@ -41,7 +41,12 @@ def decode_png(data, directory):
         output = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", script], text=True,
                                          env={**os.environ, "MATTEPULP_TEST_PNG": str(image)})
         return tuple(map(int, output.strip().split(",")))
-    raise RuntimeError("PNG decoding requires macOS or Windows")
+    if sys.platform.startswith("linux"):
+        from PIL import Image
+        with Image.open(image) as decoded:
+            decoded.load()
+            return decoded.size
+    raise RuntimeError("unsupported platform for PNG decoding")
 
 
 class HTMLResources(HTMLParser):
@@ -98,6 +103,12 @@ def runtime_dependencies(archive, entries):
 
 
 class ChromePackageTest(unittest.TestCase):
+    def test_local_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "preview.zip"
+            subprocess.run([sys.executable, str(PACKAGER), "WORKTREE", str(output)], check=True)
+            self.verify_archive(output, lambda name: (ROOT / name).read_bytes())
+
     def test_committed_package_is_reproducible_and_preserves_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -107,15 +118,15 @@ class ChromePackageTest(unittest.TestCase):
             self.assertEqual(outputs[0].read_bytes(), outputs[1].read_bytes())
             self.verify_archive(outputs[0])
 
-    def verify_archive(self, path):
+    def verify_archive(self, path, source=committed):
         with tempfile.TemporaryDirectory() as temporary, zipfile.ZipFile(path) as archive:
             directory = Path(temporary)
             self.assertIsNone(archive.testzip())
             names = archive.namelist()
             self.assertEqual(len(names), len(set(names)))
             manifest = json.loads(archive.read("manifest.json"))
-            self.assertEqual(manifest, json.loads(committed("extension/manifest.json")))
-            self.assertEqual(archive.read("LICENSE"), committed("LICENSE"))
+            self.assertEqual(manifest, json.loads(source("extension/manifest.json")))
+            self.assertEqual(archive.read("LICENSE"), source("LICENSE"))
             for forbidden in ("host_permissions", "optional_permissions", "optional_host_permissions", "content_scripts", "options_page", "options_ui"):
                 self.assertFalse(manifest.get(forbidden), forbidden)
             runtime_dependencies(archive, [manifest["background"]["service_worker"], manifest["action"]["default_popup"]])
@@ -123,7 +134,7 @@ class ChromePackageTest(unittest.TestCase):
             for size, name in manifest["icons"].items():
                 icon = archive.read(name)
                 self.assertEqual(decode_png(icon, directory), (int(size), int(size)))
-                self.assertEqual(icon, committed(f"extension/{name}"))
+                self.assertEqual(icon, source(f"extension/{name}"))
 
     def test_non_import_from_call_is_not_a_dependency(self):
         data = io.BytesIO()

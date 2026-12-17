@@ -125,6 +125,14 @@ struct MenuText {
     case ("Parchment", .en): "Sunbaked Parchment"
     case ("VellumMist", .zhHans): "薄纱雾面"
     case ("VellumMist", .en): "Vellum Mist"
+    case ("RicePaper", .zhHans): "云纤宣纸"
+    case ("RicePaper", .en): "Rice Paper"
+    case ("CottonRag", .zhHans): "冷压棉纸"
+    case ("CottonRag", .en): "Cotton Rag"
+    case ("BambooLaid", .zhHans): "竹帘纹纸"
+    case ("BambooLaid", .en): "Bamboo Laid"
+    case ("Mulberry", .zhHans): "桑皮纸"
+    case ("Mulberry", .en): "Mulberry"
     default: id
     }
   }
@@ -138,8 +146,12 @@ struct MenuText {
     }
   }
 
+  var paperSettings: String {
+    language == .zhHans ? "纸纹设置" : "Paper Settings"
+  }
+
   func intensityTitle(_ percent: Int) -> String {
-    "\(intensityMenu) - \(percent)%"
+    "\(paperSettings) - \(percent)%…"
   }
 
   var toneMenu: String { language == .zhHans ? "色调" : "Tone" }

@@ -4,6 +4,8 @@
 //! 不同设置目录并存，以及持有者退出后锁释放。锁本身的语义由
 //! `src/instance.rs` 的单元测试直接覆盖；这里只看真实进程边界。
 
+#![cfg(windows)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};

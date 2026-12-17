@@ -66,6 +66,9 @@ final class TrackingSliderCell: NSSliderCell {
 /// so the shown value is persisted.
 @MainActor
 final class IntensitySliderView: NSView {
+  let texturePicker = NSPopUpButton()
+  let tonePicker = NSPopUpButton()
+  var onPaperChange: ((String, PaperTone) -> Void)?
   let slider: NSSlider
   let percentLabel: NSTextField
   private let trackingCell: TrackingSliderCell
@@ -74,7 +77,8 @@ final class IntensitySliderView: NSView {
   var onCommit: (() -> Void)?
   var onCancel: (() -> Void)?
 
-  init(intensity: Int, title titleText: String = "Intensity") {
+  init(intensity: Int, text: MenuText = .make(.en)) {
+    let titleText = text.intensityMenu
     let title = NSTextField(labelWithString: titleText)
     title.font = .menuFont(ofSize: 0)
     title.textColor = .secondaryLabelColor
@@ -96,7 +100,26 @@ final class IntensitySliderView: NSView {
     slider.allowsTickMarkValuesOnly = true
     slider.setAccessibilityLabel(titleText)
     slider.setAccessibilityValueDescription("\(intensity)%")
-    super.init(frame: NSRect(x: 0, y: 0, width: 268, height: 68))
+    super.init(frame: NSRect(x: 0, y: 0, width: 268, height: 144))
+    for (picker, caption, y) in [
+      (texturePicker, text.textureMenu, CGFloat(100)), (tonePicker, text.toneMenu, CGFloat(66)),
+    ] {
+      let label = NSTextField(labelWithString: caption)
+      label.font = .menuFont(ofSize: 0)
+      label.textColor = .secondaryLabelColor
+      label.frame = NSRect(x: 16, y: y + 6, width: 68, height: 18)
+      picker.frame = NSRect(x: 80, y: y, width: 176, height: 28)
+      picker.setAccessibilityLabel(caption)
+      picker.target = self
+      picker.action = #selector(choosePaper)
+      addSubview(label)
+      addSubview(picker)
+    }
+    texturePicker.addItems(
+      withTitles: Settings.textures.map {
+        MenuText.textureTitle(id: $0, language: text.language)
+      })
+    tonePicker.addItems(withTitles: PaperTone.allCases.map(text.toneTitle))
     slider.target = self
     slider.action = #selector(adjust(_:))
     cell.onTrackingEnd = { [weak self] mouseIsUp in
@@ -119,6 +142,21 @@ final class IntensitySliderView: NSView {
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+
+  func syncPaper(_ settings: Settings) {
+    if let index = Settings.textures.firstIndex(of: settings.texture) {
+      texturePicker.selectItem(at: index)
+    }
+    tonePicker.selectItem(at: PaperTone.allCases.firstIndex(of: settings.tone)!)
+  }
+
+  @objc private func choosePaper() {
+    let texture = texturePicker.indexOfSelectedItem
+    let tone = tonePicker.indexOfSelectedItem
+    guard Settings.textures.indices.contains(texture), PaperTone.allCases.indices.contains(tone)
+    else { return }
+    onPaperChange?(Settings.textures[texture], PaperTone.allCases[tone])
+  }
 
   /// The percent currently shown by the control; assigning it moves the knob silently.
   var percent: Int {

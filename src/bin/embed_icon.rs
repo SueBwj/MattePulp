@@ -1,34 +1,46 @@
 //! Writes an ICO file into a Windows executable as RT_ICON/RT_GROUP_ICON resources.
 
+#[cfg(any(test, windows))]
 use std::error::Error;
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::path::Path;
 
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::{
     BeginUpdateResourceW, EndUpdateResourceW, UpdateResourceW,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{RT_GROUP_ICON, RT_ICON};
 
+#[cfg(any(test, windows))]
 struct IconFrame {
     directory_fields: [u8; 8],
     data: Vec<u8>,
 }
 
+#[cfg(any(test, windows))]
 fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_le_bytes(
         bytes.get(offset..offset + 2)?.try_into().ok()?,
     ))
 }
 
+#[cfg(any(test, windows))]
 fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
         bytes.get(offset..offset + 4)?.try_into().ok()?,
     ))
 }
 
+#[cfg(any(test, windows))]
 fn parse_ico(bytes: &[u8]) -> Result<Vec<IconFrame>, Box<dyn Error>> {
     if read_u16(bytes, 0) != Some(0) || read_u16(bytes, 2) != Some(1) {
         return Err("not a Windows icon file".into());
@@ -58,10 +70,12 @@ fn parse_ico(bytes: &[u8]) -> Result<Vec<IconFrame>, Box<dyn Error>> {
     Ok(frames)
 }
 
+#[cfg(windows)]
 fn integer_resource(id: u16) -> PCWSTR {
     PCWSTR(id as usize as *const u16)
 }
 
+#[cfg(any(test, windows))]
 fn group_icon_data(frames: &[IconFrame]) -> Vec<u8> {
     let mut group = Vec::with_capacity(6 + frames.len() * 14);
     group.extend_from_slice(&0u16.to_le_bytes());
@@ -75,6 +89,7 @@ fn group_icon_data(frames: &[IconFrame]) -> Vec<u8> {
     group
 }
 
+#[cfg(windows)]
 fn embed_icon(executable: &Path, icon: &Path) -> Result<(), Box<dyn Error>> {
     let frames = parse_ico(&std::fs::read(icon)?)?;
     let executable_wide: Vec<u16> = executable
@@ -121,6 +136,7 @@ fn embed_icon(executable: &Path, icon: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
     let executable = args.next().ok_or("missing executable path")?;
@@ -129,6 +145,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("usage: embed_icon <executable> <icon.ico>".into());
     }
     embed_icon(Path::new(&executable), Path::new(&icon))
+}
+
+#[cfg(not(windows))]
+fn main() -> Result<(), &'static str> {
+    Err("Embedding executable icons requires Windows.")
 }
 
 #[cfg(test)]

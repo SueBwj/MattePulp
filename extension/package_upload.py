@@ -23,6 +23,12 @@ RUNTIME_FILES = (
     "texture-WhisperWeave.js",
     "textures.js",
 )
+FIBER_FILES = (
+    "texture-RicePaper.js",
+    "texture-CottonRag.js",
+    "texture-BambooLaid.js",
+    "texture-Mulberry.js",
+)
 
 
 def git(*args):
@@ -31,18 +37,28 @@ def git(*args):
 
 def main():
     parser = argparse.ArgumentParser(description="Build a Chrome Web Store ZIP from a Git commit.")
-    parser.add_argument("revision", help="Git revision containing the extension and license")
+    parser.add_argument("revision", help="Git revision or WORKTREE for an uncommitted local preview")
     parser.add_argument("output", type=Path, help="Path to the output ZIP")
     args = parser.parse_args()
     try:
-        commit = git("rev-parse", "--verify", "--end-of-options", f"{args.revision}^{{commit}}").decode().strip()
-        files = {"LICENSE": git("show", f"{commit}:LICENSE")}
-        manifest_bytes = git("show", f"{commit}:extension/manifest.json")
+        commit = args.revision
+        if commit != "WORKTREE":
+            commit = git("rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}").decode().strip()
+
+        def read(path):
+            return (ROOT / path).read_bytes() if commit == "WORKTREE" else git("show", f"{commit}:{path}")
+
+        files = {"LICENSE": read("LICENSE")}
+        manifest_bytes = read("extension/manifest.json")
         manifest = json.loads(manifest_bytes)
         if manifest.get("icons", {}).get("128") != ICON:
             parser.error(f"manifest.json must declare {ICON} as the 128×128 icon")
         for name in RUNTIME_FILES:
-            files[name] = manifest_bytes if name == "manifest.json" else git("show", f"{commit}:extension/{name}")
+            files[name] = manifest_bytes if name == "manifest.json" else read(f"extension/{name}")
+        # The original four-paper popup also remains reproducible.
+        if any(name.encode() in files["textures.js"] for name in FIBER_FILES):
+            for name in FIBER_FILES:
+                files[name] = read(f"extension/{name}")
         if (manifest.get("options_page") or manifest.get("options_ui") or manifest.get("content_scripts")
                 or manifest.get("host_permissions") or manifest.get("optional_permissions")
                 or manifest.get("optional_host_permissions")
@@ -67,7 +83,7 @@ def main():
             package.writestr(entry, data, compress_type=zipfile.ZIP_STORED)
     payload = archive.getvalue()
     args.output.write_bytes(payload)
-    print(f"MattePulp Chrome {manifest['version']}  commit {commit}")
+    print(f"MattePulp Chrome {manifest['version']}  source {commit}")
     print(f"SHA-256 {hashlib.sha256(payload).hexdigest()}  ({len(payload)} bytes)")
 
 

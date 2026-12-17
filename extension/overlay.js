@@ -92,30 +92,32 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     });
     const context = layer.getContext('2d');
     const pattern = context.createPattern(tile, 'repeat');
-    const draw = (width, height, alphaIntensity) => {
-      // One backing pixel per CSS pixel preserves the tile size and bounds high-DPI allocation.
+    if (!pattern) throw new Error('Cannot create paper pattern');
+    const draw = (alphaIntensity, force = true) => {
+      // Match physical pixels under zoom, with a 16 MP ceiling per tab.
+      const w = layer.clientWidth, h = layer.clientHeight;
+      if (!w || !h) return;
+      const scale = Math.min(globalThis.devicePixelRatio || 1, Math.sqrt(16777216 / (w*h)), 16384 / Math.max(w,h));
+      const width = Math.max(1, Math.round(w*scale)), height = Math.max(1, Math.round(h*scale));
       if (layer.width !== width || layer.height !== height) {
         layer.width = width;
         layer.height = height;
       } else {
+        if (!force) return;
         context.clearRect(0, 0, width, height);
       }
-      if (width <= 0 || height <= 0) return;
       context.globalAlpha = alphaIntensity / 30;
       context.fillStyle = pattern;
       context.fillRect(0, 0, width, height);
     };
     document.documentElement.append(layer);
-    draw(layer.clientWidth, layer.clientHeight, intensity);
+    draw(intensity);
     resize = new ResizeObserver(() => {
       if (controller.layer !== layer) return;
       if (!layer.isConnected) { controller.remove(); return; }
-      const {clientWidth, clientHeight} = layer;
-      if (layer.width !== clientWidth || layer.height !== clientHeight) {
-        draw(clientWidth, clientHeight, controller.intensity);
-      }
+      draw(controller.intensity, false);
     });
-    resize.observe(layer);
+    resize.observe(layer, {box: 'device-pixel-content-box'});
     controller.resize?.disconnect();
     controller.layer?.remove();
     controller.layer = layer;
@@ -124,7 +126,7 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     controller.pattern = pattern;
     controller.textureId = textureId;
     controller.intensity = intensity;
-    controller.redraw = () => draw(layer.clientWidth, layer.clientHeight, controller.intensity);
+    controller.redraw = () => draw(controller.intensity);
     return {status: 'shown', textureId, intensity};
   } catch (error) {
     resize?.disconnect();

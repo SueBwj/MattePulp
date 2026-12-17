@@ -1,0 +1,45 @@
+# Cross-platform verification
+
+Run from the repository root with Rust stable, Node.js 22+, Python 3.9+ and Git. On Linux install Pillow for the ZIP icon check. The [Checks workflow](../.github/workflows/checks.yml) runs the shared suite and OS-specific journeys independently on Windows, Apple Silicon macOS and Ubuntu.
+
+```sh
+cargo fmt -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+./build-linux.sh
+node --test tests/paper.test.mjs
+npm --prefix extension test
+node studio/build.mjs
+```
+
+The Linux archive contains a Python/GTK launcher and little-endian BGRA assets. The asset build also works on macOS. On Windows replace the shell build step with `cargo run --release --locked --bin export_textures -- target/linux/Textures --base-tones`. On non-Windows systems Cargo omits the Win32 backend and process tests. A Windows target check on a Mac does not launch Windows.
+
+| Surface | Additional verification |
+| --- | --- |
+| Windows | Run `./build-release.ps1`. Highlight a paper, tone and intensity in turn. Verify each preview is independent, Esc restores the saved paper and clicking 17% survives a restart. Check clicks pass through on a second monitor. |
+| macOS | Build into a fresh directory with `./build-macos.sh target/mac`. Run `./test-macos.sh target/mac` from an unlocked desktop. CI uses `--fixtures-only`. See [AppKit test coverage](../macos/README.md). |
+| Linux | With Ubuntu packages `python3-gi python3-gi-cairo gir1.2-gtk-3.0 xvfb xauth xcompmgr dbus-x11`, run `xvfb-run -a dbus-run-session -- sh -c 'xcompmgr -a & exec /usr/bin/python3 tests/linux.py'`. Xvfb covers X11. Separately verify a layer-shell Wayland session, real click-through, mixed DPI and monitor hot-plug. |
+| Studio | Open `target/MattePulp.html` directly. Compare light and dark reading, reload, then import a copy of settings with exclusions and scheduling. Export and compare all non-paper fields. Invalid imports should leave the last valid state intact. |
+| Chrome | Use the command below with a recent Chrome executable. It opens an isolated profile, starts a loopback fixture server, renders the unpacked ZIP, and saves synthetic screenshots. The final HTML argument enables studio checks. |
+
+```sh
+mkdir -p target/lab/extension
+python3 extension/package_upload.py WORKTREE target/lab/upload.zip
+cd target/lab
+python3 -m zipfile -e upload.zip extension
+MATTEPULP_HEADLESS=1 node ../../tests/windows-chrome/extension.mjs "$CHROME" evidence ../MattePulp.html
+```
+
+## Generate the four fiber maps and extension assets
+
+The generator uses seeded noise, wrapped fibers and directional relief. The four original recipes remain in Rust. Run the following from the root when changing the fiber recipes. The pixel test decodes all eight extension PNGs and compares every channel against the exported native reference at 30%. Chrome and Linux scale this base tile at draw time. macOS and Windows generate each strength separately, so rounding at intermediate strengths can differ.
+
+```sh
+node tools/paper.mjs
+./build-linux.sh
+for id in RicePaper CottonRag BambooLaid Mulberry; do
+  python3 extension/export_texture.py "target/linux/Textures/$id-Original.bgra" "extension/texture-$id.js"
+done
+node --test tests/paper.test.mjs
+node studio/build.mjs
+```

@@ -1,13 +1,10 @@
 //! 纹理预览工具：生成各预设的平铺块，叠加在模拟书页（白底+文字行）上输出 BMP。
 //! 用法: cargo run --release --bin preview <输出目录>
 
-#[path = "../texture.rs"]
-mod texture;
-
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
-use texture::{generate_tile, KINDS, KIND_NAMES, TILE};
+use sue_paper::texture::{generate_tile, KINDS, KIND_NAMES, TILE};
 
 fn write_bmp(path: impl AsRef<Path>, w: usize, h: usize, rgb: &[u8]) -> io::Result<()> {
     let stride = (w * 3 + 3) & !3;

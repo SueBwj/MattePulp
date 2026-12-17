@@ -1,29 +1,49 @@
-//! Export the shared texture engine's premultiplied BGRA tiles for the macOS bundle.
-
-#[path = "../texture.rs"]
-mod texture;
+//! Export the shared texture engine's premultiplied BGRA tiles for desktop bundles.
 
 use std::{io, path::PathBuf};
-use texture::{generate_tile, KINDS, KIND_NAMES};
+use sue_paper::texture::{generate_tile, INTENSITIES, KINDS, KIND_NAMES};
+
+use sue_paper::tone::Tone;
 
 fn main() -> io::Result<()> {
-    let directory = std::env::args_os().nth(1).ok_or_else(|| {
+    let mut args = std::env::args_os().skip(1);
+    let directory = args.next().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: export_textures DIRECTORY",
+            "usage: export_textures DIRECTORY [--base-tones]",
         )
     })?;
+    let base_only = match args.next() {
+        None => false,
+        Some(flag) if flag == "--base-tones" && args.next().is_none() => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unexpected argument",
+            ))
+        }
+    };
     let directory = PathBuf::from(directory);
     std::fs::create_dir_all(&directory)?;
     let mut catalog = Vec::new();
     for (kind, name) in KINDS.iter().zip(KIND_NAMES) {
         let id = serde_json::to_value(kind).map_err(io::Error::other)?;
         let id = id.as_str().expect("texture kinds serialize as strings");
-        for intensity in 15..=30 {
-            std::fs::write(
-                directory.join(format!("{id}-{intensity}.bgra")),
-                generate_tile(*kind, intensity),
-            )?;
+        if base_only {
+            // GTK composites the 30% tile at slider / 30 opacity, as Chrome does.
+            let base = generate_tile(*kind, 30);
+            for tone in Tone::ALL {
+                let mut tile = base.clone();
+                tone.apply(&mut tile);
+                std::fs::write(directory.join(format!("{id}-{tone:?}.bgra")), tile)?;
+            }
+        } else {
+            for intensity in INTENSITIES {
+                std::fs::write(
+                    directory.join(format!("{id}-{intensity}.bgra")),
+                    generate_tile(*kind, intensity),
+                )?;
+            }
         }
         catalog.push(serde_json::json!({ "id": id, "name": name }));
     }
@@ -36,10 +56,8 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 #[test]
 fn warm_tones_are_distinct_and_preserve_alpha_at_every_texture_and_intensity() {
-    use sue_paper::tone::Tone;
-
     for kind in KINDS {
-        for intensity in 15..=30 {
+        for intensity in INTENSITIES {
             let original = generate_tile(kind, intensity);
             let mut previous = i64::MIN;
             for tone in Tone::ALL {

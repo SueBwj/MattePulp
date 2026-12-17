@@ -2,31 +2,78 @@ name: Checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'test/mattepulp-platforms-*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
+  platform:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: windows, os: windows-latest}
+          - {name: macos, os: macos-15}
+          - {name: linux, os: ubuntu-24.04}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Chrome extension click behavior
-        run: npm --prefix extension test
-      - name: Rust checks and Windows release build
-        shell: pwsh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux graphical test dependencies
+        if: runner.os == 'Linux'
         run: |
-          cargo fmt -- --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --all-targets
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./build-release.ps1
-  macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build native Apple Silicon bundle
-        run: ./build-macos.sh "$RUNNER_TEMP/sue-paper-build"
-      - name: Shared texture and AppKit checks
-        run: ./test-macos.sh "$RUNNER_TEMP/sue-paper-build" --fixtures-only
+          sudo apt-get update
+          sudo apt-get install -y python3-gi python3-gi-cairo python3-pil gir1.2-gtk-3.0 xvfb xauth xcompmgr dbus-x11
+          echo MATTEPULP_PYTHON=/usr/bin/python3 >> "$GITHUB_ENV"
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
+      - name: Cross-check native tiles, JavaScript grain and extension PNGs
+        run: |
+          cargo run --release --locked --bin export_textures -- target/linux/Textures --base-tones
+          node --test tests/paper.test.mjs
+      - run: npm --prefix extension test
+      - run: node studio/build.mjs
+      - name: Verify offline studio and packaged extension in isolated Chrome
+        shell: bash
+        env:
+          MATTEPULP_HEADLESS: '1'
+        run: |
+          case "$RUNNER_OS" in
+            Linux) chrome="$(command -v google-chrome)" ;;
+            macOS) chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            Windows) chrome="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
+          esac
+          mkdir -p target/lab/extension
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
+          "$py" extension/package_upload.py HEAD target/lab/upload.zip
+          cd target/lab
+          "$py" -m zipfile -e upload.zip extension
+          node ../../tests/windows-chrome/extension.mjs "$chrome" evidence ../MattePulp.html
+      - name: Windows release build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build-release.ps1
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test/mattepulp-platforms-')
+        with:
+          name: MattePulp-Windows-x64-test
+          path: |
+            target/release/sue-paper.exe
+            target/release/LICENSE
+          if-no-files-found: error
+          retention-days: 1
+      - name: Apple Silicon bundle and AppKit checks
+        if: runner.os == 'macOS'
+        run: |
+          ./build-macos.sh "$RUNNER_TEMP/sue-paper-build"
+          ./test-macos.sh "$RUNNER_TEMP/sue-paper-build" --fixtures-only
+      - name: Linux desktop bundle and composited X11 smoke test
+        if: runner.os == 'Linux'
+        run: |
+          ./build-linux.sh
+          xvfb-run -a dbus-run-session -- sh -c 'xcompmgr -a & exec /usr/bin/python3 tests/linux.py'

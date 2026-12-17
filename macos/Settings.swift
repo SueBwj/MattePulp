@@ -7,7 +7,10 @@ enum PaperTone: String, CaseIterable, Codable {
 }
 
 struct Settings: Codable, Equatable {
-  static let textures = ["ClassicMatte", "WhisperWeave", "Parchment", "VellumMist"]
+  static let textures = [
+    "ClassicMatte", "WhisperWeave", "Parchment", "VellumMist", "RicePaper", "CottonRag",
+    "BambooLaid", "Mulberry",
+  ]
   static let intensityRange = 15...30
   static let defaultIntensity = 20
   var enabled = true
