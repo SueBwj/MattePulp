@@ -6,7 +6,9 @@ import tempfile
 import time
 import unittest
 
-module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "target/linux/mattepulp"))
+launcher = Path(__file__).resolve().parents[1] / "target/linux/mattepulp"
+# PyGObject derives the registered GType from the module name.
+module = runpy.run_path(str(launcher), run_name="mattepulp")
 Gtk = module["Gtk"]
 Paper = module["Paper"]
 
@@ -33,6 +35,20 @@ class LinuxDesktop(unittest.TestCase):
             self.assertFalse(layer.get_accept_focus())
             self.assertTrue(layer.get_window().get_pass_through())
             self.assertEqual(len(app.layers), app.panel.get_display().get_n_monitors())
+            # Render the actual drawing callback into an isolated surface. The
+            # layer must repeat at 512 physical pixels and respond to the slider.
+            cairo = module["cairo"]
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1024, 16)
+
+            def pixels():
+                app.draw(layer, cairo.Context(surface))
+                surface.flush()
+                return bytes(surface.get_data())
+
+            initial = pixels()
+            self.assertEqual(initial[:2048], initial[2048:4096])
+            app.slider.set_value(30)
+            self.assertGreater(sum(pixels()[3::4]), sum(initial[3::4]))
             app.enabled.set_active(False)
             self.assertFalse(layer.get_visible())
             for texture in module["PAPERS"]:
