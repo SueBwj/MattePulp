@@ -81,7 +81,7 @@
 
 ### Linux（实验性）
 
-使用 Rust stable 编译资源，运行时需要 Python 3.9+、GTK 3、PyGObject 和 Pycairo。Ubuntu 可安装 `python3-gi python3-gi-cairo gir1.2-gtk-3.0`。在启用合成的 X11 桌面运行。Wayland 还需合成器支持 layer-shell 并安装 `gir1.2-gtklayershell-0.1`。不支持透明覆盖时会禁用控件，仍可使用试纸间和 Chrome 扩展。
+使用 Rust stable 编译资源，运行时需要 Python 3.9+、GTK 3、PyGObject 和 Pycairo。Ubuntu 可安装 `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme`。在启用合成的 X11 桌面运行。Wayland 还需合成器支持 layer-shell 并安装 `gir1.2-gtklayershell-0.1`。不支持透明覆盖时会禁用控件，仍可使用试纸间和 Chrome 扩展。
 
 ```sh
 ./build-linux.sh

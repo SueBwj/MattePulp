@@ -27,7 +27,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi python3-gi-cairo python3-pil gir1.2-gtk-3.0 xvfb xauth xcompmgr dbus-x11 at-spi2-core
+          sudo apt-get install -y python3-gi python3-gi-cairo python3-pil gir1.2-gtk-3.0 \
+            xvfb xauth xcompmgr dbus-x11 at-spi2-core librsvg2-common shared-mime-info adwaita-icon-theme
           echo MATTEPULP_PYTHON=/usr/bin/python3 >> "$GITHUB_ENV"
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -76,4 +77,4 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           ./build-linux.sh
-          xvfb-run -a dbus-run-session -- sh -c 'xcompmgr -a & exec /usr/bin/python3 tests/linux.py'
+          xvfb-run -a dbus-run-session -- sh -c 'xcompmgr -a & exec env G_DEBUG=fatal-warnings /usr/bin/python3 tests/linux.py'
