@@ -1068,19 +1068,25 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   ) {
     let panel = view.slider.window as! IntensityPanel
     dispatchKey(keyCode, characters: characters, to: panel)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+    func checkStep(_ attempts: Int) {
+      if view.percent != target && attempts > 0 {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { checkStep(attempts - 1) }
+        return
+      }
       require(
         view.percent == target && self.controller.settings.intensity == target
           && self.controller.previewIntensity == nil
           && view.percentLabel.stringValue == "\(target)%"
           && view.slider.accessibilityValueDescription() == "\(target)%"
           && self.currentOverlayIntensity() == target,
-        "keyboard step adjusts one point and synchronizes readout and overlay")
+        "keyboard step to \(target) failed: value=\(view.percent), key=\(panel.isKeyWindow), visible=\(panel.isVisible), slider=\(panel.firstResponder === view.slider)"
+      )
       let persisted = try? Settings.load(from: self.controller.settingsURL)
       require(
         persisted == self.controller.settings, "each keyboard adjustment is saved on commit")
       done()
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { checkStep(30) }
   }
 
   func exerciseAccessibility(_ view: IntensitySliderView) {
@@ -1587,6 +1593,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       )
       let process = Process()
       process.executableURL = scratch.appendingPathComponent("foreground-fixture")
+      process.arguments = [scratch.appendingPathComponent("foreground-ready").path]
       process.currentDirectoryURL = scratch
       try process.run()
       foregroundFixture = process
@@ -1628,13 +1635,19 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           self.controller.overlays.allSatisfy { $0.isVisible == expected }
         } ?? true
       let foregroundMatches = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-      if foregroundMatches && visibilityMatches {
+      let fixtureReady =
+        self.foregroundFixture?.processIdentifier != pid
+        || FileManager.default.fileExists(
+          atPath: self.scratch.appendingPathComponent("foreground-ready").path)
+      if foregroundMatches && visibilityMatches && fixtureReady {
         action()
       } else if attempts == 0 {
         let reason =
           foregroundSessionFailure()
-          ?? (foregroundMatches
-            ? "overlay visibility did not update" : "expected process did not become frontmost")
+          ?? (!fixtureReady
+            ? "fixture did not establish key focus"
+            : (foregroundMatches
+              ? "overlay visibility did not update" : "expected process did not become frontmost"))
         require(false, "could not \(phase): \(reason)")
       } else {
         self.awaitForeground(

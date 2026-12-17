@@ -13,8 +13,25 @@ final class ForegroundFixtureDelegate: NSObject, NSApplicationDelegate {
     window.makeKeyAndOrderFront(nil)
     self.window = window
     NSApp.activate(ignoringOtherApps: true)
+    DispatchQueue.main.async { self.signalReady() }
     // A failed parent test cannot leave this task-owned fixture running indefinitely.
     DispatchQueue.main.asyncAfter(deadline: .now() + 15) { NSApp.terminate(nil) }
+  }
+
+  // The process can be reported as frontmost before AppKit has focused its
+  // window. Let the parent open the nonactivating panel only after both events.
+  func signalReady() {
+    guard NSApp.isActive, window?.isKeyWindow == true else {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.signalReady() }
+      return
+    }
+    let marker = URL(fileURLWithPath: CommandLine.arguments[1])
+    do {
+      try Data().write(to: marker, options: .atomic)
+    } catch {
+      fputs("Could not mark foreground fixture ready.\n", stderr)
+      exit(1)
+    }
   }
 }
 
