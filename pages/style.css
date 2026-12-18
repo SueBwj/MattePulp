@@ -135,7 +135,7 @@ section > p:last-of-type { margin-bottom: 16px }
 .version { display: grid; align-items: center; gap: 12px; grid-template-columns: 16% minmax(0, 1fr) 28%; border-top: 1px solid var(--line); padding: 10px 0 }
 h3 { font: 650 15px/1.45 var(--sans) }
 .version div { text-align: right }
-.version a { padding: 4px 2px; text-decoration: underline; text-underline-offset: 3px }
+.version a { padding: 4px 2px; scroll-margin-block: 12px; text-decoration: underline; text-underline-offset: 3px }
 .version small { display: block; font-size: 12px }
 footer { border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 12px; padding-top: 6px }
 footer a { padding: 3px 0; font-size: 13px }
