@@ -30,6 +30,20 @@ python3 -m zipfile -e upload.zip extension
 MATTEPULP_HEADLESS=1 node ../../tests/windows-chrome/extension.mjs "$CHROME" evidence ../MattePulp.html
 ```
 
+## GitHub Pages showcase
+
+Build with Node.js 22+ and run the browser journey with the path to Chrome:
+
+```sh
+node pages/build.mjs
+CHROME="/path/to/chrome" node --test tests/pages.test.mjs
+python3 -m http.server 8000 --bind 127.0.0.1 --directory target/pages
+```
+
+Open `http://127.0.0.1:8000/MattePulp/`. Drag the divider and change intensity with the mouse, touch and arrow keys. Switch languages and check the dark sample and download links at desktop and phone widths. The automated journey compares rendered pixels with the extension assets, checks the release guidance and exercises unavailable textures and disabled JavaScript.
+
+The GitHub Pages workflow checks pull requests without publishing. Before a release, review the latest public assets and their tags against `pages/build.mjs`, the version descriptions and the compatibility rules in `pages/preview.js`. Run `node pages/build.mjs --verify-releases` to compare the listed attachments and prerelease flags with GitHub. For publication, select GitHub Actions as the Pages source and manually run the workflow from `main`. Only `target/pages/MattePulp/` is published, not the offline studio or settings. Check the returned URL, preview and links after deployment.
+
 ## Generate the four fiber maps and extension assets
 
 The generator uses seeded noise, wrapped fibers and directional relief. The four original recipes remain in Rust. Run the following from the root when changing the fiber recipes. The pixel test decodes all eight extension PNGs and compares every channel against the exported native reference at 30%. Chrome and Linux scale this base tile at draw time. macOS and Windows generate each strength separately, so rounding at intermediate strengths can differ.

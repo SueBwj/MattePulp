@@ -1,0 +1,54 @@
+name: GitHub Pages
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pages.yml
+      - pages/**
+      - tests/pages*.mjs
+      - extension/icon-128.png
+      - extension/texture*.js
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Actions expressions ignore case; a failed exact check must also block the dependent deploy job.
+      - name: Require the exact publication branch
+        if: github.event_name == 'workflow_dispatch'
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the static site
+        run: node pages/build.mjs ${{ github.event_name == 'workflow_dispatch' && '--verify-releases' || '' }}
+      - name: Check the site under its repository path
+        run: CHROME="$(command -v google-chrome)" node --test tests/pages.test.mjs
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          path: target/pages/MattePulp
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency: github-pages
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
