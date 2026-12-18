@@ -51,26 +51,37 @@ test('compare source papers, choose a release and reach it even without the prev
       const slider = document.querySelector('#intensity'); slider.value = ${value};
       slider.dispatchEvent(new Event('input'));
     })()`);
-    await strength(30);
-    for (const {id, png} of TEXTURES) {
-      await select(id);
-      const file = Buffer.from(png, 'base64');
+    function reference(id) {
+      const file = Buffer.from(TEXTURES.find(p => p.id === id).png, 'base64');
       const rows = inflateSync(file.subarray(41, 41 + file.readUInt32BE(33)));
-      const observed = await sample();
-      for (const [i, [x, y]] of points.entries()) {
+      return points.map(([x, y]) => {
         const offset = y * 2049 + 1 + (x % 512) * 4;
-        const a = rows[offset + 3];
-        assert.equal(observed[i][3], a, id);
-        for (let c = 0; c < 3; c++) assert(Math.abs(observed[i][c] - rows[offset + c]) * a / 255 <= 1, id);
+        return rows.subarray(offset, offset + 4);
+      });
+    }
+    async function checkTile(id, tone = 'Original') {
+      const shifts = {Original: [0, 0, 0], LightWarm: [14, 3, -18], WarmPaper: [30, 6, -38]};
+      const observed = await sample();
+      for (const [i, pixel] of reference(id).entries()) {
+        assert.equal(observed[i][3], pixel[3], `${id} ${tone} alpha at ${points[i]}`);
+        for (const [channel, shift] of shifts[tone].entries()) {
+          const expected = Math.min(255, Math.max(0, pixel[channel] + shift));
+          assert(Math.abs(observed[i][channel] - expected) * pixel[3] / 255 <= 1,
+            `${id} ${tone} channel ${channel} at ${points[i]}`);
+        }
       }
     }
-    const original = await sample();
-    for (const [id, blue] of [['LightWarm', 18], ['WarmPaper', 38]]) {
+    await strength(30);
+    for (const {id} of TEXTURES) {
       await select(id);
-      const toned = await sample();
-      assert(toned.some((pixel, i) => original[i][2] - pixel[2] >= blue - 4), id);
+      await checkTile(id);
     }
-    const full = await sample();
+    await select('Mulberry');
+    for (const tone of ['LightWarm', 'WarmPaper']) {
+      await select(tone);
+      await checkTile('Mulberry', tone);
+    }
+    const full = reference('Mulberry');
     for (let value = 15; value <= 30; value++) {
       await strength(value);
       const actual = await sample();
@@ -91,9 +102,27 @@ test('compare source papers, choose a release and reach it even without the prev
       assert.equal(await evaluate('document.documentElement.scrollWidth'), 390);
       await click('#language');
     }
-    await evaluate(`['RicePaper', 'Parchment', 'CottonRag'].forEach(id => document.querySelector('[value=' + id + ']').click())`);
+    await select('Original');
+    // All clicks precede completion. Release real decodes in order so
+    // a stale first result would populate the pattern cache for the last click.
+    await evaluate(`(async () => {
+      const decode = HTMLImageElement.prototype.decode;
+      const pending = [];
+      HTMLImageElement.prototype.decode = function () {
+        const ordered = Promise.all([...pending, decode.call(this)]);
+        pending.push(ordered);
+        return ordered;
+      };
+      try {
+        for (const id of ['RicePaper', 'Parchment', 'CottonRag']) document.querySelector('[value=' + id + ']').click();
+        await Promise.all(pending);
+      } finally {
+        HTMLImageElement.prototype.decode = decode;
+      }
+    })()`);
     await ready();
     assert.match(await evaluate('document.querySelector("#summary").innerText'), /Cotton Rag/);
+    await checkTile('CottonRag');
     await click('.get');
     assert.equal(await evaluate('document.activeElement.id'), 'versions');
     await call('Emulation.setScriptExecutionDisabled', {value: true});
