@@ -129,7 +129,7 @@ output { color: var(--green); font-variant-numeric: tabular-nums }
 .tones [aria-pressed=true] { font-weight: 650; background: white; border-color: var(--green) }
 #fit { margin-top: 10px; font-size: 13px; font-weight: 500; color: var(--green) }
 section { margin-top: 22px; padding: 20px 0 0; border-top: 1px solid var(--line) }
-section h2 { font: 600 23px/1.4 var(--serif); margin-bottom: 8px }
+section h2 { font: 600 23px/1.4 var(--serif); margin-bottom: 8px; scroll-margin-top: 12px }
 section p { font-size: 14px; line-height: 1.65; text-wrap: pretty }
 section > p:last-of-type { margin-bottom: 16px }
 .version { display: grid; align-items: center; gap: 12px; grid-template-columns: 16% minmax(0, 1fr) 28%; border-top: 1px solid var(--line); padding: 10px 0 }
