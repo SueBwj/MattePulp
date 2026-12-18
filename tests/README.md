@@ -6,20 +6,20 @@ Run from the repository root with Rust stable, Node.js 22+, Python 3.9+ and Git.
 cargo fmt -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
-./build-linux.sh
+python3 tests/package/test_linux_archive.py
 node --test tests/paper.test.mjs
 npm --prefix extension test
 node studio/build.mjs
 ```
 
-The Linux archive contains a Python/GTK launcher and little-endian BGRA assets. The asset build also works on macOS. On Windows replace the shell build step with `cargo run --release --locked --bin export_textures -- target/linux/Textures --base-tones`. On non-Windows systems Cargo omits the Win32 backend and process tests. A Windows target check on a Mac does not launch Windows.
+The Linux archive contains a Python/GTK launcher and little-endian BGRA assets. The archive test builds on Linux and macOS. It seeds a reused output directory with unrelated files, checks they stay out of the archive, and verifies the launcher, license, icon and all 24 tiles. On Windows replace the Linux archive test with `cargo run --release --locked --bin export_textures -- target/linux/Textures --base-tones`. On non-Windows systems Cargo omits the Win32 backend and process tests. A Windows target check on a Mac does not launch Windows.
 
 | Surface | Additional verification |
 | --- | --- |
 | Windows | Run `./build-release.ps1`. Highlight a paper, tone and intensity in turn. Verify each preview is independent, Esc restores the saved paper and clicking 17% survives a restart. Check clicks pass through on a second monitor. |
 | macOS | Build into a fresh directory with `./build-macos.sh target/mac`. Run `./test-macos.sh target/mac` from an unlocked desktop. CI uses `--fixtures-only`. See [AppKit test coverage](../macos/README.md). |
 | Linux | With Ubuntu packages `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme xvfb xauth xcompmgr dbus-x11 at-spi2-core`, run `xvfb-run -a dbus-run-session -- sh -c 'xcompmgr -a & exec env G_DEBUG=fatal-warnings /usr/bin/python3 tests/linux.py'`. Xvfb covers X11. Separately verify a layer-shell Wayland session, real click-through, mixed DPI and monitor hot-plug. |
-| Studio | Open `target/MattePulp.html` directly. Compare light and dark reading, reload, then import a copy of settings with exclusions and scheduling. Export and compare all non-paper fields. Invalid imports should leave the last valid state intact. |
+| Studio | Pass `target/MattePulp.html` to the Chrome journey below. It tests paper selection, all 16 opacity steps, tone shifts, dark and split modes, reload, mobile layout, legacy file import, invalid-file rollback, reset and the downloaded JSON including unknown fields. Review paper appearance at normal reading distance separately. |
 | Chrome | Use the command below with a recent Chrome executable. It opens an isolated profile, starts a loopback fixture server, renders the unpacked ZIP, and saves synthetic screenshots. The final HTML argument enables studio checks. |
 
 ```sh

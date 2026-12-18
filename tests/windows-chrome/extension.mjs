@@ -452,6 +452,110 @@ async function cspFixture(strict, extensionId, worker) {
   }
 }
 
+async function checkStudioPixels(page) {
+  const {strengths, tones, hidden, restored} = await evalIn(page, `(() => {
+    const canvas = document.querySelector('#paper');
+    const range = document.querySelector('#intensity');
+    const context = canvas.getContext('2d');
+    function sample() {
+      const data = context.getImageData(0, 0, 64, 64).data;
+      let alpha = 0, warmth = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        alpha += data[i+3];
+        warmth += data[i] - data[i+2];
+      }
+      return {alpha, warmth};
+    }
+    document.querySelector('[value=none]').click();
+    const hidden = getComputedStyle(canvas).display === 'none';
+    const strengths = [];
+    for (let n = 15; n <= 30; n++) {
+      range.value = n;
+      range.dispatchEvent(new Event('input'));
+      strengths.push(sample().alpha);
+    }
+    const tones = ['Original', 'LightWarm', 'WarmPaper'].map(value => {
+      document.querySelector('#tone [value=' + value + ']').click();
+      return sample();
+    });
+    return {strengths, tones, hidden, restored: !canvas.hidden && canvas.style.clipPath === 'none'};
+  })()`);
+  assert(hidden && restored, 'Changing strength must leave original-only mode');
+  assert(strengths.every((a, i) => a > (strengths[i-1] ?? 0)), 'All 16 strengths must increase opacity');
+  assert(tones.every(({alpha}) => alpha === strengths.at(-1)), 'Changing tone must preserve opacity');
+  assert(tones[0].warmth < tones[1].warmth && tones[1].warmth < tones[2].warmth,
+    'Each warmer tone must increase red relative to blue');
+}
+
+async function checkStudioSettings(page) {
+  const {root} = await page.call('DOM.getDocument');
+  const {nodeId} = await page.call('DOM.querySelector', {nodeId: root.nodeId, selector: '#file'});
+  const input = join(profile, 'import.json');
+  const state = () => evalIn(page, `[
+    document.querySelector('#cards [aria-pressed=true]').value,
+    document.querySelector('#tone [aria-pressed=true]').value,
+    Number(document.querySelector('#intensity').value),
+    JSON.parse(localStorage.getItem('MattePulp.paper'))
+  ]`);
+  async function load(contents) {
+    await writeFile(input, contents);
+    await evalIn(page, "document.querySelector('#note').textContent = ''");
+    await page.call('DOM.setFileInputFiles', {nodeId, files: [input]});
+    await waitPopupCondition(page,
+      "document.querySelector('#file').files.length === 0 && document.querySelector('#note').textContent",
+      'Read and clear the selected settings file');
+  }
+
+  // Older desktop settings omit tone. Only the three paper preferences belong in browser storage.
+  const original = {texture: 'RicePaper', intensity: 15, enabled: false, exclusions: ['reader.exe'],
+    schedule: {timed: true, start: '22:30', end: '06:00'}, future: {label: '保留', values: [null, 0]}};
+  await load(JSON.stringify(original));
+  const imported = await state();
+  assert.deepEqual(imported, ['RicePaper', 'Original', 15, {texture:'RicePaper', tone:'Original', intensity:15}]);
+
+  const other = {texture: 'CottonRag', intensity: 20, tone: 'LightWarm'};
+  for (const [reason, contents] of [
+    ['syntax', '{'], ['array', '[]'], ['oversize', JSON.stringify(other).padEnd(1024*1024+1)],
+    ...[{intensity:14}, {intensity:31}, {intensity:15.5}, {intensity:'17'}, {texture:'Unknown'}, {tone:'toString'}]
+      .map(fields => [JSON.stringify(fields), JSON.stringify({...other, ...fields})]),
+  ]) {
+    await load(contents);
+    assert.deepEqual(await state(), imported, 'Invalid import changed preferences: ' + reason);
+  }
+
+  const edited = {texture:'BambooLaid', tone:'WarmPaper', intensity:30};
+  await evalIn(page, `(() => {
+    document.querySelector('[value=BambooLaid]').click();
+    document.querySelector('[value=WarmPaper]').click();
+    const range = document.querySelector('#intensity');
+    range.value = 30;
+    range.dispatchEvent(new Event('input'));
+  })()`);
+  assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 30, edited]);
+  const downloadPath = await mkdtemp(join(profile, 'export-'));
+  await browser.call('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath});
+  try {
+    await evalIn(page, "document.querySelector('#save').click()");
+    const output = join(downloadPath, 'settings.json');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), {...original, ...edited});
+        break;
+      } catch (error) {
+        if (error.code !== 'ENOENT' || attempt >= 200) throw error;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+  } finally {
+    await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
+  }
+
+  await evalIn(page, "document.querySelector('#reset').click()");
+  assert.deepEqual(await state(), ['ClassicMatte', 'Original', 20,
+    {texture:'ClassicMatte', tone:'Original', intensity:20}]);
+  console.log('Studio settings import, invalid-file rollback, local storage, download and reset passed.');
+}
+
 async function checkStudio(path) {
   const {page, id} = await pageFor(pathToFileURL(resolve(path)).href);
   try {
@@ -480,6 +584,8 @@ async function checkStudio(path) {
     assert.deepEqual(await evalIn(page, `[document.querySelector('#cards [aria-pressed=true]').value,
       document.querySelector('#tone [aria-pressed=true]').value, document.querySelector('#intensity').value]`),
       ['Mulberry', 'LightWarm', '17']);
+    await checkStudioPixels(page);
+    await checkStudioSettings(page);
     await page.call('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 2, mobile: true});
     assert(await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
   } finally {

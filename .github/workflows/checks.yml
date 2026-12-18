@@ -76,5 +76,5 @@ jobs:
       - name: Linux desktop bundle and composited X11 smoke test
         if: runner.os == 'Linux'
         run: |
-          ./build-linux.sh
+          /usr/bin/python3 tests/package/test_linux_archive.py
           xvfb-run -a dbus-run-session -- sh -c 'xcompmgr -a & exec env G_DEBUG=fatal-warnings /usr/bin/python3 tests/linux.py'
