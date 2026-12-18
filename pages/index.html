@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="MattePulp 柔纸 · 在线对比八款纸纹，为桌面或 Chrome 标签页挑选纸张、色调与强度。Try paper textures for your screen.">
+  <title>MattePulp · 柔纸</title>
+  <link rel="icon" href="logo.png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="preview.js"></script>
+</head>
+<body>
+  <header class="row">
+    <div class="brand"><img src="logo.png" width="48" height="48" alt="">MattePulp <small>柔纸</small></div>
+    <div class="row">
+      <button id="language" lang="en" hidden>English</button>
+      <a class="get" href="#versions" data-en="Get MattePulp ↓">获取柔纸 ↓</a>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <h1 data-en="Make your screen read like matte paper.">让屏幕的光，柔和一点。</h1>
+      <p data-en="Add paper grain to your desktop or a single Chrome tab. Keep clicking, typing and scrolling as usual.">给整个桌面或单个 Chrome 标签页铺一层纸纹，照常点击、打字和滚动。</p>
+    </div>
+    <div class="preview" hidden>
+      <div>
+        <article id="sheet">
+          <div class="row folio"><span id="original" data-en="Original">原屏</span><span id="summary"></span></div>
+          <h2 data-en="Mountains on paper">山色入纸</h2>
+          <div class="ridge">
+            <svg id="hills" viewBox="0 0 600 146" aria-hidden="true">
+              <circle cx="410" cy="42" r="24" fill="#c67749"/>
+            </svg>
+            <input id="split" type="range" min="0" max="100" value="50" aria-label="原屏占比" hidden>
+            <span class="handle" aria-hidden="true">
+              <svg viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3L3 7l4 4m6-8 4 4-4 4"/></svg>
+            </span>
+          </div>
+          <p data-en="As the mist lifts, the pines come into view. Light falls across the page, scattering through its fine fibres like a dusting of snow.">清晨的雾退到山腰，远处的松林才露出轮廓。窗边摊开一张纸，光从细小的纤维间散开，像一层薄薄的雪。</p>
+          <p data-en="A breeze stirs the bamboo blind. The shadows pause between the lines, then move on.">风吹过竹帘，深浅不一的影子落在字里行间，停了一会儿，又慢慢移开。</p>
+          <canvas id="paper" aria-hidden="true" hidden></canvas>
+        </article>
+        <div class="row caption">
+          <span id="hint" role="status"></span>
+          <button id="dark" aria-pressed="false" data-en="Dark sample">深色阅读</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="row">
+          <h2 id="papers" data-en="Paper">纸张纹理</h2>
+          <span class="minor" data-en="8 in source · 4 in downloads">源码版 8 款 · 下载包 4 款</span>
+        </div>
+        <div class="choices" role="group" aria-labelledby="papers"><!-- papers --></div>
+        <div class="row">
+          <label for="intensity" data-en="Intensity">纸纹强度</label>
+          <output for="intensity">24%</output>
+        </div>
+        <input id="intensity" type="range" min="15" max="30" step="1" value="24">
+        <div class="row ends"><span>15%</span><span>30%</span></div>
+        <h2 id="tone" data-en="Tone">色调</h2>
+        <div class="tones" role="group" aria-labelledby="tone">
+          <button value="Original" data-en="Original">原色</button>
+          <button value="LightWarm" aria-pressed="true" data-en="Light warm">浅暖</button>
+          <button value="WarmPaper" data-en="Warm">暖纸</button>
+        </div>
+        <p id="fit" role="status"></p>
+      </div>
+    </div>
+    <section aria-labelledby="versions">
+      <h2 id="versions" tabindex="-1" data-en="Which version is right for you?">选一个适合你的版本</h2>
+      <p data-en="All three downloads include Classic Matte, Whisper Weave, Sunbaked Parchment and Vellum Mist in the original tone.">三个下载包均提供经典哑光、织物纹理、羊皮纸和薄纱雾面，仅原色。</p>
+      <p data-en="Build Windows or macOS from source for all 8 papers, 3 tones, snoozing, app exclusions, launch at login, daily schedules and sunset rules.">Windows 和 macOS 源码版有 8 款纸纹、3 种色调，支持打盹、排除前台应用、登录启动、每日定时和日落自动开启。</p>
+      <div class="version">
+        <h3>Windows <small>x64</small></h3>
+        <p data-en="Source: highlight a tray menu option to preview it. Press Esc to cancel.">源码版：在托盘菜单高亮选项即可预览，按 Esc 取消。</p>
+        <div>{{windows}}<small data-en="4 levels: 15, 20, 25, 30%">4 档强度：15、20、25、30%</small></div>
+      </div>
+      <div class="version">
+        <h3>macOS <small>Apple Silicon</small></h3>
+        <p data-en="Source: open Paper Settings from the menu bar to change paper, tone and intensity.">源码版：从菜单栏打开「纸纹设置」，选纸、调色和拖动强度滑杆。</p>
+        <div>{{mac}}<small data-en="Preview · 4 levels · not notarized">预发布 · 4 档强度 · 未公证</small></div>
+      </div>
+      <div class="version">
+        <h3>Chrome <small data-en="Desktop extension">桌面扩展</small></h3>
+        <p data-en="Extract the ZIP and load it in Developer mode. Turn it on per tab without the desktop app. Preferences stay local. The source build offers 8 original-tone papers and restores the layer after navigation only with permission.">解压后用开发者模式手动加载。按标签页开启，无需桌面端，偏好留在本机。源码版有 8 款原色纸纹，并可在导航后恢复纸层，前提是 Chrome 仍允许访问。</p>
+        <div>{{chrome}}<small data-en="Preview · 16 levels">预发布 · 16 档强度</small></div>
+      </div>
+      <div class="version">
+        <h3>Linux <small data-en="Experimental">实验版</small></h3>
+        <p data-en="Adjust paper, tone and intensity live on composited X11 or Wayland with layer-shell. No scheduling.">在设置窗口实时调节纸纹、色调和强度。需开启合成的 X11 或支持 layer-shell 的 Wayland，不含定时功能。</p>
+        <div><a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md#源码构建" data-anchor="building-from-source" data-en="Build from source ↗">从源码构建 ↗</a></div>
+      </div>
+      <div class="version">
+        <h3 data-en="Offline studio">离线试纸间</h3>
+        <p data-en="Edit the sample and import or export desktop settings in a local HTML file. Chinese UI, no automatic sync.">在本地 HTML 中编辑样文，导入或导出桌面设置，不自动同步。</p>
+        <div><a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md#离线试纸间" data-anchor="offline-paper-studio" data-en="Build the studio ↗">生成离线页 ↗</a></div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md#windows" data-anchor="windows" data-en="Build the desktop app ↗">构建桌面版 ↗</a>
+    <a href="https://github.com/SueBwj/MattePulp">GitHub ↗</a>
+    <a href="https://github.com/SueBwj/MattePulp/blob/main/PRIVACY.md" data-en="Extension privacy ↗">扩展隐私政策 ↗</a>
+  </footer>
+</body>
+</html>
