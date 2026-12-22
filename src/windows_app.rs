@@ -1,3 +1,6 @@
+mod paper;
+mod picker;
+
 use crate::{
     exclusion, instance, locale, login_item, overlay, schedule_clock, schedule_window, settings,
     texture, tray,
@@ -22,6 +25,7 @@ use texture::{generate_tile, TextureKind, KINDS};
 
 pub const ID_TOGGLE: u16 = 1001;
 pub const ID_EXIT: u16 = 1002;
+pub const ID_PICKER: u16 = 1003;
 pub const ID_TEX_BASE: u16 = 1100; // 1100..1107
 pub const ID_INT_BASE: u16 = 1200; // 1200..1215
 pub const ID_SNOOZE_5: u16 = 1301;
@@ -319,6 +323,18 @@ fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
         ID_EXIT => unsafe {
             let _ = DestroyWindow(hwnd);
         },
+        ID_PICKER => {
+            let (language, index) = APP.with(|app| {
+                let app = app.borrow();
+                (
+                    locale::effective_language(app.settings.language),
+                    tex_idx(app.settings.texture),
+                )
+            });
+            if let Err(error) = unsafe { picker::open(hwnd, language, index) } {
+                eprintln!("open paper picker failed: {error}");
+            }
+        }
         ID_LOGIN_ENABLE | ID_LOGIN_DISABLE => {
             let changed = login_item::change(cmd == ID_LOGIN_ENABLE);
             APP.with(|app| app.borrow_mut().login_change_failed = !changed);
@@ -435,6 +451,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if matches!(event, WM_RBUTTONUP | WM_LBUTTONUP | NIN_KEYSELECT) {
                 // 必须在弹菜单之前捕获前台应用（弹菜单会切前台）
                 let fg = exclusion::foreground_process_name();
+                // Only one surface may own a temporary preview at a time.
+                if let Some(dialog) = picker::handle() {
+                    SendMessageW(dialog, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
                 let login_item = login_item::status();
                 let request = APP.with(|app| {
                     let app = app.borrow();
@@ -585,8 +605,9 @@ pub(crate) fn run() -> windows::core::Result<()> {
             if status == 0 {
                 break;
             }
-            if schedule_window::handle()
-                .is_some_and(|dialog| IsDialogMessageW(dialog, &msg).as_bool())
+            if picker::translate(&msg)
+                || schedule_window::handle()
+                    .is_some_and(|dialog| IsDialogMessageW(dialog, &msg).as_bool())
             {
                 continue;
             }
