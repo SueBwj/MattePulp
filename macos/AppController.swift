@@ -14,8 +14,16 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private(set) var overlays: [Overlay] = []
   private(set) var statusItem: NSStatusItem?
   private(set) var lastError: MenuNotice?
-  /// All intensity levels of the active texture and tone, preloaded for previewing.
-  private(set) var intensityImages: [Int: CGImage] = [:]
+  /// One full-strength tile per active paper. Dragging only changes the draw alpha.
+  private(set) var paperImage: CGImage?
+  private var strength: Double {
+    if let previewIntensity { return Double(previewIntensity) / 100 }
+    return settings.opacity / Settings.baseOpacity
+  }
+
+  private func updateStrength() {
+    for overlay in overlays { (overlay.contentView as? TextureView)?.strength = strength }
+  }
   /// Intensity shown on screen but not yet persisted; nil means screen matches settings.
   private(set) var previewIntensity: Int?
   private(set) var intensityPanel: IntensityPanel?
@@ -69,7 +77,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     do { settings = try Settings.load(from: settingsURL) } catch {
       record(error, notice: .loadFailed)
     }
-    intensityImages = try textures.images(texture: settings.texture, tone: settings.tone)
+    paperImage = try textures.image(texture: settings.texture, tone: settings.tone)
     guard presentUI else { return }
     try rebuildOverlays()
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -144,13 +152,14 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   }
 
   func rebuildOverlays() throws {
-    let activeIntensity = previewIntensity ?? settings.intensity
-    guard let image = intensityImages[activeIntensity] else {
+    guard let image = paperImage else {
       throw NSError(
         domain: "SuePaper", code: 4,
-        userInfo: [NSLocalizedDescriptionKey: "No texture loaded for current intensity"])
+        userInfo: [NSLocalizedDescriptionKey: "No paper texture loaded"])
     }
-    let replacements = screensProvider().map { Overlay(screen: $0, image: image) }
+    let replacements = screensProvider().map {
+      Overlay(screen: $0, image: image, strength: strength)
+    }
     let previous = overlays
     overlays = replacements
     applyVisibility()
@@ -227,17 +236,18 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private func change(_ updated: Settings) -> Bool {
     defer { (intensityPanel?.contentView as? IntensitySliderView)?.syncPaper(settings) }
     do {
-      var images = intensityImages
+      var image = paperImage
       if updated.texture != settings.texture || updated.tone != settings.tone {
-        images = try textures.images(texture: updated.texture, tone: updated.tone)
+        image = try textures.image(texture: updated.texture, tone: updated.tone)
       }
       try updated.save(to: settingsURL)
       settings = updated
-      intensityImages = images
+      paperImage = image
       previewIntensity = nil
-      if let image = images[settings.intensity] {
+      if let image {
         for overlay in overlays { (overlay.contentView as? TextureView)?.image = image }
       }
+      updateStrength()
       (intensityPanel?.contentView as? IntensitySliderView)?.percent = settings.intensity
       lastError = nil
       refreshChrome(MenuText.resolved(saved: settings.language))
@@ -318,14 +328,12 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     panel.makeFirstResponder(view.slider)
   }
 
-  /// Live preview from the slider: swap overlay images from the preloaded levels only.
+  /// Live preview from the slider: adjust the alpha of the loaded paper.
   /// Disabled, snoozed and excluded overlays stay hidden because visibility is reapplied.
   func previewIntensity(_ value: Int) {
     guard Settings.intensityRange.contains(value) else { return }
     previewIntensity = value
-    if let image = intensityImages[value] {
-      for overlay in overlays { (overlay.contentView as? TextureView)?.image = image }
-    }
+    updateStrength()
     applyVisibility()
   }
 
@@ -345,9 +353,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       try updated.save(to: settingsURL)
       settings = updated
       lastError = nil
-      if let image = intensityImages[settings.intensity] {
-        for overlay in overlays { (overlay.contentView as? TextureView)?.image = image }
-      }
+      updateStrength()
       applyVisibility()
     } catch {
       record(error, notice: .saveFailed)
@@ -364,9 +370,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
 
   private func restorePersistedIntensity() {
     previewIntensity = nil
-    if let image = intensityImages[settings.intensity] {
-      for overlay in overlays { (overlay.contentView as? TextureView)?.image = image }
-    }
+    updateStrength()
     (intensityPanel?.contentView as? IntensitySliderView)?.percent = settings.intensity
     applyVisibility()
   }

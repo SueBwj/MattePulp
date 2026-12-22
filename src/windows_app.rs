@@ -23,7 +23,7 @@ use texture::{generate_tile, TextureKind, KINDS};
 pub const ID_TOGGLE: u16 = 1001;
 pub const ID_EXIT: u16 = 1002;
 pub const ID_TEX_BASE: u16 = 1100; // 1100..1107
-pub const ID_INT_BASE: u16 = 1200; // 1200..1215
+pub const ID_INT_BASE: u16 = 1200; // 1200..1300
 pub const ID_SNOOZE_5: u16 = 1301;
 pub const ID_SNOOZE_15: u16 = 1302;
 pub const ID_RESUME: u16 = 1303;
@@ -37,7 +37,7 @@ pub const ID_LOGIN_DISABLE: u16 = 1802;
 pub const ID_LOGIN_STATUS: u16 = 1803;
 pub const ID_LOGIN_ERROR: u16 = 1804;
 
-pub use texture::INTENSITIES;
+pub const MAX_STRENGTH: u16 = 100;
 
 const TIMER_POLL: usize = 1; // 前台应用轮询
 const TIMER_SNOOZE: usize = 2; // 打盹结束
@@ -75,13 +75,6 @@ fn tex_idx(kind: TextureKind) -> usize {
     KINDS.iter().position(|k| *k == kind).unwrap_or(0)
 }
 
-fn int_idx(intensity: u32) -> usize {
-    INTENSITIES
-        .iter()
-        .position(|v| *v == intensity)
-        .unwrap_or(5)
-}
-
 fn taskbar_created_message() -> u32 {
     static MESSAGE: OnceLock<u32> = OnceLock::new();
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
@@ -116,7 +109,7 @@ fn foreground_is_excluded(exclusions: &[String], foreground: Option<&str>) -> bo
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Paper {
     texture: TextureKind,
-    intensity: u32,
+    opacity_tenths: u32,
     tone: Tone,
 }
 
@@ -124,19 +117,23 @@ impl From<&Settings> for Paper {
     fn from(settings: &Settings) -> Self {
         Self {
             texture: settings.texture,
-            intensity: settings.intensity,
+            opacity_tenths: settings.opacity_tenths,
             tone: settings.tone,
         }
     }
 }
 
 impl Paper {
+    fn alpha(self) -> u8 {
+        ((self.opacity_tenths * 255 + 150) / 300) as u8
+    }
+
     fn select(mut self, command: u16) -> Option<Self> {
         let choice = |base| usize::from(command.wrapping_sub(base));
         if let Some(&texture) = KINDS.get(choice(ID_TEX_BASE)) {
             self.texture = texture;
-        } else if let Some(&intensity) = INTENSITIES.get(choice(ID_INT_BASE)) {
-            self.intensity = intensity;
+        } else if (ID_INT_BASE..=ID_INT_BASE + MAX_STRENGTH).contains(&command) {
+            self.opacity_tenths = u32::from(command - ID_INT_BASE) * 3;
         } else if let Some(&tone) = Tone::ALL.get(choice(ID_TONE_BASE)) {
             self.tone = tone;
         } else {
@@ -149,7 +146,7 @@ impl Paper {
 // Highlighting a tray choice previews it. Only the returned command writes settings.
 // Each highlight starts from the committed paper, even when switching submenus.
 fn show_choice(command: u16, commit: bool) {
-    let changed = APP.with(|app| {
+    let (before, after) = APP.with(|app| {
         let mut app = app.borrow_mut();
         let saved = Paper::from(&app.settings);
         let before = app.preview.unwrap_or(saved);
@@ -159,7 +156,7 @@ fn show_choice(command: u16, commit: bool) {
             if let Some(paper) = next {
                 if let Err(error) =
                     app.settings
-                        .change_paper(paper.texture, paper.intensity, paper.tone)
+                        .change_paper(paper.texture, paper.opacity_tenths, paper.tone)
                 {
                     eprintln!("save paper failed: {error}");
                 }
@@ -167,20 +164,25 @@ fn show_choice(command: u16, commit: bool) {
         } else {
             app.preview = next.filter(|paper| *paper != saved);
         }
-        before != app.preview.unwrap_or_else(|| Paper::from(&app.settings))
+        (
+            before,
+            app.preview.unwrap_or_else(|| Paper::from(&app.settings)),
+        )
     });
-    if changed {
-        refresh_textures();
+    if before != after {
+        refresh_textures(before.texture != after.texture || before.tone != after.tone);
     }
 }
 
-/// 重新生成纹理并应用到所有覆盖窗口
-fn refresh_textures() {
+/// Strength-only previews reuse the same tile and change the window blend alpha.
+fn refresh_textures(rebuild_tile: bool) {
     APP.with(|app| {
         let mut app = app.borrow_mut();
         let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
-        app.texture_tile = generate_tile(paper.texture, paper.intensity);
-        paper.tone.apply(&mut app.texture_tile);
+        if rebuild_tile || app.texture_tile.is_empty() {
+            app.texture_tile = generate_tile(paper.texture, 30);
+            paper.tone.apply(&mut app.texture_tile);
+        }
         let App {
             overlays,
             texture_tile,
@@ -188,7 +190,7 @@ fn refresh_textures() {
         } = &*app;
         unsafe {
             for overlay in overlays {
-                if let Err(error) = overlay::apply_texture(overlay, texture_tile) {
+                if let Err(error) = overlay::apply_texture(overlay, texture_tile, paper.alpha()) {
                     eprintln!("apply overlay texture failed: {error}");
                 }
             }
@@ -266,8 +268,9 @@ fn rebuild_overlays() {
         Ok(mut new_overlays) => {
             let prepared = APP.with(|app| {
                 let app = app.borrow();
+                let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
                 new_overlays.iter().try_for_each(|new_overlay| unsafe {
-                    overlay::apply_texture(new_overlay, &app.texture_tile)
+                    overlay::apply_texture(new_overlay, &app.texture_tile, paper.alpha())
                 })
             });
             if let Err(error) = prepared {
@@ -442,7 +445,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         language: locale::effective_language(app.settings.language),
                         enabled: app.settings.enabled,
                         texture_index: tex_idx(app.settings.texture),
-                        intensity_index: int_idx(app.settings.intensity),
+                        intensity_index: ((app.settings.opacity_tenths + 1) / 3) as usize,
                         tone: app.settings.tone,
                         foreground: fg.as_deref(),
                         snoozed: app.snoozed,
@@ -551,7 +554,7 @@ pub(crate) fn run() -> windows::core::Result<()> {
             }
         };
         APP.with(|app| app.borrow_mut().overlays = overlays);
-        refresh_textures();
+        refresh_textures(true);
         poll_exclusion();
 
         let hook = SetWinEventHook(
@@ -606,11 +609,11 @@ mod tests {
         let saved = APP.with(|app| app.borrow().settings.clone());
         show_choice(ID_TEX_BASE + 7, false);
         APP.with(|app| assert_eq!(app.borrow().preview.unwrap().texture, TextureKind::Mulberry));
-        show_choice(ID_INT_BASE + 2, false);
+        show_choice(ID_INT_BASE, false);
         APP.with(|app| {
             let preview = app.borrow().preview.unwrap();
             assert_eq!(preview.texture, saved.texture);
-            assert_eq!(preview.intensity, 17);
+            assert_eq!(preview.alpha(), 0);
         });
         show_choice(ID_TONE_BASE + 1, false);
         APP.with(|app| assert_eq!(app.borrow().preview.unwrap().tone, Tone::LightWarm));
@@ -619,16 +622,17 @@ mod tests {
             let app = app.borrow();
             assert_eq!(app.preview, None);
             assert_eq!(app.settings, saved);
-            assert_eq!(
-                app.texture_tile,
-                generate_tile(saved.texture, saved.intensity)
-            );
+            assert_eq!(app.texture_tile, generate_tile(saved.texture, 30));
         });
     }
 
     #[test]
     fn intensity_steps_stay_fixed() {
-        assert_eq!(INTENSITIES.to_vec(), (15..=30).collect::<Vec<_>>());
+        let paper = Paper::from(&Settings::default());
+        for (percent, alpha) in [(0, 0), (1, 3), (50, 128), (100, 255)] {
+            assert_eq!(paper.select(ID_INT_BASE + percent).unwrap().alpha(), alpha);
+        }
+        assert_eq!(paper.select(ID_SNOOZE_5), None);
     }
 
     #[test]

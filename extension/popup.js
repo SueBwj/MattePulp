@@ -2,7 +2,6 @@ import {
   DEFAULT_INTENSITY,
   DEFAULT_TEXTURE,
   MAX_INTENSITY,
-  MIN_INTENSITY,
   TEXTURES,
   isValidIntensity,
   isValidTextureId,
@@ -13,8 +12,9 @@ const NOTICE_SAVE_FAILED = '未能保存偏好，已恢复原状态';
 const NOTICE_APPLY_FAILED = '未能更新当前网页纸层';
 const NOTICE_LOAD_FAILED = '未能读取已存偏好，已使用默认设置';
 
-function fillPercent(intensity) {
-  return `${((intensity - MIN_INTENSITY) / (MAX_INTENSITY - MIN_INTENSITY)) * 100}%`;
+// Settings store actual opacity. The control shows a fraction of the strongest paper.
+function sliderIntensity(slider) {
+  return Number(slider.value) * MAX_INTENSITY / 100;
 }
 
 async function paintSwatches(root) {
@@ -113,10 +113,11 @@ export function initPopup(root = document, api = chrome) {
     }
 
     slider.disabled = disabled;
-    slider.value = String(state.intensity);
-    slider.setAttribute('aria-valuetext', `${state.intensity}%`);
-    slider.style.setProperty('--fill-pct', fillPercent(state.intensity));
-    intensityValue.textContent = `${state.intensity}%`;
+    const percent = Math.round(state.intensity * 100 / MAX_INTENSITY);
+    slider.value = String(percent);
+    slider.setAttribute('aria-valuetext', `${percent}%`);
+    slider.style.setProperty('--fill-pct', `${percent}%`);
+    intensityValue.textContent = `${percent}%`;
 
     toggleBtn.disabled = disabled;
     toggleBtn.dataset.state = state.active ? 'on' : 'off';
@@ -219,14 +220,14 @@ export function initPopup(root = document, api = chrome) {
   slider.addEventListener('pointerdown', () => {
     if (!state.ready || !state.supported) return;
     pointerDragging = true;
-    dragStartValue = Number(slider.value);
+    dragStartValue = sliderIntensity(slider);
     dragStartActive = state.active;
     dragPreviewed = false;
   });
 
   slider.addEventListener('input', () => {
     if (!state.ready || !state.supported) return;
-    const value = Number(slider.value);
+    const value = sliderIntensity(slider);
     if (!isValidIntensity(value)) return;
     if (pointerDragging) dragPreviewed = true;
     void previewIntensity(value);
@@ -236,7 +237,7 @@ export function initPopup(root = document, api = chrome) {
     if (!state.ready || !state.supported) return;
     pointerDragging = false;
     dragPreviewed = false;
-    const value = Number(slider.value);
+    const value = sliderIntensity(slider);
     if (!isValidIntensity(value)) return;
     void commitApply(state.texture, value, true);
   });
@@ -250,7 +251,7 @@ export function initPopup(root = document, api = chrome) {
       if (!pointerDragging) return;
       pointerDragging = false;
       dragPreviewed = false;
-      const current = Number(slider.value);
+      const current = sliderIntensity(slider);
       if (!wasPreviewed || !isValidIntensity(current) || current !== startValue) return;
       if (!startActive) {
         void commitApply(state.texture, current, true);

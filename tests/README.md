@@ -19,7 +19,7 @@ The Linux archive contains a Python/GTK launcher and little-endian BGRA assets. 
 | Windows | Run `./build-release.ps1`. Highlight a paper, tone and intensity in turn. Verify each preview is independent, Esc restores the saved paper and clicking 17% survives a restart. Check clicks pass through on a second monitor. |
 | macOS | Build into a fresh directory with `./build-macos.sh target/mac`. Run `./test-macos.sh target/mac` from an unlocked desktop. CI uses `--fixtures-only`. See [AppKit test coverage](../macos/README.md). |
 | Linux | With Ubuntu packages `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme xvfb xauth xcompmgr dbus-x11 at-spi2-core`, run `xvfb-run -a dbus-run-session -- sh -c 'xcompmgr -a & exec env G_DEBUG=fatal-warnings /usr/bin/python3 tests/linux.py'`. Xvfb covers X11. Separately verify a layer-shell Wayland session, real click-through, mixed DPI and monitor hot-plug. |
-| Studio | Pass `target/MattePulp.html` to the Chrome journey below. It tests paper selection, all 16 opacity steps, tone shifts, dark and split modes, reload, mobile layout, legacy file import, invalid-file rollback, reset and the downloaded JSON including unknown fields. Review paper appearance at normal reading distance separately. |
+| Studio | Pass `target/MattePulp.html` to the Chrome journey below. It tests paper selection, all 101 slider positions, tone shifts, dark and split modes, reload, mobile layout, legacy file import, invalid-file rollback, reset and the downloaded JSON including unknown fields. Review paper appearance at normal reading distance separately. |
 | Chrome | Use the command below with a recent Chrome executable. It opens an isolated profile, starts a loopback fixture server, renders the unpacked ZIP, and saves synthetic screenshots. The final HTML argument enables studio checks. |
 
 ```sh
@@ -46,7 +46,7 @@ The GitHub Pages workflow checks pull requests without publishing. Before a rele
 
 ## Generate the four fiber maps and extension assets
 
-The generator uses seeded noise, wrapped fibers and directional relief. The four original recipes remain in Rust. Run the following from the root when changing the fiber recipes. The pixel test decodes all eight extension PNGs and compares every channel against the exported native reference at 30%. Chrome and Linux scale this base tile at draw time. macOS and Windows generate each strength separately, so rounding at intermediate strengths can differ.
+The generator uses seeded noise, wrapped fibers and directional relief. The four original recipes remain in Rust. Run the following from the root when changing the fiber recipes. The pixel test decodes all eight extension PNGs and compares every channel against the exported native reference at 30%. All platforms scale the 30% base tile at draw time. The UI shows 0% to 100% strength. The `intensity` setting stores actual opacity from 0 to 30 in percent, with one decimal place when needed.
 
 ```sh
 node tools/paper.mjs

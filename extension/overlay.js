@@ -9,7 +9,7 @@ export function inspectOverlay() {
 }
 
 export function setOverlayIntensity(expectedTextureId, intensity) {
-  if (typeof intensity !== 'number' || !Number.isInteger(intensity) || intensity < 15 || intensity > 30) {
+  if (typeof intensity !== 'number' || !Number.isInteger(intensity * 10) || intensity < 0 || intensity > 30) {
     throw new RangeError('Invalid paper intensity');
   }
   const controller = globalThis.__mattepulp_overlay_controller__;
@@ -29,7 +29,7 @@ export async function applyOverlay(textureId, texturePng, intensity) {
   if (typeof textureId !== 'string' || !textureId) {
     throw new TypeError('Invalid paper texture');
   }
-  if (typeof intensity !== 'number' || !Number.isInteger(intensity) || intensity < 15 || intensity > 30) {
+  if (typeof intensity !== 'number' || !Number.isInteger(intensity * 10) || intensity < 0 || intensity > 30) {
     throw new RangeError('Invalid paper intensity');
   }
   const key = '__mattepulp_overlay_controller__';

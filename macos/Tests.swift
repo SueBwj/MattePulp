@@ -120,7 +120,7 @@ func settingsTests(_ scratch: URL) throws {
   let missing = try Settings.load(from: url)
   require(missing == Settings(), "missing settings use defaults")
   let partial = try JSONDecoder().decode(Settings.self, from: Data("{\"enabled\":false}".utf8))
-  require(!partial.enabled && partial.intensity == 20, "partial settings keep defaults")
+  require(!partial.enabled && partial.intensity == 67, "partial settings keep defaults")
   require(partial.language == nil, "old settings omit language")
   let toneBase = """
     "enabled":false,"texture":"Parchment","intensity":17,"language":"en",
@@ -129,7 +129,7 @@ func settingsTests(_ scratch: URL) throws {
   let oldTone = try JSONDecoder().decode(Settings.self, from: Data("{\(toneBase)}".utf8))
   require(
     oldTone.tone == .original && !oldTone.enabled && oldTone.texture == "Parchment"
-      && oldTone.intensity == 17 && oldTone.language == "en"
+      && oldTone.opacity == 17 && oldTone.language == "en"
       && oldTone.exclusions == ["com.example.fixture"] && oldTone.schedule.validTime,
     "old settings retain their texture, intensity, language, exclusions and schedule")
   for invalid in ["null", "[]", "42", "{}", #""Sepia""#] {
@@ -141,7 +141,7 @@ func settingsTests(_ scratch: URL) throws {
     Settings.self,
     from: Data("{\"enabled\":false,\"intensity\":15,\"language\":\"zh-Hant\"}".utf8))
   require(
-    !unknown.enabled && unknown.intensity == 15 && unknown.language == nil,
+    !unknown.enabled && unknown.intensity == 50 && unknown.language == nil,
     "unknown language does not reset settings")
   require(
     AppLanguage.resolved(saved: nil, preferred: ["zh-Hans-CN"]) == .zhHans, "simplified default")
@@ -162,31 +162,34 @@ func settingsTests(_ scratch: URL) throws {
   require(!omittedText.contains("\"language\""), "unset language is not written")
   var settings = Settings()
   settings.texture = "unknown"
-  settings.intensity = 99
+  settings.intensity = 101
   settings.exclusions = [" com.example.fixture ", "com.example.fixture", ""]
   try settings.save(to: url)
   let normalized = try Settings.load(from: url)
   require(
-    normalized.texture == "ClassicMatte" && normalized.intensity == 20, "invalid values normalized")
+    normalized.texture == "ClassicMatte" && normalized.intensity == 67, "invalid values normalized")
   require(normalized.exclusions == ["com.example.fixture"], "exclusions normalized")
-  for outOfRange in [0, 14, 31, 99] {
+  for outOfRange in [-1, 101] {
     settings.intensity = outOfRange
     settings.normalize()
-    require(settings.intensity == 20, "out-of-range intensity normalizes to default")
+    require(settings.intensity == 67, "out-of-range intensity normalizes to default")
   }
   for interior in Settings.intensityRange {
     settings.intensity = interior
     settings.normalize()
-    require(settings.intensity == interior, "one-point intensities inside 15...30 stay")
+    require(settings.intensity == interior, "one-point intensities inside 0...100 stay")
   }
   settings.intensity = 17
   try settings.save(to: url)
   let roundTrip = try Settings.load(from: url)
   require(roundTrip.intensity == 17, "interior intensity round-trips")
-  for legacy in [15, 20, 25, 30] {
-    settings.intensity = legacy
-    settings.normalize()
-    require(settings.intensity == legacy, "legacy intensity \(legacy) migrates unchanged")
+  for (opacity, percent) in [(0, 0), (5, 17), (15, 50), (20, 67), (25, 83), (30, 100)] {
+    let decoded = try JSONDecoder().decode(
+      Settings.self, from: Data("{\"intensity\":\(opacity)}".utf8))
+    require(decoded.intensity == percent, "legacy opacity maps to slider percentage")
+    try decoded.save(to: url)
+    let saved = try Settings.load(from: url)
+    require(saved.opacity == Double(opacity), "legacy opacity survives a settings save")
   }
   settings = normalized
   settings.enabled = false
@@ -223,7 +226,7 @@ func settingsTests(_ scratch: URL) throws {
 @MainActor
 func renderSyntheticSliderSnapshots(to evidence: URL) throws {
   try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
-  for intensity in [15, 17, 20, 30] {
+  for intensity in [0, 5, 50, 67, 100] {
     let view = IntensitySliderView(intensity: intensity)
     view.wantsLayer = true
     view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -280,7 +283,7 @@ func renderSyntheticLanguagePickerSnapshots(to evidence: URL) throws {
 }
 
 @MainActor
-func renderTexture(_ image: CGImage, scale: CGFloat) -> CGContext {
+func renderTexture(_ image: CGImage, scale: CGFloat, intensity: Int) -> CGContext {
   let context = CGContext(
     data: nil, width: 1024, height: 1024, bitsPerComponent: 8,
     bytesPerRow: 4096, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -288,7 +291,8 @@ func renderTexture(_ image: CGImage, scale: CGFloat) -> CGContext {
   context.scaleBy(x: scale, y: scale)
   TextureView.draw(
     image, in: context,
-    bounds: CGRect(x: 0, y: 0, width: 1024 / scale, height: 1024 / scale), scale: scale)
+    bounds: CGRect(x: 0, y: 0, width: 1024 / scale, height: 1024 / scale), scale: scale,
+    strength: Double(intensity) / 100)
   return context
 }
 
@@ -299,19 +303,25 @@ func textureTests(resources: URL, evidence: URL) throws {
   var fingerprints = Set<Data>()
   for texture in store.catalog {
     var previousAlpha = 0
-    for intensity in Settings.intensityRange {
-      let image = try store.image(texture: texture.id, intensity: intensity, tone: .original)
-      let normal = renderTexture(image, scale: 1)
-      let retina = renderTexture(image, scale: 2)
+    let image = try store.image(texture: texture.id, tone: .original)
+    for intensity in [0, 1, 5, 17, 20, 50, 67, 100] {
+      let normal = renderTexture(image, scale: 1, intensity: intensity)
+      let retina = renderTexture(image, scale: 2, intensity: intensity)
       let bytes = Data(bytes: normal.data!, count: 4096 * 1024)
       require(
         bytes == Data(bytes: retina.data!, count: 4096 * 1024), "Retina physical pixels match 1x")
       require(bytes[0..<2048] == bytes[2048..<4096], "horizontal tile repeat")
       require(bytes[0..<4096] == bytes[(512 * 4096)..<(513 * 4096)], "vertical tile repeat")
       let alpha = stride(from: 3, to: bytes.count, by: 4).reduce(0) { $0 + Int(bytes[$1]) }
+      if intensity == 0 {
+        require(bytes.allSatisfy { $0 == 0 }, "zero strength clears every pixel")
+        continue
+      }
       require(alpha > previousAlpha, "strength increases opacity")
+      let average = Double(alpha) / (1024 * 1024 * 255)
+      require(abs(average - Double(intensity) * 0.003) < 0.01, "strength scales a 30% tile")
       previousAlpha = alpha
-      fingerprints.insert(bytes.prefix(4096))
+      if intensity == 100 { fingerprints.insert(bytes.prefix(4096)) }
       func writeComposite() throws {
         // Render only invented paper/text bars. Never read the desktop or another window.
         let composite = CGContext(
@@ -332,15 +342,17 @@ func textureTests(resources: URL, evidence: URL) throws {
           to: evidence.appendingPathComponent("\(texture.id)-\(intensity)-synthetic.png"))
       }
       if intensity == 20 { try writeComposite() }
-      if texture.id == "ClassicMatte" && [15, 17, 30].contains(intensity) { try writeComposite() }
+      if texture.id == "ClassicMatte" && [5, 17, 50, 100].contains(intensity) {
+        try writeComposite()
+      }
     }
   }
   require(
-    fingerprints.count == Settings.textures.count * Settings.intensityRange.count,
-    "all texture/intensity combinations differ")
+    fingerprints.count == Settings.textures.count,
+    "all full-strength textures differ")
   try renderSyntheticSliderSnapshots(to: evidence)
   print(
-    "PASS: \(store.catalog.count) textures x 16 intensities, monotonic strength, seamless repeats and 1x/2x equality"
+    "PASS: \(store.catalog.count) textures at representative strengths, monotonic strength, seamless repeats and 1x/2x equality"
   )
 }
 
@@ -348,12 +360,12 @@ func textureTests(resources: URL, evidence: URL) throws {
 func toneTextureTests(resources: URL, evidence: URL) throws {
   let store = try TextureStore(directory: resources.appendingPathComponent("Textures"))
   for texture in store.catalog {
-    for intensity in [15, 17, 20, 30] {
+    for intensity in [5, 17, 20, 50, 100] {
       var original: Data?
       for tone in PaperTone.allCases {
-        let image = try store.image(texture: texture.id, intensity: intensity, tone: tone)
-        let normal = renderTexture(image, scale: 1)
-        let retina = renderTexture(image, scale: 2)
+        let image = try store.image(texture: texture.id, tone: tone)
+        let normal = renderTexture(image, scale: 1, intensity: intensity)
+        let retina = renderTexture(image, scale: 2, intensity: intensity)
         let bytes = Data(bytes: normal.data!, count: 4096 * 1024)
         require(bytes == Data(bytes: retina.data!, count: bytes.count), "tone 1x/2x pixel equality")
         require(bytes[0..<2048] == bytes[2048..<4096], "tone horizontal tile repeat")
@@ -472,10 +484,10 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     resume: "Resume now", quit: "Quit MattePulp")
   let slider = IntensitySliderView(intensity: 17).slider
   require(
-    slider.minValue == 15 && slider.maxValue == 30 && slider.numberOfTickMarks == 16
+    slider.minValue == 0 && slider.maxValue == 100 && slider.numberOfTickMarks == 101
       && slider.allowsTickMarkValuesOnly, "approved reduction: native slider bounds and ticks")
   require(
-    (0..<16).allSatisfy { slider.tickMarkValue(at: $0) == Double(15 + $0) },
+    (0..<101).allSatisfy { abs(slider.tickMarkValue(at: $0) - Double($0)) < 1e-9 },
     "approved reduction: native slider one-percent steps")
   print("PASS: approved reduction native menus and slider")
 }
@@ -499,13 +511,13 @@ func toneMenuTests(resources: URL, scratch: URL) throws {
     controller.populateMenu(menu, foreground: nil)
     return menu.item(withTitle: title)!.submenu!
   }
-  let original = controller.intensityImages[17]!
+  let original = controller.paperImage!
   let initial = choices(controller, "色调")
   require(initial.items.map(\.title) == ["原色", "浅暖", "暖纸"], "Chinese native tone choices")
   require(initial.items.map(\.state) == [.on, .off, .off], "original starts checked")
   initial.performActionForItem(at: 1)
   settings.tone = .lightWarm
-  let light = controller.intensityImages[17]!
+  let light = controller.paperImage!
   require(controller.settings == settings && light !== original, "native action applies light warm")
   require(choices(controller, "色调").items.map(\.state) == [.off, .on, .off], "light warm checked")
 
@@ -516,7 +528,7 @@ func toneMenuTests(resources: URL, scratch: URL) throws {
   choices(controller, "色调").performActionForItem(at: 2)
   require(
     controller.lastError == .saveFailed && controller.settings == settings
-      && controller.intensityImages[17] === light,
+      && controller.paperImage === light,
     "failed tone save preserves the applied tone and slider images")
   require(
     choices(controller, "色调").items.map(\.state) == [.off, .on, .off], "failed save keeps check")
@@ -527,7 +539,7 @@ func toneMenuTests(resources: URL, scratch: URL) throws {
   choices(controller, "色调").performActionForItem(at: 2)
   settings.tone = .warmPaper
   require(controller.lastError == nil && controller.settings == settings, "tone save retries")
-  let warm = controller.intensityImages[17]!.dataProvider!.data! as Data
+  let warm = controller.paperImage!.dataProvider!.data! as Data
   controller.shutdown()
 
   let restarted = try AppController(settingsDirectory: directory, resources: resources)
@@ -535,7 +547,7 @@ func toneMenuTests(resources: URL, scratch: URL) throws {
   try restarted.start(presentUI: false)
   defer { restarted.shutdown() }
   require(restarted.settings == settings, "startup restores the selected tone and other settings")
-  require(restarted.intensityImages[17]!.dataProvider!.data! as Data == warm, "warm pixels reopen")
+  require(restarted.paperImage!.dataProvider!.data! as Data == warm, "warm pixels reopen")
   require(
     choices(restarted, "色调").items.map(\.state) == [.off, .off, .on], "restarted tone is checked")
   menu.item(withTitle: "语言")!.submenu!.performActionForItem(at: 1)
@@ -544,7 +556,7 @@ func toneMenuTests(resources: URL, scratch: URL) throws {
   require(english.items.map(\.state) == [.off, .off, .on], "restarted tone is checked")
   english.performActionForItem(at: 0)
   require(
-    restarted.intensityImages[17]!.dataProvider!.data! as Data == original.dataProvider!.data!
+    restarted.paperImage!.dataProvider!.data! as Data == original.dataProvider!.data!
       as Data,
     "selecting original restores the same pixels")
   print("PASS: offscreen native tone menus, save failure rollback, retry and restart")
@@ -577,7 +589,7 @@ func scheduleTests(fixture: URL, scratch: URL) throws {
   )
   .write(to: url)
   var settings = try Settings.load(from: url)
-  require(!settings.enabled && settings.intensity == 30, "legacy fields survive malformed rules")
+  require(!settings.enabled && settings.intensity == 100, "legacy fields survive malformed rules")
   require(
     !settings.schedule.validTime && !settings.schedule.validLocation, "malformed rules unavailable")
   settings.schedule.start = "21:00"
@@ -820,7 +832,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     require(
       !legacy.firstLaunch && legacy.languagePicker == nil, "old settings never show the entry")
     require(
-      !legacy.settings.enabled && legacy.settings.intensity == 15
+      !legacy.settings.enabled && legacy.settings.intensity == 50
         && legacy.settings.texture == "Parchment"
         && legacy.settings.exclusions == ["com.example.legacy"],
       "legacy settings load unchanged")
@@ -946,10 +958,10 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   }
 
   func currentOverlayIntensity() -> Int? {
-    guard let image = (controller.overlays.first?.contentView as? TextureView)?.image else {
-      return nil
-    }
-    return controller.intensityImages.first { $0.value === image }?.key
+    guard let view = controller.overlays.first?.contentView as? TextureView,
+      view.image === controller.paperImage
+    else { return nil }
+    return Int((view.strength * 100).rounded())
   }
 
   func exerciseMenu() {
@@ -984,7 +996,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     require(controller.settings.texture == "Parchment", "native menu applies texture")
     controller.menuNeedsUpdate(menu)
     let initialIntensityTitle = MenuText.resolved(saved: controller.settings.language)
-      .intensityTitle(20)
+      .intensityTitle(67)
     require(
       menu.item(at: 2)!.title == initialIntensityTitle,
       "menu row shows the current intensity percent")
@@ -1023,7 +1035,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     view.texturePicker.selectItem(at: 4)
     _ = view.texturePicker.sendAction(view.texturePicker.action, to: view.texturePicker.target)
     require(
-      controller.settings.texture == "RicePaper" && currentOverlayIntensity() == 20,
+      controller.settings.texture == "RicePaper" && currentOverlayIntensity() == 67,
       "panel updates the texture without closing")
     view.tonePicker.selectItem(at: 2)
     _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
@@ -1036,12 +1048,12 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       controller.settings.tone == .original && controller.settings.texture == "Parchment",
       "panel restores original combination")
     require(
-      slider.minValue == 15 && slider.maxValue == 30 && slider.isContinuous
-        && slider.numberOfTickMarks == 16 && slider.allowsTickMarkValuesOnly,
-      "slider spans 15...30 with real one-point steps")
+      slider.minValue == 0 && slider.maxValue == 100 && slider.isContinuous
+        && slider.numberOfTickMarks == 101 && slider.allowsTickMarkValuesOnly,
+      "slider spans 0...100 with real one-point steps")
     require(
-      view.percent == 20 && view.percentLabel.stringValue == "20%"
-        && slider.accessibilityValueDescription() == "20%" && currentOverlayIntensity() == 20,
+      view.percent == 67 && view.percentLabel.stringValue == "67%"
+        && slider.accessibilityValueDescription() == "67%" && currentOverlayIntensity() == 67,
       "slider starts synchronized with the persisted intensity")
     let frontmostBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -1052,9 +1064,9 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostBefore,
           "opening the panel does not change the frontmost application")
       }
-      self.keyboardStep(view, keyCode: 124, characters: "\u{F703}", target: 21) {
-        self.keyboardStep(view, keyCode: 124, characters: "\u{F703}", target: 22) {
-          self.keyboardStep(view, keyCode: 123, characters: "\u{F702}", target: 21) {
+      self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 68) {
+        self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 69) {
+          self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 68) {
             self.exerciseAccessibility(view)
           }
         }
@@ -1062,12 +1074,22 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
   }
 
-  func keyboardStep(
+  func sliderStep(
     _ view: IntensitySliderView, keyCode: UInt16, characters: String, target: Int,
     done: @escaping () -> Void
   ) {
     let panel = view.slider.window as! IntensityPanel
-    dispatchKey(keyCode, characters: characters, to: panel)
+    if skipForegroundTests && controller.overlays.allSatisfy({ !$0.isVisible }) {
+      // Hidden-state checks reopen a non-key, offscreen panel. Use AppKit's
+      // accessibility actions there so the test does not require desktop focus.
+      if keyCode == 124 {
+        _ = view.slider.accessibilityPerformIncrement()
+      } else {
+        _ = view.slider.accessibilityPerformDecrement()
+      }
+    } else {
+      dispatchKey(keyCode, characters: characters, to: panel)
+    }
     func checkStep(_ attempts: Int) {
       if view.percent != target && attempts > 0 {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { checkStep(attempts - 1) }
@@ -1079,11 +1101,11 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           && view.percentLabel.stringValue == "\(target)%"
           && view.slider.accessibilityValueDescription() == "\(target)%"
           && self.currentOverlayIntensity() == target,
-        "keyboard step to \(target) failed: value=\(view.percent), key=\(panel.isKeyWindow), visible=\(panel.isVisible), slider=\(panel.firstResponder === view.slider)"
+        "slider step to \(target) failed: value=\(view.percent), key=\(panel.isKeyWindow), visible=\(panel.isVisible), slider=\(panel.firstResponder === view.slider)"
       )
       let persisted = try? Settings.load(from: self.controller.settingsURL)
       require(
-        persisted == self.controller.settings, "each keyboard adjustment is saved on commit")
+        persisted == self.controller.settings, "each slider adjustment is saved on commit")
       done()
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { checkStep(30) }
@@ -1093,31 +1115,31 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let slider = view.slider
     _ = slider.accessibilityPerformIncrement()
     require(
-      view.percent == 22 && controller.settings.intensity == 22
-        && view.percentLabel.stringValue == "22%"
-        && slider.accessibilityValueDescription() == "22%" && currentOverlayIntensity() == 22,
+      view.percent == 69 && controller.settings.intensity == 69
+        && view.percentLabel.stringValue == "69%"
+        && slider.accessibilityValueDescription() == "69%" && currentOverlayIntensity() == 69,
       "accessibility increment steps one point and updates overlay")
     require(
-      (try? Settings.load(from: controller.settingsURL))?.intensity == 22,
+      (try? Settings.load(from: controller.settingsURL))?.intensity == 69,
       "accessibility increment saves on commit")
     _ = slider.accessibilityPerformDecrement()
     require(
-      view.percent == 21 && controller.settings.intensity == 21
-        && view.percentLabel.stringValue == "21%"
-        && slider.accessibilityValueDescription() == "21%" && currentOverlayIntensity() == 21,
+      view.percent == 68 && controller.settings.intensity == 68
+        && view.percentLabel.stringValue == "68%"
+        && slider.accessibilityValueDescription() == "68%" && currentOverlayIntensity() == 68,
       "accessibility decrement steps one point and updates overlay")
     require(
-      (try? Settings.load(from: controller.settingsURL))?.intensity == 21,
+      (try? Settings.load(from: controller.settingsURL))?.intensity == 68,
       "accessibility decrement saves on commit")
-    // Drag from 21 through interior stops (19, 18) to interior 17, then test endpoints 15 and 30.
-    exerciseDrag(view, from: 21, through: [19, 18], to: 17) {
-      self.exerciseDrag(view, from: 17, through: [16], to: 15) {
-        // Left arrow at lower endpoint 15 stays clamped at 15.
-        self.keyboardStep(view, keyCode: 123, characters: "\u{F702}", target: 15) {
-          self.exerciseDrag(view, from: 15, through: [22, 27], to: 30) {
-            // Right arrow at upper endpoint 30 stays clamped at 30.
-            self.keyboardStep(view, keyCode: 124, characters: "\u{F703}", target: 30) {
-              self.exerciseDrag(view, from: 30, through: [23], to: 17) {
+    // Drag from 68 through interior stops (50, 25) to interior 17, then test endpoints 0 and 100.
+    exerciseDrag(view, from: 68, through: [50, 25], to: 17) {
+      self.exerciseDrag(view, from: 17, through: [14, 9], to: 0) {
+        // Left arrow at lower endpoint 0 stays clamped at 0.
+        self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 0) {
+          self.exerciseDrag(view, from: 0, through: [12, 50, 75], to: 100) {
+            // Right arrow at upper endpoint 100 stays clamped at 100.
+            self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 100) {
+              self.exerciseDrag(view, from: 100, through: [50], to: 17) {
                 self.exerciseCancelAndStorageFailure(view)
               }
             }
@@ -1130,8 +1152,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func knobTrackGeometry(of slider: NSSlider) -> (minX: CGFloat, maxX: CGFloat, midY: CGFloat) {
     let cell = slider.cell as! NSSliderCell
     let knob = cell.knobRect(flipped: slider.isFlipped)
-    // AppKit can keep the last drawn knob rect after a value change. Inset the bar so
-    // the endpoint events land on the knob's center, not the edges of the control.
+    // The thumb travels between the two inset ends of the bar.
     let travel = cell.barRect(flipped: slider.isFlipped).insetBy(dx: knob.width / 2, dy: 0)
     return (travel.minX, travel.maxX, knob.midY)
   }
@@ -1142,7 +1163,8 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   ) -> NSPoint {
     let fraction = (value - slider.minValue) / max(slider.maxValue - slider.minValue, 1)
     return NSPoint(
-      x: geometry.minX + CGFloat(fraction) * (geometry.maxX - geometry.minX), y: geometry.midY)
+      x: (geometry.minX + CGFloat(fraction) * (geometry.maxX - geometry.minX)).rounded(),
+      y: geometry.midY)
   }
 
   func makeMouseEvent(
@@ -1170,7 +1192,8 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         && view.percentLabel.stringValue == "\(end)%"
         && slider.accessibilityValueDescription() == "\(end)%"
         && currentOverlayIntensity() == end,
-      "drag release commits final intensity \(end) and synchronizes UI and overlay")
+      "drag \(start) to \(end): slider=\(view.percent), saved=\(controller.settings.intensity), overlay=\(currentOverlayIntensity() ?? -1)"
+    )
     let persisted = try? Settings.load(from: controller.settingsURL)
     require(persisted?.intensity == end, "drag release persists \(end) to disk")
     require(
@@ -1341,14 +1364,14 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       controller.intensityPanel?.close()
       if usedProgrammaticCellDrag {
         print(
-          "PASS: native slider keyboard, accessibility, programmatic NSSliderCell tracking preview/release (15%, 17%, 30%), cancel revert and storage-failure recovery"
+          "PASS: native slider keyboard, accessibility, programmatic NSSliderCell tracking preview/release (0%, 17%, 100%), cancel revert and storage-failure recovery"
         )
         print(
           "LIMIT: synthetic NSEvent drag on \(ProcessInfo.processInfo.operatingSystemVersionString) exits NSCell.trackMouse at mouse-down when pressedMouseButtons=0; preview/release assertions ran via programmatic NSSliderCell startTracking/continueTracking/stopTracking (not live NSEvent or physical drag)"
         )
       } else {
         print(
-          "PASS: native slider keyboard, accessibility, process-local NSEvent drag preview/release (15%, 17%, 30%), cancel revert and storage-failure recovery"
+          "PASS: native slider keyboard, accessibility, process-local NSEvent drag preview/release (0%, 17%, 100%), cancel revert and storage-failure recovery"
         )
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -1366,7 +1389,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     menu.performActionForItem(at: 2)
     let view = controller.intensityPanel!.contentView as! IntensitySliderView
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-      self.keyboardStep(view, keyCode: 124, characters: "\u{F703}", target: 18) {
+      self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 18) {
         require(
           self.controller.overlays.allSatisfy { !$0.isVisible },
           "snoozed overlays stay hidden during slider adjustment")
@@ -1383,7 +1406,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           menu.performActionForItem(at: 2)
           let disabledView = self.controller.intensityPanel!.contentView as! IntensitySliderView
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            self.keyboardStep(disabledView, keyCode: 123, characters: "\u{F702}", target: 17) {
+            self.sliderStep(disabledView, keyCode: 123, characters: "\u{F702}", target: 17) {
               require(
                 self.controller.overlays.allSatisfy { !$0.isVisible },
                 "disabled overlays stay hidden during slider adjustment")
@@ -1568,11 +1591,11 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.performActionForItem(at: 2)
         let excludedView = controller.intensityPanel!.contentView as! IntensitySliderView
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-          self.keyboardStep(excludedView, keyCode: 124, characters: "\u{F703}", target: 18) {
+          self.sliderStep(excludedView, keyCode: 124, characters: "\u{F703}", target: 18) {
             require(
               self.controller.overlays.allSatisfy { !$0.isVisible },
               "excluded overlays stay hidden during slider adjustment")
-            self.keyboardStep(excludedView, keyCode: 123, characters: "\u{F702}", target: 17) {
+            self.sliderStep(excludedView, keyCode: 123, characters: "\u{F702}", target: 17) {
               self.controller.intensityPanel?.close()
               self.finishSyntheticExclusionRestart(directory: directory)
             }
@@ -1684,7 +1707,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       require(
         NSWorkspace.shared.frontmostApplication?.processIdentifier == fixturePID,
         "excluded app stays frontmost when the slider takes focus")
-      self.keyboardStep(excludedView, keyCode: 124, characters: "\u{F703}", target: 18) {
+      self.sliderStep(excludedView, keyCode: 124, characters: "\u{F703}", target: 18) {
         require(
           self.controller.overlays.allSatisfy { !$0.isVisible },
           "excluded overlays stay hidden during panel adjustment")

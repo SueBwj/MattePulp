@@ -84,7 +84,11 @@ pub unsafe fn spawn_all(hinst: HINSTANCE) -> windows::core::Result<Vec<Overlay>>
 
 /// 把 512x512 纹理平铺块铺满整个窗口，通过 UpdateLayeredWindow 一次性上屏。
 /// 静态纹理只调用一次，之后 0% CPU。
-pub unsafe fn apply_texture(overlay: &Overlay, tile: &[u8]) -> windows::core::Result<()> {
+pub unsafe fn apply_texture(
+    overlay: &Overlay,
+    tile: &[u8],
+    alpha: u8,
+) -> windows::core::Result<()> {
     if tile.len() != TILE * TILE * 4 {
         return Err(windows::core::Error::new(
             E_INVALIDARG,
@@ -153,7 +157,7 @@ pub unsafe fn apply_texture(overlay: &Overlay, tile: &[u8]) -> windows::core::Re
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
         BlendFlags: 0,
-        SourceConstantAlpha: 255,
+        SourceConstantAlpha: alpha,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
     let size = SIZE { cx: w, cy: h };
@@ -225,7 +229,7 @@ mod tests {
             hwnd: HWND::default(),
             rect: RECT::default(),
         };
-        assert!(unsafe { apply_texture(&overlay, &[]) }.is_err());
+        assert!(unsafe { apply_texture(&overlay, &[], 255) }.is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 
-console.log('Approved plan: toolbar popup (manual-on) with 8 paper textures, 15%-30% intensity, and local preference storage');
+console.log('Approved plan: toolbar popup (manual-on) with 8 paper textures, 0%-100% intensity, and local preference storage');
 const chrome = process.argv[2];
 const evidence = resolve(process.argv[3]);
 if (!chrome || !process.argv[3]) throw new Error('Usage: node extension.mjs CHROME EVIDENCE');
@@ -469,7 +469,7 @@ async function checkStudioPixels(page) {
     document.querySelector('[value=none]').click();
     const hidden = getComputedStyle(canvas).display === 'none';
     const strengths = [];
-    for (let n = 15; n <= 30; n++) {
+    for (let n = 0; n <= 100; n++) {
       range.value = n;
       range.dispatchEvent(new Event('input'));
       strengths.push(sample().alpha);
@@ -481,7 +481,14 @@ async function checkStudioPixels(page) {
     return {strengths, tones, hidden, restored: !canvas.hidden && canvas.style.clipPath === 'none'};
   })()`);
   assert(hidden && restored, 'Changing strength must leave original-only mode');
-  assert(strengths.every((a, i) => a > (strengths[i-1] ?? 0)), 'All 16 strengths must increase opacity');
+  assert.equal(strengths[0], 0, 'Zero strength must fully clear the paper');
+  // Canvas rounds each pixel to an 8-bit alpha channel. One UI step is 0.765 alpha units.
+  assert(strengths.slice(1).every((a, i) => a >= strengths[i]), 'Strength must never decrease opacity');
+  for (const [percent, alpha] of strengths.entries()) {
+    assert(Math.abs(alpha - strengths[100] * percent / 100) <= 64 * 64, 'Unexpected alpha at ' + percent + '%');
+  }
+  assert(Math.abs(strengths[50] / strengths[100] - 0.5) < 0.01);
+  assert(Math.abs(strengths[100] / (64 * 64 * 255) - 0.30) < 0.02);
   assert(tones.every(({alpha}) => alpha === strengths.at(-1)), 'Changing tone must preserve opacity');
   assert(tones[0].warmth < tones[1].warmth && tones[1].warmth < tones[2].warmth,
     'Each warmer tone must increase red relative to blue');
@@ -511,27 +518,27 @@ async function checkStudioSettings(page) {
     schedule: {timed: true, start: '22:30', end: '06:00'}, future: {label: '保留', values: [null, 0]}};
   await load(JSON.stringify(original));
   const imported = await state();
-  assert.deepEqual(imported, ['RicePaper', 'Original', 15, {texture:'RicePaper', tone:'Original', intensity:15}]);
+  assert.deepEqual(imported, ['RicePaper', 'Original', 50, {texture:'RicePaper', tone:'Original', intensity:15}]);
 
   const other = {texture: 'CottonRag', intensity: 20, tone: 'LightWarm'};
   for (const [reason, contents] of [
     ['syntax', '{'], ['array', '[]'], ['oversize', JSON.stringify(other).padEnd(1024*1024+1)],
-    ...[{intensity:14}, {intensity:31}, {intensity:15.5}, {intensity:'17'}, {texture:'Unknown'}, {tone:'toString'}]
+    ...[{intensity:-1}, {intensity:31}, {intensity:15.55}, {intensity:'17'}, {texture:'Unknown'}, {tone:'toString'}]
       .map(fields => [JSON.stringify(fields), JSON.stringify({...other, ...fields})]),
   ]) {
     await load(contents);
     assert.deepEqual(await state(), imported, 'Invalid import changed preferences: ' + reason);
   }
 
-  const edited = {texture:'BambooLaid', tone:'WarmPaper', intensity:30};
+  const edited = {texture:'BambooLaid', tone:'WarmPaper', intensity:1.5};
   await evalIn(page, `(() => {
     document.querySelector('[value=BambooLaid]').click();
     document.querySelector('[value=WarmPaper]').click();
     const range = document.querySelector('#intensity');
-    range.value = 30;
+    range.value = 5;
     range.dispatchEvent(new Event('input'));
   })()`);
-  assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 30, edited]);
+  assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 5, edited]);
   const downloadPath = await mkdtemp(join(profile, 'export-'));
   await browser.call('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath});
   try {
@@ -539,7 +546,11 @@ async function checkStudioSettings(page) {
     const output = join(downloadPath, 'settings.json');
     for (let attempt = 0; ; attempt++) {
       try {
-        assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), {...original, ...edited});
+        const exported = await readFile(output, 'utf8');
+        assert.deepEqual(JSON.parse(exported), {...original, ...edited});
+        await evalIn(page, "document.querySelector('#reset').click()");
+        await load(exported);
+        assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 5, edited]);
         break;
       } catch (error) {
         if (error.code !== 'ENOENT' || attempt >= 200) throw error;
@@ -551,7 +562,7 @@ async function checkStudioSettings(page) {
   }
 
   await evalIn(page, "document.querySelector('#reset').click()");
-  assert.deepEqual(await state(), ['ClassicMatte', 'Original', 20,
+  assert.deepEqual(await state(), ['ClassicMatte', 'Original', 67,
     {texture:'ClassicMatte', tone:'Original', intensity:20}]);
   console.log('Studio settings import, invalid-file rollback, local storage, download and reset passed.');
 }
@@ -640,7 +651,7 @@ try {
   assert.equal(offUi.statusState, 'off');
   assert.equal(offUi.toggleText, '开启纸层');
   assert.equal(offUi.selectedTexture, 'ClassicMatte');
-  assert.equal(offUi.intensity, 15);
+  assert.equal(offUi.intensity, 50);
   assert.equal(offUi.overflowX, false, 'Popup must have zero horizontal overflow');
   await reader.page.call('Runtime.enable');
   const failureWorld = reader.page.contexts.find(context => context.origin === `chrome-extension://${extension.id}`);
@@ -687,7 +698,7 @@ try {
       const failureUi = await popupState(popup);
       assert.equal(failureUi.statusState, initial === 'off' ? 'off' : 'on');
       assert.equal(failureUi.selectedTexture, 'ClassicMatte');
-      assert.equal(failureUi.intensity, 15);
+      assert.equal(failureUi.intensity, 50);
       assert.deepEqual(await inFailureWorld(`(() => { const c = globalThis.__mattepulp_overlay_controller__; return c?.layer?.isConnected ? {texture: c.textureId, intensity: c.intensity} : null; })()`), initial === 'off' ? null : {texture: 'ClassicMatte', intensity: 15});
       assert.equal(await evalIn(reader.page, `(${overlayNode} || null) === window.__previousPaper`), true);
       assert.match(failureUi.noticeText, /未能更新当前网页纸层/);
@@ -701,7 +712,7 @@ try {
       const retryTexture = initial === 'off' ? 'ClassicMatte' : 'Parchment';
       const retryUi = await popupState(popup);
       assert.equal(retryUi.selectedTexture, retryTexture);
-      assert.equal(retryUi.intensity, 15);
+      assert.equal(retryUi.intensity, 50);
       assert.deepEqual(await inFailureWorld(`(() => { const c = globalThis.__mattepulp_overlay_controller__; return {texture: c.textureId, intensity: c.intensity}; })()`), {texture: retryTexture, intensity: 15});
       if (initial === 'shown') {
         await within(evalIn(worker, `new Promise((resolve, reject) => { const end = Date.now() + 5000; const check = async () => { const saved = await chrome.storage.local.get(['texture']); if (saved.texture === 'Parchment') return resolve(); if (Date.now() > end) return reject(Error('Retry preference did not settle')); setTimeout(check, 25); }; check(); })`), 'Persist retried texture');
@@ -719,7 +730,7 @@ try {
   const freshKeyboardUi = await popupState(popup);
   assert.equal(freshKeyboardUi.statusState, 'off');
   assert.equal(freshKeyboardUi.selectedTexture, 'ClassicMatte');
-  assert.equal(freshKeyboardUi.intensity, 15);
+  assert.equal(freshKeyboardUi.intensity, 50);
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
   await snap(popup, 'after-popup-light-off.png');
 
@@ -749,11 +760,11 @@ try {
 
   await evalIn(popup, `document.getElementById('intensity-slider').focus()`);
   await sendKey(popup, 'ArrowRight', 'ArrowRight', 39);
-  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '16%'`, 'Keyboard ArrowRight 16%');
-  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 16) return res(s); if (Date.now() > end) return rej(new Error('storage not 16')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 16%');
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '51%'`, 'Keyboard ArrowRight 51%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15.3) return res(s); if (Date.now() > end) return rej(new Error('storage not 15.3')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 51%');
   await sendKey(popup, 'ArrowLeft', 'ArrowLeft', 37);
-  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '15%'`, 'Keyboard ArrowLeft 15%');
-  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15) return res(s); if (Date.now() > end) return rej(new Error('storage not 15')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 15%');
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '50%'`, 'Keyboard ArrowLeft 50%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15) return res(s); if (Date.now() > end) return rej(new Error('storage not 15')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 50%');
 
   await reader.page.call('Runtime.enable');
   const readerIsolated = reader.page.contexts.find(c => c.origin === `chrome-extension://${extension.id}`);
@@ -768,7 +779,7 @@ try {
     })()`,
   }));
   await dragSlider(popup, 1.0);
-  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '30%'`, 'Drag slider to 30%');
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '100%'`, 'Drag slider to 100%');
   await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 30) return res(s); if (Date.now() > end) return rej(new Error('storage not 30')); setTimeout(f, 25); }; f(); })`), 'Commit 30%');
   const decodeDuringDrag = readValue(await reader.page.call('Runtime.evaluate', {
     contextId: readerIsolated.id, expression: 'globalThis.__mattepulpDecodeCount', returnByValue: true,
@@ -782,18 +793,25 @@ try {
   assert.notEqual(classic30Hash, offHash, '30% intensity must differ from off state');
 
   await dragSlider(popup, 0.0);
-  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '15%'`, 'Drag slider back to 15%');
-  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15) return res(s); if (Date.now() > end) return rej(new Error('storage not 15')); setTimeout(f, 25); }; f(); })`), 'Commit back to 15%');
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '0%'`, 'Drag slider to 0%');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 0) return res(s); if (Date.now() > end) return rej(new Error('storage not 0')); setTimeout(f, 25); }; f(); })`), 'Commit to 0%');
 
-  const textureHashes = [classic15Hash];
+  assert.equal(await snap(reader.page, 'after-reading-classic-0.png'), offHash);
+  await dragSlider(popup, 0.2);
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '20%'`, '20% strength');
+  await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 6) return res(s); if (Date.now() > end) return rej(new Error('storage not 6')); setTimeout(f, 25); }; f(); })`), 'Commit to 20%');
+  const classic20Hash = await snap(reader.page, 'after-reading-classic-20.png');
+  assert.notEqual(classic20Hash, offHash);
+  assert.notEqual(classic20Hash, classic15Hash);
+  const textureHashes = [classic20Hash];
   for (const [id, file] of [
-    ['WhisperWeave', 'after-reading-weave-15.png'],
-    ['Parchment', 'after-reading-parchment-15.png'],
-    ['VellumMist', 'after-reading-vellum-15.png'],
-    ['RicePaper', 'after-reading-RicePaper-15.png'],
-    ['CottonRag', 'after-reading-CottonRag-15.png'],
-    ['BambooLaid', 'after-reading-BambooLaid-15.png'],
-    ['Mulberry', 'after-reading-Mulberry-15.png'],
+    ['WhisperWeave', 'after-reading-weave-20.png'],
+    ['Parchment', 'after-reading-parchment-20.png'],
+    ['VellumMist', 'after-reading-vellum-20.png'],
+    ['RicePaper', 'after-reading-RicePaper-20.png'],
+    ['CottonRag', 'after-reading-CottonRag-20.png'],
+    ['BambooLaid', 'after-reading-BambooLaid-20.png'],
+    ['Mulberry', 'after-reading-Mulberry-20.png'],
   ]) {
     await clickInPopup(popup, `.texture-card[data-texture="${id}"]`);
     await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === ${JSON.stringify(id)}`, `Select ${id}`);
@@ -805,14 +823,15 @@ try {
   await clickInPopup(popup, '.texture-card[data-texture="Parchment"]');
   await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'Parchment'`, 'Select Parchment');
   await dragSlider(popup, 1.0);
-  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '30%'`, 'Parchment 30%');
+  await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '100%'`, 'Parchment 100%');
   await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['texture', 'intensity']); if (s.texture === 'Parchment' && s.intensity === 30) return res(s); if (Date.now() > end) return rej(new Error('storage not Parchment 30')); setTimeout(f, 25); }; f(); })`), 'Persist Parchment 30%');
   const parchment30Hash = await snap(reader.page, 'after-reading-parchment-30.png');
-  assert.notEqual(parchment30Hash, textureHashes[2], 'Parchment 30% must differ from Parchment 15%');
+  assert.notEqual(parchment30Hash, textureHashes[2], 'Parchment 30% must differ from Parchment 20%');
 
-  await dragSlider(popup, 0.6);
-  await waitPopupCondition(popup, `Number(document.getElementById('intensity-slider').value) >= 22 && Number(document.getElementById('intensity-slider').value) <= 26`, 'Drag near 24%');
-  const showcaseIntensity = await evalIn(popup, `Number(document.getElementById('intensity-slider').value)`);
+  await dragSlider(popup, 0.8);
+  await waitPopupCondition(popup, `Number(document.getElementById('intensity-slider').value) >= 78 && Number(document.getElementById('intensity-slider').value) <= 82`, 'Drag near 80%');
+  const showcasePercent = await evalIn(popup, `Number(document.getElementById('intensity-slider').value)`);
+  const showcaseIntensity = showcasePercent * 30 / 100;
   await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === ${showcaseIntensity}) return res(s); if (Date.now() > end) return rej(new Error('storage not settled')); setTimeout(f, 25); }; f(); })`), 'Persist showcase intensity');
   await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 1, y: 1});
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
@@ -842,7 +861,7 @@ try {
   await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, 'Save error rollback notice');
   const rollbackUi = await popupState(popup);
   assert.equal(rollbackUi.selectedTexture, 'Parchment', 'Popup must roll back to previous texture on save failure');
-  assert.equal(rollbackUi.intensity, showcaseIntensity);
+  assert.equal(rollbackUi.intensity, showcasePercent);
   assert.match(rollbackUi.noticeText, /未能保存偏好/);
   const liveAfterRollback = readValue(await reader.page.call('Runtime.evaluate', {
     contextId: readerIsolated.id,
@@ -918,7 +937,7 @@ try {
   const afterIdleUi = await popupState(popup);
   assert.equal(afterIdleUi.statusState, 'on', 'Reopening popup after 70s idle must report active state');
   assert.equal(afterIdleUi.selectedTexture, 'VellumMist');
-  assert.equal(afterIdleUi.intensity, showcaseIntensity);
+  assert.equal(afterIdleUi.intensity, showcasePercent);
   await closePopup(extension.id, popup);
 
   const beforeRestart = await browser.call('Target.getTargets');
@@ -931,7 +950,7 @@ try {
   const restartedUi = await popupState(popup);
   assert.equal(restartedUi.statusState, 'on');
   assert.equal(restartedUi.selectedTexture, 'VellumMist');
-  assert.equal(restartedUi.intensity, showcaseIntensity);
+  assert.equal(restartedUi.intensity, showcasePercent);
   await waitForWorker(extension.id, workers => workers.some(item => item.targetId !== oldWorker.targetId), 'Reopening the popup must start a new worker');
   assert.deepEqual(await observeVisiblePaper(reader.page), {visible: true, painted: true, changesPixels: true}, 'Restarting the worker must not hide or erase the paper');
   await closePopup(extension.id, popup);
@@ -943,7 +962,7 @@ try {
   const secondUi = await popupState(popup);
   assert.equal(secondUi.statusState, 'off');
   assert.equal(secondUi.selectedTexture, 'VellumMist', 'New tab popup must reuse locally saved texture');
-  assert.equal(secondUi.intensity, showcaseIntensity, 'New tab popup must reuse locally saved intensity');
+  assert.equal(secondUi.intensity, showcasePercent, 'New tab popup must reuse locally saved intensity');
   await closePopup(extension.id, popup);
   await evalIn(second.page, `navigation.updateCurrentEntry({state: {reading: true}})`);
   assert.equal(await evalIn(second.page, 'navigation.currentEntry.getState().reading'), true);
@@ -1173,10 +1192,10 @@ try {
   const restartUi = await popupState(popup);
   assert.equal(restartUi.statusState, 'off');
   assert.equal(restartUi.selectedTexture, 'VellumMist', 'Local texture preference must survive browser restart');
-  assert.equal(restartUi.intensity, showcaseIntensity, 'Local intensity preference must survive browser restart');
+  assert.equal(restartUi.intensity, showcasePercent, 'Local intensity preference must survive browser restart');
   await closePopup(extension.id, popup);
   restored.close();
-  console.log('Popup manual-on, 8 textures, 15%-30% intensity, local storage, rollback, CSP, idle, zoom, navigation, restricted page, and restart passed.');
+  console.log('Popup manual-on, 8 textures, 0%-100% intensity, local storage, rollback, CSP, idle, zoom, navigation, restricted page, and restart passed.');
 } finally {
   try {
     if (debugSession) {

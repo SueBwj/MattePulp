@@ -11,11 +11,21 @@ struct Settings: Codable, Equatable {
     "ClassicMatte", "WhisperWeave", "Parchment", "VellumMist", "RicePaper", "CottonRag",
     "BambooLaid", "Mulberry",
   ]
-  static let intensityRange = 15...30
-  static let defaultIntensity = 20
+  static let intensityRange = 0...100
+  static let baseOpacity = 30.0
+  static let defaultOpacity = 20.0
+  // Keep the original opacity on disk, including values between slider stops.
+  private enum CodingKeys: String, CodingKey {
+    case enabled, texture, tone, exclusions, language, schedule
+    case opacity = "intensity"
+  }
   var enabled = true
   var texture = "ClassicMatte"
-  var intensity = 20
+  private(set) var opacity = Settings.defaultOpacity
+  var intensity: Int {
+    get { Int((opacity * 100 / Self.baseOpacity).rounded()) }
+    set { opacity = Double(newValue) * Self.baseOpacity / 100 }
+  }
   var tone = PaperTone.original
   // Bundle identifiers, or executable URLs for apps without a bundle identifier.
   var exclusions: [String] = []
@@ -29,7 +39,7 @@ struct Settings: Codable, Equatable {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     texture = try values.decodeIfPresent(String.self, forKey: .texture) ?? "ClassicMatte"
-    intensity = try values.decodeIfPresent(Int.self, forKey: .intensity) ?? Self.defaultIntensity
+    opacity = (try? values.decode(Double.self, forKey: .opacity)) ?? Self.defaultOpacity
     tone = (try? values.decode(PaperTone.self, forKey: .tone)) ?? .original
     exclusions = try values.decodeIfPresent([String].self, forKey: .exclusions) ?? []
     language = try values.decodeIfPresent(String.self, forKey: .language)
@@ -39,7 +49,9 @@ struct Settings: Codable, Equatable {
 
   mutating func normalize() {
     if !Self.textures.contains(texture) { texture = "ClassicMatte" }
-    if !Self.intensityRange.contains(intensity) { intensity = Self.defaultIntensity }
+    if !(0...Self.baseOpacity).contains(opacity) || (opacity * 10).rounded() != opacity * 10 {
+      opacity = Self.defaultOpacity
+    }
     if let language, AppLanguage(rawValue: language) == nil { self.language = nil }
     exclusions = Array(
       Set(

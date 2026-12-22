@@ -21,20 +21,20 @@ A lightweight, click-through paper-texture overlay for Windows and macOS, with e
 <br>
 
 ![Before and after Classic Matte overlay on a reading scene](showcase/reading-comparison.png)
-<p align="center"><sub>Classic Matte texture applied to the right half (Original tone, 15% intensity).</sub></p>
+<p align="center"><sub>Classic Matte texture applied to the right half (Original tone, 50% strength at 15% opacity).</sub></p>
 
 ## Features
 
 - **Seamless & Click-Through** — Procedurally generated textures tile cleanly across every display. Mouse and keyboard input pass straight through without stealing focus or appearing in window switchers.
-- **Textures & Tones** — Combine 8 paper textures with 3 color tones (*Original*, *Light Warm*, *Warm Paper*) and adjustable intensity (15%–30%).
+- **Textures & Tones** - Combine 8 paper textures with 3 color tones (*Original*, *Light Warm*, *Warm Paper*) and adjustable intensity (0%–100%). At 0% the paper is transparent. At 50% it has 15% opacity, and at 100% it has 30% opacity.
 - **Smart Automation** — Supports quick snooze, per-app exclusion, launch at login, and automatic **Schedule & Sunset** rules (24-hour local schedule or solar sunset-to-sunrise based on coordinates).
 - **Privacy-First & Native** — Built with native Windows (Rust / Win32) and macOS (AppKit) APIs. No Accessibility or Screen Recording permissions required on macOS.
 - **Bilingual UI** — Follows your system language by default, with manual switching between English and Simplified Chinese.
-- **Optional Chrome Extension** — Switch between 8 paper textures and adjust intensity (15%–30%) on the current page from the toolbar panel without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
+- **Optional Chrome Extension** - Switch between 8 paper textures and adjust intensity (0%–100%) on the current page from the toolbar panel without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
 
 ## Offline paper studio
 
-Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language preview works offline. Edit the sample text, compare the original and paper views with the divider, try dark backgrounds, and adjust all eight textures, three tones and 16 intensity levels. Only the paper selection is remembered by the browser.
+Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language preview works offline. Edit the sample text, compare the original and paper views with the divider, try dark backgrounds, and adjust all eight textures, three tones and 101 intensity levels. The browser remembers the paper, tone and intensity.
 
 To preserve other settings, import this device’s existing `settings.json` before exporting. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions. The Chrome extension has its own controls.
 
@@ -54,7 +54,7 @@ Download [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/rele
 ## Usage
 
 - **Windows:** Extract the archive and run the executable (`sue-paper.exe` in v0.1.0, `matte-pulp.exe` in source builds). Right-click the system tray icon to configure textures, tones, intensity, snooze, app exclusions, and scheduling. Settings are stored in `%APPDATA%\Sue-Paper\settings.json`.
-- **macOS:** Open the `.dmg` and launch **MattePulp**. Click the menu bar icon to adjust settings (including a Paper Settings panel for texture, tone and a live 15% to 30% slider in source builds). Settings are stored in `~/Library/Application Support/Sue-Paper/settings.json`. See [macOS notes](macos/README.md#display-behavior) for display behavior details.
+- **macOS:** Open the `.dmg` and launch **MattePulp**. Click the menu bar icon to adjust settings (including a Paper Settings panel for texture, tone and a live 0% to 100% slider in source builds). Settings are stored in `~/Library/Application Support/Sue-Paper/settings.json`. See [macOS notes](macos/README.md#display-behavior) for display behavior details.
 
 - **Linux source build** uses a live settings window. Minimize it to keep the overlay and close it to quit. Settings live in `$XDG_CONFIG_HOME/MattePulp/settings.json`, defaulting to `~/.config/MattePulp/`. Scheduling, snooze, exclusions and login registration are available on Windows and macOS only.
 - **Windows source build** previews the highlighted texture, tone or intensity before selection. Escape cancels the preview. All desktops use one-percentage-point intensity steps.
