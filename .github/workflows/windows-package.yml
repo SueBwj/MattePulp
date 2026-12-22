@@ -64,15 +64,18 @@ jobs:
               [BitConverter]::ToUInt32($bytes, $offset) -ne 0x00004550 -or
               [BitConverter]::ToUInt16($bytes, $offset + 4) -ne 0x8664) { throw 'Executable is not PE x64' }
 
-          $output = Join-Path $env:RUNNER_TEMP 'mattepulp-package'
+          $output = Join-Path $env:RUNNER_TEMP 'matte-pulp-package'
           New-Item -ItemType Directory -Path $output -Force | Out-Null
-          $zip = Join-Path $output 'MattePulp-v0.2.0-windows-x64.zip'
-          Compress-Archive -LiteralPath $exe, $license -DestinationPath $zip
+          # The pinned source still builds sue-paper.exe. Name the packaged copy independently.
+          $packagedExe = Join-Path $output 'matte-pulp.exe'
+          Copy-Item -LiteralPath $exe -Destination $packagedExe
+          $zip = Join-Path $output 'matte-pulp-v0.2.0-windows-x64.zip'
+          Compress-Archive -LiteralPath $packagedExe, $license -DestinationPath $zip
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($zip)
           try {
             $names = @($archive.Entries | ForEach-Object { $_.FullName } | Sort-Object)
-            if ($names.Count -ne 2 -or $names[0] -cne 'LICENSE' -or $names[1] -cne 'sue-paper.exe') { throw 'Unexpected ZIP entries' }
+            if ($names.Count -ne 2 -or $names[0] -cne 'LICENSE' -or $names[1] -cne 'matte-pulp.exe') { throw 'Unexpected ZIP entries' }
             $entry = $archive.GetEntry('LICENSE')
             $stream = $entry.Open()
             try {
@@ -91,8 +94,8 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: MattePulp-v0.2.0-windows-x64-source-2d6881819049f0333db4f14ffd59c565db34e66f-workflow-${{ github.workflow_sha }}
+          name: matte-pulp-v0.2.0-windows-x64-source-2d6881819049f0333db4f14ffd59c565db34e66f-workflow-${{ github.workflow_sha }}
           path: |
-            ${{ runner.temp }}/mattepulp-package/MattePulp-v0.2.0-windows-x64.zip
-            ${{ runner.temp }}/mattepulp-package/MattePulp-v0.2.0-windows-x64.zip.sha256
+            ${{ runner.temp }}/matte-pulp-package/matte-pulp-v0.2.0-windows-x64.zip
+            ${{ runner.temp }}/matte-pulp-package/matte-pulp-v0.2.0-windows-x64.zip.sha256
           if-no-files-found: error

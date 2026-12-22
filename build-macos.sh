@@ -10,13 +10,15 @@ fi
 command -v cargo >/dev/null || { echo "Rust stable (cargo) is required." >&2; exit 1; }
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
-if [[ -e "$output/Sue-Paper.app" || -e "$output/sue-paper-macos-arm64.zip" ]]; then
+bundle="matte-pulp.app"
+archive="matte-pulp-macos-arm64.zip"
+if [[ -e "$output/$bundle" || -e "$output/$archive" ]]; then
     echo "Output already contains an app or archive; choose a fresh output directory." >&2
     exit 1
 fi
-stage="$(mktemp -d "$output/.sue-paper-build.XXXXXX")"
+stage="$(mktemp -d "$output/.matte-pulp-build.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/Sue-Paper.app"
+app="$stage/$bundle"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$output/rust-target}"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$output/module-cache}"
@@ -34,7 +36,7 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -O -target arm64-apple-macosx1
     "$root/macos/Settings.swift" "$root/macos/Locale.swift" "$root/macos/Overlay.swift" \
     "$root/macos/IntensitySlider.swift" "$root/macos/LanguagePicker.swift" \
     "$root/macos/AppController.swift" "$root/macos/main.swift" \
-    -o "$app/Contents/MacOS/Sue-Paper"
+    -o "$app/Contents/MacOS/matte-pulp"
 cp "$root/macos/Info.plist" "$app/Contents/Info.plist"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
 iconset="$stage/SuePaper.iconset"
@@ -49,8 +51,8 @@ plutil -lint "$app/Contents/Info.plist"
 # Local ad-hoc integrity seal only. This is not Developer ID signing or notarization.
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" "$stage/sue-paper-macos-arm64.zip"
-mv "$app" "$output/Sue-Paper.app"
-mv "$stage/sue-paper-macos-arm64.zip" "$output/sue-paper-macos-arm64.zip"
-echo "Built: $output/Sue-Paper.app"
-echo "Archive: $output/sue-paper-macos-arm64.zip"
+ditto -c -k --keepParent "$app" "$stage/$archive"
+mv "$app" "$output/$bundle"
+mv "$stage/$archive" "$output/$archive"
+echo "Built: $output/$bundle"
+echo "Archive: $output/$archive"

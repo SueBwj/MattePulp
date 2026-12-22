@@ -11,6 +11,10 @@ readme = "README.md"
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[[bin]]
+name = "matte-pulp"
+path = "src/main.rs"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",

@@ -1,6 +1,6 @@
 # Native Mac build
 
-The Mac app is a Swift/AppKit menu bar process. `build-macos.sh` runs the existing Rust texture engine to generate all eight textures at every intensity from 15% to 30% in 1% steps (128 premultiplied BGRA tiles), then bundles them. The Rust engine in `src/texture.rs` incorporates the fiber maps from `tools/paper.mjs`. The translucent paper artwork supplies the app icon, and the native menu bar uses a readable S in the system text color. The menu itself is either Simplified Chinese or English. A saved `language` value of `zh-Hans` or `en` is reopened from settings; a file with no language follows the system UI language, and anything other than Simplified Chinese uses English. Clicking Paper Settings opens a compact nonactivating panel with texture, tone and intensity controls (`IntensityPanel`) spanning 15% to 30% in 1% steps (initial 20%, preserving all four legacy intensities 15/20/25/30). The bundle display name is MattePulp. The executable name stays `Sue-Paper`. The same build copies `LICENSE` into `Contents/Resources`. That MIT text covers repository source and documentation. It does not license the icon, screenshots, or other media.
+The Mac app is a Swift/AppKit menu bar process. `build-macos.sh` runs the existing Rust texture engine to generate all eight textures at every intensity from 15% to 30% in 1% steps (128 premultiplied BGRA tiles), then bundles them. The Rust engine in `src/texture.rs` incorporates the fiber maps from `tools/paper.mjs`. The translucent paper artwork supplies the app icon, and the native menu bar uses a readable S in the system text color. The menu itself is either Simplified Chinese or English. A saved `language` value of `zh-Hans` or `en` is reopened from settings; a file with no language follows the system UI language, and anything other than Simplified Chinese uses English. Clicking Paper Settings opens a compact nonactivating panel with texture, tone and intensity controls (`IntensityPanel`) spanning 15% to 30% in 1% steps (initial 20%, preserving all four legacy intensities 15/20/25/30). The build produces `matte-pulp.app` and `matte-pulp-macos-arm64.zip`. The same build copies `LICENSE` into `Contents/Resources`. That MIT text covers repository source and documentation. It does not license the icon, screenshots, or other media.
 
 ## Build and run
 
@@ -16,7 +16,7 @@ For a short launch/exit check without writing normal user settings:
 
 ```sh
 scratch=$(mktemp -d)
-/tmp/mattepulp-build/Sue-Paper.app/Contents/MacOS/Sue-Paper --smoke-test "$scratch"
+/tmp/mattepulp-build/matte-pulp.app/Contents/MacOS/matte-pulp --smoke-test "$scratch"
 rm -rf "$scratch"
 ```
 

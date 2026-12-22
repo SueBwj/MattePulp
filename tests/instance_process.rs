@@ -21,13 +21,13 @@ impl Drop for ChildGuard {
 }
 
 fn spawn(appdata: &Path) -> ChildGuard {
-    let child = Command::new(env!("CARGO_BIN_EXE_sue-paper"))
+    let child = Command::new(env!("CARGO_BIN_EXE_matte-pulp"))
         .env("APPDATA", appdata)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn sue-paper");
+        .expect("spawn matte-pulp");
     ChildGuard(child)
 }
 

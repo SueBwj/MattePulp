@@ -12,9 +12,9 @@ const names = {
   BambooLaid: 'Bamboo Laid', Mulberry: 'Mulberry',
 };
 const downloads = {
-  windows: {tag: 'v0.1.0', file: 'sue-paper-v0.1.0-windows-x64.zip', preview: false, match: /windows.*\.zip$/i},
-  mac: {tag: 'v0.1.1-macos.1', file: 'Sue-Paper-macOS-arm64-local-d9fb2c7.dmg', preview: true, match: /\.dmg$/i},
-  chrome: {tag: 'chrome-extension-v0.1.5', file: 'MattePulp-Chrome-v0.1.5.zip', preview: true, match: /chrome.*\.zip$/i},
+  windows: {tag: 'v0.1.0', file: 'matte-pulp-v0.1.0-windows-x64.zip', preview: false, match: /windows.*\.zip$/i},
+  mac: {tag: 'v0.1.1-macos.1', file: 'matte-pulp-v0.1.1-macos.1-arm64.dmg', preview: true, match: /\.dmg$/i},
+  chrome: {tag: 'chrome-extension-v0.1.5', file: 'matte-pulp-chrome-v0.1.5.zip', preview: true, match: /chrome.*\.zip$/i},
 };
 
 assert.deepEqual(TEXTURES.map(p => p.id), Object.keys(names));

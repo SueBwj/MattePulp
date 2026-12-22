@@ -105,8 +105,9 @@ def runtime_dependencies(archive, entries):
 class ChromePackageTest(unittest.TestCase):
     def test_local_package(self):
         with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "preview.zip"
-            subprocess.run([sys.executable, str(PACKAGER), "WORKTREE", str(output)], check=True)
+            version = json.loads((ROOT / "extension/manifest.json").read_bytes())["version"]
+            output = Path(temporary) / f"matte-pulp-chrome-v{version}.zip"
+            subprocess.run([sys.executable, str(PACKAGER), "WORKTREE"], cwd=temporary, check=True)
             self.verify_archive(output, lambda name: (ROOT / name).read_bytes())
 
     def test_committed_package_is_reproducible_and_preserves_contract(self):

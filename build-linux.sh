@@ -8,10 +8,11 @@ stage=$(mktemp -d target/.linux-build.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 out="$stage/linux"
 cargo run --locked --release --bin export_textures -- "$out/Textures" --base-tones
-cp linux/mattepulp.py "$out/mattepulp"
-chmod +x "$out/mattepulp"
+cp linux/mattepulp.py "$out/matte-pulp"
+chmod +x "$out/matte-pulp"
 cp LICENSE assets/app-icon.png "$out/"
-COPYFILE_DISABLE=1 tar -czf "$stage/MattePulp-Linux.tar.gz" -C "$stage" linux
+archive=matte-pulp-linux.tar.gz
+COPYFILE_DISABLE=1 tar -czf "$stage/$archive" -C "$stage" linux
 cp -R "$out" target/
-mv "$stage/MattePulp-Linux.tar.gz" target/
-echo "Run target/linux/mattepulp on a Linux desktop with GTK 3 and PyGObject."
+mv "$stage/$archive" target/
+echo "Run target/linux/matte-pulp on a Linux desktop with GTK 3 and PyGObject."

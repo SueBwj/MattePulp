@@ -55,7 +55,7 @@ jobs:
         env:
           LAB_CHROME: ${{ steps.chrome.outputs.path }}
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'MattePulp-Chrome.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'matte-pulp-chrome.zip'
           $lab = Join-Path $env:RUNNER_TEMP 'packaged-extension'
           $test = Resolve-Path 'tests/windows-chrome/extension.mjs'
           $cleanup = Resolve-Path 'tests/windows-chrome/cleanup.mjs'

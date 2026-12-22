@@ -6,11 +6,12 @@ if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && "$2" != --fixtures-only ) ]]; then
     exit 2
 fi
 output="$(cd "$1" && pwd)"
+app="$output/matte-pulp.app"
 shift
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/sue-paper-test.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$output/rust-target}"
-swift "$root/tests/package/macos-icon.swift" "$output/Sue-Paper.app" "$root/assets/app-icon.png"
+swift "$root/tests/package/macos-icon.swift" "$app" "$root/assets/app-icon.png"
 cargo fmt --manifest-path "$root/Cargo.toml" -- --check
 xcrun swift-format lint --strict "$root"/macos/*.swift
 cargo test --locked --manifest-path "$root/Cargo.toml" --lib --bin export_textures
@@ -29,8 +30,8 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -target arm64-apple-macosx12.0
     "$root/macos/IntensitySlider.swift" "$root/macos/LanguagePicker.swift" \
     "$root/macos/AppController.swift" "$root/macos/Tests.swift" \
     -o "$scratch/tests"
-"$scratch/tests" "$output/Sue-Paper.app/Contents/Resources" "$scratch" "$output/test-results" \
+"$scratch/tests" "$app/Contents/Resources" "$scratch" "$output/test-results" \
     "$root/tests/schedule-zone.csv" "$@"
 if [[ $# -eq 0 ]]; then
-    "$output/Sue-Paper.app/Contents/MacOS/Sue-Paper" --smoke-test "$scratch/smoke"
+    "$app/Contents/MacOS/matte-pulp" --smoke-test "$scratch/smoke"
 fi

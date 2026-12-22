@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-launcher = Path(__file__).resolve().parents[1] / "target/linux/mattepulp"
+launcher = Path(__file__).resolve().parents[1] / "target/linux/matte-pulp"
 # PyGObject derives the registered GType from the module name.
 module = runpy.run_path(str(launcher), run_name="mattepulp")
 Gtk = module["Gtk"]

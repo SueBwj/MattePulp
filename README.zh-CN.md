@@ -42,18 +42,18 @@
 
 | 平台 | 版本 | 下载 |
 |---|---|---|
-| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [sue-paper-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
-| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
+| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [matte-pulp-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/matte-pulp-v0.1.0-windows-x64.zip) |
+| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [matte-pulp-v0.1.1-macos.1-arm64.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/matte-pulp-v0.1.1-macos.1-arm64.dmg) |
 
 > **说明：** 已发布安装包可能落后于 `main` 分支（如需色调、定时与日落、macOS 强度滑杆等最新特性，请从源码构建）。macOS 预发布镜像为 ad-hoc 签名、未公证。
 
 ### Chrome 扩展
 
-在 [Releases 页面](https://github.com/SueBwj/MattePulp/releases)找到 `chrome-extension-v0.1.4`，在 Assets 中选择 `MattePulp-Chrome-v0.1.4.zip`，不要选择 `Source code (zip)`。如果尚未列出该附件，则目前无法从此页面下载。加载到 Chrome 前须先解压，详见[安装说明](extension/README.md)。
+下载 [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/releases/download/chrome-extension-v0.1.5/matte-pulp-chrome-v0.1.5.zip)，解压后按[安装说明](extension/README.md)加载到 Chrome。
 
 ## 使用
 
-- **Windows：** 解压后运行 `sue-paper.exe`，右键系统托盘图标即可调整纹理、色调、强度、打盹、应用排除与定时规则。配置文件位于 `%APPDATA%\Sue-Paper\settings.json`。
+- **Windows：** 解压后运行程序（v0.1.0 为 `sue-paper.exe`，源码构建为 `matte-pulp.exe`），右键系统托盘图标即可调整纹理、色调、强度、打盹、应用排除与定时规则。配置文件位于 `%APPDATA%\Sue-Paper\settings.json`。
 - **macOS：** 打开 `.dmg` 并启动 **MattePulp**，点击菜单栏图标，在「纸纹设置」中即时调节纹理、色调和强度。配置文件位于 `~/Library/Application Support/Sue-Paper/settings.json`，显示范围细节见 [macOS 说明](macos/README.md#display-behavior)。
 
 - **Linux 源码版** 在配置窗口切换纸纹、强度或色调，改动立即生效。最小化窗口保留覆盖，关闭窗口退出。设置位于 `$XDG_CONFIG_HOME/MattePulp/settings.json`，默认在 `~/.config/MattePulp/`。打盹、应用排除、登录启动和定时目前仅在 Windows 与 macOS 上提供。
@@ -75,7 +75,7 @@
 ### 自动化
 
 - **定时与日落：** 支持 24 小时制每日定时（`HH:mm`）与基于本地保存经纬度的日落至日出自动开启（采用 [NOAA 公开太阳方程](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) 估算），可单独或组合启用。手动关闭、打盹与应用排除始终优先。
-- **登录时启动：** 可在托盘或菜单栏直接开关。Windows 端建议先将 `sue-paper.exe` 放在长期保留的目录后再启用。
+- **登录时启动：** 可在托盘或菜单栏直接开关。Windows 端建议先将可执行文件放在长期保留的目录后再启用。
 
 ## 源码构建
 
@@ -85,10 +85,10 @@
 
 ```sh
 ./build-linux.sh
-./target/linux/mattepulp
+./target/linux/matte-pulp
 ```
 
-打包产物为 `target/MattePulp-Linux.tar.gz`。三平台测试、纸纹再生成及限制见[验证指南](tests/README.md)。
+打包产物为 `target/matte-pulp-linux.tar.gz`。三平台测试、纸纹再生成及限制见[验证指南](tests/README.md)。
 
 ### Windows
 
@@ -113,7 +113,7 @@ cargo test --all-targets
 ```sh
 ./build-macos.sh /tmp/mattepulp-build
 ./test-macos.sh /tmp/mattepulp-build
-open /tmp/mattepulp-build/Sue-Paper.app
+open /tmp/mattepulp-build/matte-pulp.app
 ```
 
 如需只运行夹具检查而不启动应用，可使用 `./test-macos.sh /tmp/mattepulp-build --fixtures-only`。两种测试模式都会将构建出的应用图标与产品源图比较。
