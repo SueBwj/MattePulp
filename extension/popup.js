@@ -13,6 +13,28 @@ const NOTICE_SAVE_FAILED = '未能保存偏好，已恢复原状态';
 const NOTICE_APPLY_FAILED = '未能更新当前网页纸层';
 const NOTICE_LOAD_FAILED = '未能读取已存偏好，已使用默认设置';
 
+// Match PaperButton's sin² lift over the first 78% of the selection.
+const liftFrames = Array.from({length: 25}, (_, i) => {
+  const lift = Math.sin(Math.PI * i / 24) ** 2;
+  return {
+    offset: 0.78 * i / 24,
+    transform: `translateY(${-3 * lift}px) rotate(${-0.1 * lift}rad)`,
+    boxShadow: `0 2px 4px rgb(0 0 0 / ${0.25 * lift})`,
+  };
+});
+
+function animateSelection(button) {
+  // The two segments measure 5 and 10 pixels. Keep the round cap hidden until pen-down.
+  button.querySelector('.swatch').animate(liftFrames, 340);
+  button.querySelector('path').animate([
+    {strokeDashoffset: '15px', opacity: 0, offset: 0},
+    {strokeDashoffset: '15px', opacity: 0, offset: 0.32},
+    {opacity: 1, offset: 0.33},
+    {strokeDashoffset: '10px', opacity: 1, offset: 0.52},
+    {strokeDashoffset: '0px', opacity: 1, offset: 1},
+  ], 340);
+}
+
 function fillPercent(intensity) {
   return `${((intensity - MIN_INTENSITY) / (MAX_INTENSITY - MIN_INTENSITY)) * 100}%`;
 }
@@ -28,11 +50,11 @@ async function paintSwatches(root) {
     try {
       const bytes = Uint8Array.from(atob(item.png), byte => byte.charCodeAt(0));
       bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
-      context.fillStyle = '#f7f5f0';
+      context.fillStyle = '#f4f0e8';
       context.fillRect(0, 0, canvas.width, canvas.height);
-      // Sample a 1:1 patch from the 30% tile twice so paper fibers remain readable at 32×32 CSS px.
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+      // The canvas clips the original 30% tile to its top-left 44 x 44 pixels.
+      context.drawImage(bitmap, 0, 0);
+      context.drawImage(bitmap, 0, 0);
     } catch {
       // Leave the neutral paper backdrop if swatch decoding fails.
     } finally {
@@ -56,15 +78,12 @@ export function initPopup(root = document, api = chrome) {
       button.dataset.texture = id;
       const canvas = root.createElement('canvas');
       canvas.className = 'swatch';
-      canvas.width = canvas.height = 48;
+      canvas.width = canvas.height = 44;
       canvas.setAttribute('aria-hidden', 'true');
       const name = root.createElement('span');
       name.className = 'texture-name';
       name.textContent = label;
-      const check = root.createElement('span');
-      check.className = 'texture-check';
-      check.setAttribute('aria-hidden', 'true');
-      check.textContent = '✓';
+      const check = root.getElementById('texture-check').content.cloneNode(true);
       button.append(canvas, name, check);
       return button;
     }));
@@ -90,6 +109,12 @@ export function initPopup(root = document, api = chrome) {
   let dragStartValue = DEFAULT_INTENSITY;
   let dragStartActive = false;
   let dragPreviewed = false;
+  const reducedMotion = root.defaultView?.matchMedia('(prefers-reduced-motion: reduce)');
+  let renderedTexture;
+  function stopSelection() {
+    for (const animation of grid.getAnimations({subtree: true})) animation.cancel();
+  }
+  reducedMotion?.addEventListener('change', stopSelection);
 
   function render() {
     if (!state.ready) {
@@ -107,6 +132,8 @@ export function initPopup(root = document, api = chrome) {
     }
 
     const disabled = !state.ready || !state.supported;
+    if (grid && (disabled || renderedTexture !== state.texture)) stopSelection();
+    renderedTexture = state.texture;
     for (const button of textureButtons) {
       button.disabled = disabled;
       button.setAttribute('aria-pressed', String(button.dataset.texture === state.texture));
@@ -212,7 +239,11 @@ export function initPopup(root = document, api = chrome) {
       if (!state.ready || !state.supported) return;
       const texture = button.dataset.texture;
       if (!isValidTextureId(texture)) return;
+      const changed = texture !== state.texture;
       void commitApply(texture, state.intensity, true);
+      if (changed && reducedMotion && !reducedMotion.matches) {
+        animateSelection(button);
+      }
     });
   }
 
