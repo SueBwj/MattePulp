@@ -345,6 +345,116 @@ async function sendKey(target, key, code, windowsVirtualKeyCode, text) {
   await target.call('Input.dispatchKeyEvent', {type: 'keyUp', key, code, windowsVirtualKeyCode});
 }
 
+const pickerAnimations = "document.getElementById('texture-grid').getAnimations({subtree: true})";
+
+async function checkPaperGrid(popup) {
+  assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Open without animation');
+  await waitPopupCondition(popup, `[...document.querySelectorAll('.swatch')].every(canvas =>
+    canvas.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 255)`, 'Paint paper samples');
+  const matches = await evalIn(popup, `(async () => {
+    const {TEXTURES} = await import(chrome.runtime.getURL('textures.js'));
+    const cards = [...document.querySelectorAll('.texture-card')];
+    return Promise.all(cards.map(async (card, i) => {
+      const {id, label, png} = TEXTURES[i];
+      const sample = card.querySelector('canvas');
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + png;
+      await image.decode();
+      const ref = document.createElement('canvas');
+      ref.width = ref.height = 44;
+      const ctx = ref.getContext('2d');
+      ctx.fillStyle = '#f4f0e8';
+      ctx.fillRect(0, 0, 44, 44);
+      for (let pass = 0; pass < 2; pass++) ctx.drawImage(image, 0, 0, 44, 44, 0, 0, 44, 44);
+      const expected = ctx.getImageData(0, 0, 44, 44).data;
+      const actual = sample.getContext('2d').getImageData(0, 0, 44, 44).data;
+      return card.dataset.texture === id && card.innerText.trim() === label &&
+        sample.width === 44 && sample.height === 44 && actual.every((v, j) => v === expected[j]);
+    }));
+  })()`);
+  assert.deepEqual(matches, Array(8).fill(true), 'All labels and double-painted 30% crops match');
+  const layout = await evalIn(popup, `(() => {
+    const cards = [...document.querySelectorAll('.texture-card')];
+    const longName = cards[2].querySelector('.texture-name');
+    const original = longName.textContent;
+    const result = [];
+    for (const scale of [1, 1.25, 2]) {
+      document.body.style.zoom = scale;
+      longName.textContent = 'Sunbaked Parchment';
+      result.push(cards.every((card, i) => {
+        const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
+        const box = card.getBoundingClientRect();
+        return Math.abs(box.width / scale - 180) < 1 && Math.abs(sample.width / scale - 44) < 1 &&
+          box.top === cards[i - i % 2].getBoundingClientRect().top &&
+          sample.right < label.left && label.right < check.left && check.right < box.right &&
+          label.bottom < box.bottom && card.scrollWidth <= card.clientWidth;
+      }));
+    }
+    document.body.style.zoom = '';
+    longName.textContent = original;
+    return result;
+  })()`);
+  assert.deepEqual(layout, [true, true, true], 'Two columns and wrapped names at 100%, 125%, 200% CSS zoom');
+  await waitPopupCondition(popup, `Math.abs(innerWidth - document.body.offsetWidth) <= 1 &&
+    document.documentElement.scrollHeight <= innerHeight + 1`, 'Popup auto-resize after zoom');
+  const size = await evalIn(popup, '({width: innerWidth, height: innerHeight})');
+  assert(Math.abs(size.width - 400) <= 1 && size.height <= 600, JSON.stringify(size));
+  const {nodes} = await popup.call('Accessibility.getFullAXTree');
+  const buttons = nodes.filter(node => node.role.value === 'button' && node.properties?.some(p => p.name === 'pressed'));
+  assert.deepEqual(buttons.map(node => node.name.value),
+    ['经典哑光', '织物纹理', '羊皮纸', '薄纱雾面', '云纤宣纸', '冷压棉纸', '竹帘纹纸', '桑皮纸']);
+  assert.deepEqual(buttons.map(node => node.properties.find(p => p.name === 'pressed').value.value),
+    ['true', ...Array(7).fill('false')]);
+  console.log('Paper grid pixels and layout passed', size);
+}
+
+async function checkSelectionMotion(popup) {
+  const media = value => popup.call('Emulation.setEmulatedMedia', {
+    features: [{name: 'prefers-reduced-motion', value}],
+  });
+  await media('no-preference');
+  const motion = await evalIn(popup, `(() => {
+    const [classic, weave] = document.querySelectorAll('.texture-card');
+    weave.click();
+    classic.click();
+    weave.click();
+    const animations = ${pickerAnimations};
+    const frame = p => {
+      for (const a of animations) {
+        a.pause();
+        a.currentTime = p * 340;
+      }
+      const matrix = new DOMMatrix(getComputedStyle(weave.querySelector('canvas')).transform);
+      const tick = getComputedStyle(weave.querySelector('path'));
+      return [matrix.f, matrix.b, Number(tick.opacity), parseFloat(tick.strokeDashoffset)];
+    };
+    const frames = [0.2, 0.39, 0.52, 0.8].map(frame);
+    frame(0.39);
+    return {
+      targets: animations.map(a => [a.effect.target.closest('button').dataset.texture, a.effect.getTiming().duration]),
+      checks: [...document.querySelectorAll('.texture-check')].filter(el => getComputedStyle(el).visibility === 'visible').length,
+      frames,
+    };
+  })()`);
+  assert.deepEqual(motion.targets, [['WhisperWeave', 340], ['WhisperWeave', 340]]);
+  assert.equal(motion.checks, 1);
+  const [before, lift, corner, settle] = motion.frames;
+  assert.equal(before[2], 0);
+  assert(Math.abs(lift[0] + 3) < 0.01 && Math.abs(lift[1] + 0.1) < 0.001);
+  assert(lift[3] > 10 && lift[3] < 15 && Math.abs(corner[3] - 10) < 0.01);
+  assert(Math.abs(settle[0]) < 0.01 && settle[3] > 0 && settle[3] < 10);
+  await snap(popup, 'after-popup-lift.png');
+  await media('reduce');
+  await waitPopupCondition(popup, `${pickerAnimations}.length === 0`, 'Cancel lift when reduced motion changes');
+  await evalIn(popup, "document.querySelector('.texture-card').focus()");
+  await sendKey(popup, 'Enter', 'Enter', 13, '\r');
+  assert.equal((await popupState(popup)).selectedTexture, 'ClassicMatte');
+  assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Reduced motion selection');
+  await media('no-preference');
+  await sendKey(popup, 'Enter', 'Enter', 13, '\r');
+  assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Selecting current paper stays still');
+}
+
 async function status(worker, pattern) {
   return within(evalIn(worker, `new Promise((resolve, reject) => {
     const end = Date.now() + 10000;
@@ -720,6 +830,7 @@ try {
   assert.equal(freshKeyboardUi.statusState, 'off');
   assert.equal(freshKeyboardUi.selectedTexture, 'ClassicMatte');
   assert.equal(freshKeyboardUi.intensity, 15);
+  await checkPaperGrid(popup);
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
   await snap(popup, 'after-popup-light-off.png');
 
@@ -738,6 +849,15 @@ try {
     await sendKey(popup, 'Tab', 'Tab', 9);
     const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.tagName`);
     focusedIds.push(active);
+    if (i === 0) {
+      assert(await evalIn(popup, `document.activeElement.matches(':focus-visible') &&
+        getComputedStyle(document.activeElement).outlineWidth === '2px'`));
+      await snap(popup, 'after-popup-focus.png');
+    }
+    if (active === 'intensity-slider') {
+      assert.equal(await evalIn(popup, 'getComputedStyle(document.activeElement.parentElement).outlineWidth'), '2px');
+      await snap(popup, 'after-popup-slider-focus.png');
+    }
   }
   assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'toggle-btn']);
 
@@ -751,6 +871,10 @@ try {
   await sendKey(popup, 'ArrowRight', 'ArrowRight', 39);
   await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '16%'`, 'Keyboard ArrowRight 16%');
   await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 16) return res(s); if (Date.now() > end) return rej(new Error('storage not 16')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 16%');
+  await sendKey(popup, 'ArrowRight', 'ArrowRight', 39);
+  await waitPopupCondition(popup, "document.getElementById('intensity-slider').getAttribute('aria-valuetext') === '17%'", 'Keyboard 17%');
+  assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Strength changes stay still');
+  await sendKey(popup, 'ArrowLeft', 'ArrowLeft', 37);
   await sendKey(popup, 'ArrowLeft', 'ArrowLeft', 37);
   await waitPopupCondition(popup, `document.getElementById('intensity-value').textContent === '15%'`, 'Keyboard ArrowLeft 15%');
   await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15) return res(s); if (Date.now() > end) return rej(new Error('storage not 15')); setTimeout(f, 25); }; f(); })`), 'Keyboard commit 15%');
@@ -786,6 +910,7 @@ try {
   await within(evalIn(worker, `new Promise((res, rej) => { const end = Date.now() + 5000; const f = async () => { const s = await chrome.storage.local.get(['intensity']); if (s.intensity === 15) return res(s); if (Date.now() > end) return rej(new Error('storage not 15')); setTimeout(f, 25); }; f(); })`), 'Commit back to 15%');
 
   const textureHashes = [classic15Hash];
+  await checkSelectionMotion(popup);
   for (const [id, file] of [
     ['WhisperWeave', 'after-reading-weave-15.png'],
     ['Parchment', 'after-reading-parchment-15.png'],
@@ -841,6 +966,7 @@ try {
   await clickInPopup(popup, '.texture-card[data-texture="VellumMist"]');
   await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, 'Save error rollback notice');
   const rollbackUi = await popupState(popup);
+  assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Rollback cancels selection');
   assert.equal(rollbackUi.selectedTexture, 'Parchment', 'Popup must roll back to previous texture on save failure');
   assert.equal(rollbackUi.intensity, showcaseIntensity);
   assert.match(rollbackUi.noticeText, /未能保存偏好/);
@@ -850,6 +976,7 @@ try {
     returnByValue: true,
   }));
   assert.deepEqual(liveAfterRollback, {textureId: 'Parchment', intensity: showcaseIntensity});
+  await waitPopupCondition(popup, "document.getElementById('toggle-btn').getBoundingClientRect().bottom <= innerHeight", 'Save error fits popup');
   await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 1, y: 1});
   await new Promise(resolvePaint => setTimeout(resolvePaint, 160));
   await snap(popup, 'after-popup-save-error.png');
@@ -1171,6 +1298,7 @@ try {
   await browser.call('Target.activateTarget', {targetId: restoredTarget.id});
   popup = await openPopup(extension.id);
   const restartUi = await popupState(popup);
+  assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Restore without animation');
   assert.equal(restartUi.statusState, 'off');
   assert.equal(restartUi.selectedTexture, 'VellumMist', 'Local texture preference must survive browser restart');
   assert.equal(restartUi.intensity, showcaseIntensity, 'Local intensity preference must survive browser restart');
