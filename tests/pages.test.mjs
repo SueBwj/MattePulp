@@ -23,7 +23,7 @@ test('compare source papers, choose a release and reach it even without the prev
     await ready();
     assert.deepEqual(requests.filter(p => p.endsWith('.png') && !p.endsWith('/logo.png')), ['/MattePulp/BambooLaid.png']);
     assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('[aria-pressed=true], input'), e => e.value)`),
-      ['50', 'BambooLaid', '24', 'LightWarm']);
+      ['50', 'BambooLaid', '80', 'LightWarm']);
     if (await evaluate('document.documentElement.lang === "en"')) await click('#language');
     assert.match(await fit(), /源码构建/);
     await click('#language');
@@ -37,10 +37,12 @@ test('compare source papers, choose a release and reach it even without the prev
     blocked.clear();
     await select('ClassicMatte');
     await select('Original');
-    assert.match(await fit(), /Only the Chrome/);
+    assert.match(await fit(), /Only the Chrome.*24%/);
     await evaluate(`document.querySelector('#intensity').focus()`);
     await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', windowsVirtualKeyCode: 39});
-    assert.match(await fit(), /all three/);
+    assert.match(await fit(), /from source/);
+    await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'End', windowsVirtualKeyCode: 35});
+    assert.match(await fit(), /30% in all three/);
 
     // Sample several rows, including the next repeat. Low alpha rounds twice in Canvas;
     // compare premultiplied channels in the same units as the native reference.
@@ -71,7 +73,12 @@ test('compare source papers, choose a release and reach it even without the prev
         }
       }
     }
-    await strength(30);
+    await strength(0);
+    assert.match(await fit(), /from source/);
+    assert((await sample()).every(pixel => pixel[3] === 0));
+    await strength(50);
+    assert.match(await fit(), /15% in all three/);
+    await strength(100);
     for (const {id} of TEXTURES) {
       await select(id);
       await checkTile(id);
@@ -82,10 +89,16 @@ test('compare source papers, choose a release and reach it even without the prev
       await checkTile('Mulberry', tone);
     }
     const full = reference('Mulberry');
-    for (let value = 15; value <= 30; value++) {
+    for (let value = 0; value <= 100; value++) {
       await strength(value);
+      const alpha = await evaluate("document.querySelector('#paper').getContext('2d').globalAlpha");
+      assert(Math.abs(alpha - value / 100) < 1e-6);
       const actual = await sample();
-      assert(actual.every((pixel, i) => Math.abs(pixel[3] - full[i][3] * value / 30) <= 1), `${value}%`);
+      for (const [i, pixel] of actual.entries()) {
+        // Compare 8-bit values after rounding. Canvas also quantizes globalAlpha.
+        const expected = Math.round(full[i][3] * value / 100);
+        assert(Math.abs(pixel[3] - expected) <= 1, `${value}% at ${points[i]}: ${pixel[3]} vs ${expected}`);
+      }
     }
     await evaluate(`document.querySelector('#split').focus()`);
     for (const [key, code, end] of [['End', 35, 100], ['Home', 36, 0]]) {

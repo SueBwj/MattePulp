@@ -18,7 +18,7 @@ const downloads = {
 };
 
 assert.deepEqual(TEXTURES.map(p => p.id), Object.keys(names));
-assert.deepEqual([MIN_INTENSITY, MAX_INTENSITY, BASE_INTENSITY], [15, 30, 30]);
+assert.deepEqual([MIN_INTENSITY, MAX_INTENSITY, BASE_INTENSITY], [0, 30, 30]);
 let html = readFileSync(source('index.html'), 'utf8');
 for (const [platform, {tag, file, match}] of Object.entries(downloads)) {
   const version = tag.replace(/^chrome-extension-/, '');

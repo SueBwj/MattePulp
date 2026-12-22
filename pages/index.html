@@ -54,10 +54,10 @@
         <div class="choices" role="group" aria-labelledby="papers"><!-- papers --></div>
         <div class="row">
           <label for="intensity" data-en="Intensity">纸纹强度</label>
-          <output for="intensity">24%</output>
+          <output for="intensity">80%</output>
         </div>
-        <input id="intensity" type="range" min="15" max="30" step="1" value="24">
-        <div class="row ends"><span>15%</span><span>30%</span></div>
+        <input id="intensity" type="range" min="0" max="100" step="1" value="80">
+        <div class="row ends"><span>0%</span><span>100%</span></div>
         <h2 id="tone" data-en="Tone">色调</h2>
         <div class="tones" role="group" aria-labelledby="tone">
           <button value="Original" data-en="Original">原色</button>
@@ -74,7 +74,7 @@
       <div class="version">
         <h3>Windows <small>x64</small></h3>
         <p data-en="Source: highlight a tray menu option to preview it. Press Esc to cancel.">源码版：在托盘菜单高亮选项即可预览，按 Esc 取消。</p>
-        <div>{{windows}}<small data-en="4 levels: 15, 20, 25, 30%">4 档强度：15、20、25、30%</small></div>
+        <div>{{windows}}<small data-en="4 opacity levels: 15, 20, 25, 30%">4 档不透明度：15%、20%、25%、30%</small></div>
       </div>
       <div class="version">
         <h3>macOS <small>Apple Silicon</small></h3>

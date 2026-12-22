@@ -14,13 +14,17 @@ let tone = $('.tones [aria-pressed="true"]');
 let image, pending, pattern, failed;
 
 function compatibility() {
-  if (!released.includes(paper.value) || tone.value !== 'Original') {
+  // Existing downloads label their controls with whole opacity percentages.
+  const percent = intensity.valueAsNumber;
+  const opacity = Math.round(percent * 30 / 100);
+  if (!released.includes(paper.value) || tone.value !== 'Original' ||
+      opacity < 15 || Math.round(opacity * 100 / 30) !== percent) {
     return english ? 'Build from source for this combination.' : '这组设置需要从源码构建。';
   }
-  if ([15, 20, 25, 30].includes(intensity.valueAsNumber)) {
-    return english ? 'Available in all three downloads.' : '三个下载包都支持这组设置。';
+  if ([15, 20, 25, 30].includes(opacity)) {
+    return english ? `Use ${opacity}% in all three downloads.` : `三个下载包均可选 ${opacity}%。`;
   }
-  return english ? 'Only the Chrome preview ZIP includes this combination.' : '三个下载包里，仅 Chrome 版支持这组设置。';
+  return english ? `Only the Chrome preview ZIP offers this setting (${opacity}%).` : `仅 Chrome 预览版支持这组设置，请选 ${opacity}%。`;
 }
 
 // Dragging the divider should not repeat an unchanged live-region announcement.
@@ -40,7 +44,7 @@ function describe() {
     : live ? (english ? 'Drag to compare' : '拖动分界线对比') : (english ? 'Loading paper…' : '纸纹加载中…'));
   announce('#fit', live ? compatibility() : '');
   announce('output', `${intensity.value}%`);
-  intensity.style.setProperty('--strength', `${(intensity.valueAsNumber - 15) / 15 * 100}%`);
+  intensity.style.setProperty('--strength', `${intensity.value}%`);
   intensity.setAttribute('aria-valuetext', `${intensity.value}%`);
   split.setAttribute('aria-valuetext', (english ? 'Original ' : '原屏 ') + split.value + '%');
   sheet.style.setProperty('--split', split.value + '%');
@@ -95,7 +99,7 @@ function paint() {
       if (!pattern || context.isContextLost?.()) throw Error('Paper canvas unavailable');
       context.clearRect(0, 0, width, height);
       context.fillStyle = pattern;
-      context.globalAlpha = intensity.valueAsNumber / 30;
+      context.globalAlpha = intensity.valueAsNumber / 100;
       context.fillRect(0, 0, width, height);
     } catch {
       failed = true;
