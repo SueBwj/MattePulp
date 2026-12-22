@@ -355,7 +355,9 @@ class Paper(Gtk.Application):
     def pass_through(layer):
         window = layer.get_window()
         window.set_pass_through(True)
-        window.input_shape_combine_region(cairo.Region(), 0, 0)
+        # GTK reapplies the widget's input shape when mapping the window.
+        # Setting only the GDK window shape lets X11 intercept clicks again.
+        layer.input_shape_combine_region(cairo.Region())
 
     def draw(self, layer, context):
         context.set_operator(cairo.OPERATOR_CLEAR)

@@ -83,6 +83,13 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Chrome can cap the popup below its preferred width on scaled displays. */
+@media (max-width: 399px) {
+  html, body {
+    max-width: 100%;
+  }
+}
+
 .panel {
   display: flex;
   flex-direction: column;

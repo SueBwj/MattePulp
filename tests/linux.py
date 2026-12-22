@@ -25,6 +25,21 @@ def settle(predicate):
 
 
 class LinuxDesktop(unittest.TestCase):
+    def check_pointer_target(self, app):
+        # A GDK pass-through flag alone doesn't guarantee that the mapped
+        # overlay has an empty X11 input region. Ask the server what is hit.
+        screen = app.panel.get_screen()
+        if module["backend"](screen) != "x11":
+            return
+        pointer = app.panel.get_display().get_default_seat().get_pointer()
+        panel = app.panel.get_window()
+        _, x, y = panel.get_origin()
+        pointer.warp(screen, x + 100, y + 100)
+        app.panel.get_display().sync()
+        target, _, _ = pointer.get_window_at_position()
+        self.assertIsNotNone(target)
+        self.assertEqual(target.get_toplevel(), panel)
+
     def check_picker(self, app):
         from gi.repository import Atk
 
@@ -142,6 +157,7 @@ class LinuxDesktop(unittest.TestCase):
             layer = app.layers[0]
             self.assertFalse(layer.get_accept_focus())
             self.assertTrue(layer.get_window().get_pass_through())
+            self.check_pointer_target(app)
             self.assertEqual(len(app.layers), app.panel.get_display().get_n_monitors())
             self.assertEqual(app.slider.get_value(), 20)
             self.check_picker(app)
@@ -176,6 +192,7 @@ class LinuxDesktop(unittest.TestCase):
             app.slider.set_value(17)
             app.enabled.set_active(True)
             self.assertTrue(layer.get_visible())
+            self.check_pointer_target(app)
             saved = module["load"](app.path)
             self.assertEqual(saved, dict(enabled=True, texture="Mulberry", tone="WarmPaper", intensity=17))
             app.path = app.path / "not-a-directory"
