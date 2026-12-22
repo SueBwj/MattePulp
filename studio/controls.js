@@ -2,7 +2,6 @@ const byId = id => document.getElementById(id);
 const sheet = byId('sheet');
 const canvas = byId('paper');
 const slider = byId('intensity');
-const tones = {Original: [0,0,0], LightWarm: [14,3,-18], WarmPaper: [30,6,-38]};
 const descriptions = {
   ClassicMatte: '细密均匀的哑光颗粒，适合长篇阅读。',
   WhisperWeave: '交错的细纹，让平整的背景多一点织物感。',
@@ -16,7 +15,7 @@ const descriptions = {
 const defaults = {texture:'ClassicMatte', intensity:20, tone:'Original'};
 const storageKey = 'MattePulp.paper';
 let settings = {...defaults}, original = {}, mode = 'full';
-let pattern, renderedKey;
+const drawPaper = paperRenderer(sheet, canvas);
 const images = new Map();
 
 function validate(data) {
@@ -34,55 +33,12 @@ try {
   if (saved) settings = validate(JSON.parse(saved));
 } catch { /* Offline preview also works when browser storage is disabled. */ }
 
-// Draw a contour illustration directly in the sample page.
-for (let i = 0; i < 54; i++) {
-  const path = document.createElementNS('http://www.w3.org/2000/svg','path');
-  let d = '';
-  for (let x = 0; x <= 600; x += 2) {
-    const t = i/54;
-    const y = 43 + 101*t + (1-t)*(24*Math.sin(x/61+3*t) + 11*Math.cos(x/24+t)
-      + 22*Math.cos(x/140+5) + 1.3*Math.sin(x/4+i/9));
-    d += (x ? 'L' : 'M') + x + ' ' + y.toFixed(1);
-  }
-  path.setAttribute('d', d);
-  path.setAttribute('fill','none');
-  path.setAttribute('stroke','currentColor');
-  path.setAttribute('stroke-width',0.6 + i/70);
-  path.setAttribute('opacity',0.42 + i/100);
-  byId('hills').append(path);
-}
+drawHills(byId('hills'));
 
 function paint() {
   const image = images.get(settings.texture);
   if (!image?.naturalWidth || mode === 'none') return;
-  const ctx = canvas.getContext('2d');
-  const key = settings.texture + settings.tone;
-  if (key !== renderedKey) {
-    const tile = document.createElement('canvas');
-    tile.width = tile.height = 512;
-    const brush = tile.getContext('2d');
-    brush.drawImage(image,0,0);
-    if (settings.tone !== 'Original') {
-      const pixels = brush.getImageData(0,0,512,512);
-      const shifts = tones[settings.tone];
-      for (let i = 0; i < pixels.data.length; i += 4) {
-        for (let c = 0; c < 3; ++c) pixels.data[i+c] += shifts[c];
-      }
-      brush.putImageData(pixels,0,0);
-    }
-    pattern = ctx.createPattern(tile,'repeat');
-    renderedKey = key;
-  }
-  const width = Math.round(sheet.clientWidth*devicePixelRatio);
-  const height = Math.round(sheet.clientHeight*devicePixelRatio);
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  ctx.clearRect(0,0,width,height);
-  ctx.fillStyle = pattern;
-  ctx.globalAlpha = settings.intensity/30;
-  ctx.fillRect(0,0,width,height);
+  drawPaper(image, settings.tone, settings.intensity/30);
 }
 
 function showSplit() {

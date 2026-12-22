@@ -1,14 +1,8 @@
-* { box-sizing:border-box }
-:root { --ink:#203a31; --green:#205444; --line:#d4d8ce; --muted:#626e65; color:var(--ink); background:#f3f3ec; font:15px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif }
-body { max-width:1200px; padding:0 42px 26px; margin:auto }
+header { margin-bottom:28px }
 header, .bar, .ends, .caption, .folio { display:flex; align-items:center; justify-content:space-between; gap:10px }
-header { height:84px; border-bottom:1px solid var(--line); margin-bottom:28px }
-.brand { display:flex; gap:12px; align-items:center; font:bold 24px Georgia,serif }
 small { padding-left:14px; border-left:1px solid #bec7bc; font:500 14px system-ui; letter-spacing:2px }
-button, input { color:inherit; font:inherit; cursor:pointer }
 button { border:1px solid transparent; background:none; border-radius:7px; padding:8px 12px; font-size:14px; white-space:nowrap }
 button:hover { background:#e4ebe2 }
-:focus-visible { outline:3px solid #b27948; outline-offset:3px }
 main { display:grid; grid-template-columns:minmax(0,1fr) 356px; gap:clamp(32px,5vw,70px) }
 .group { display:flex; background:#e6e9df; border-radius:9px; padding:3px; gap:2px }
 .group button { flex:1; padding:5px 17px }
