@@ -221,7 +221,9 @@ class Paper(Gtk.Application):
         self.panel = Gtk.ApplicationWindow(application=self, title="MattePulp")
         self.panel.set_icon_from_file(str(ROOT / "app-icon.png"))
         self.panel.connect("destroy", lambda *_: self.clear_layers())
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        # Request both columns by default, but allow scrolling when the
+        # monitor is narrower than the labels at the user's text scale.
+        scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True)
         self.panel.add(scroll)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=16)
         scroll.add(box)

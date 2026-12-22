@@ -48,9 +48,16 @@ export async function applyOverlay(textureId, texturePng, intensity) {
       textureId: null,
       intensity: null,
       redraw: null,
+      updatePosition() {
+        if (!controller.layer) return;
+        if (!controller.layer.isConnected) { controller.remove(); return; }
+        controller.redraw(false);
+      },
       remove() {
         controller.seq += 1;
         window.removeEventListener('pagehide', controller.remove);
+        window.removeEventListener('scroll', controller.updatePosition);
+        window.removeEventListener('resize', controller.updatePosition);
         controller.resize?.disconnect();
         controller.layer?.remove();
         controller.layer = null;
@@ -63,6 +70,8 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     };
     globalThis[key] = controller;
     window.addEventListener('pagehide', controller.remove);
+    window.addEventListener('scroll', controller.updatePosition, {passive: true});
+    window.addEventListener('resize', controller.updatePosition);
   }
   const token = ++controller.seq;
   if (controller.layer?.isConnected && controller.context && controller.pattern && controller.textureId === textureId) {
@@ -93,29 +102,35 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     const context = layer.getContext('2d');
     const pattern = context.createPattern(tile, 'repeat');
     if (!pattern) throw new Error('Cannot create paper pattern');
+    const tileWidth = tile.width, tileHeight = tile.height;
+    let lastX, lastY;
     const draw = (alphaIntensity, force = true) => {
       // Match physical pixels under zoom, with a 16 MP ceiling per tab.
       const w = layer.clientWidth, h = layer.clientHeight;
       if (!w || !h) return;
       const scale = Math.min(globalThis.devicePixelRatio || 1, Math.sqrt(16777216 / (w*h)), 16384 / Math.max(w,h));
       const width = Math.max(1, Math.round(w*scale)), height = Math.max(1, Math.round(h*scale));
+      // Anchor the repeating grain to document pixels, even on very long pages.
+      const x = Math.round(window.scrollX * scale) % tileWidth;
+      const y = Math.round(window.scrollY * scale) % tileHeight;
       if (layer.width !== width || layer.height !== height) {
         layer.width = width;
         layer.height = height;
       } else {
-        if (!force) return;
+        if (!force && x === lastX && y === lastY) return;
         context.clearRect(0, 0, width, height);
       }
+      pattern.setTransform({e: -x, f: -y});
       context.globalAlpha = alphaIntensity / 30;
       context.fillStyle = pattern;
       context.fillRect(0, 0, width, height);
+      lastX = x;
+      lastY = y;
     };
     document.documentElement.append(layer);
     draw(intensity);
     resize = new ResizeObserver(() => {
-      if (controller.layer !== layer) return;
-      if (!layer.isConnected) { controller.remove(); return; }
-      draw(controller.intensity, false);
+      if (controller.layer === layer) controller.updatePosition();
     });
     resize.observe(layer, {box: 'device-pixel-content-box'});
     controller.resize?.disconnect();
@@ -126,7 +141,7 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     controller.pattern = pattern;
     controller.textureId = textureId;
     controller.intensity = intensity;
-    controller.redraw = () => draw(controller.intensity);
+    controller.redraw = force => draw(controller.intensity, force);
     return {status: 'shown', textureId, intensity};
   } catch (error) {
     resize?.disconnect();

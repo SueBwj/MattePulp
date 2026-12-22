@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-launcher = Path(__file__).resolve().parents[1] / "target/linux/mattepulp"
+launcher = Path(__file__).resolve().parents[1] / "target/linux/matte-pulp"
 # PyGObject derives the registered GType from the module name.
 module = runpy.run_path(str(launcher), run_name="mattepulp")
 Gtk = module["Gtk"]
@@ -32,6 +32,10 @@ class LinuxDesktop(unittest.TestCase):
             "ClassicMatte", "WhisperWeave", "Parchment", "VellumMist",
             "RicePaper", "CottonRag", "BambooLaid", "Mulberry",
         ])
+        scroll = app.panel.get_child()
+        self.assertLessEqual(app.panel.get_allocated_width(),
+                             app.panel.get_display().get_monitor_at_window(app.panel.get_window()).get_workarea().width)
+        self.assertGreaterEqual(scroll.get_hadjustment().get_upper(), app.grid.get_allocated_width())
         for index, (texture, button) in enumerate(app.papers.items()):
             self.assertEqual(app.grid.get_child_at(index % 2, index // 2), button)
             self.assertTrue(button.get_can_focus())

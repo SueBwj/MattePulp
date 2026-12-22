@@ -62,9 +62,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/test/mattepulp-platforms-')
         with:
-          name: MattePulp-Windows-x64-test
+          name: matte-pulp-windows-x64-test
           path: |
-            target/release/sue-paper.exe
+            target/release/matte-pulp.exe
             target/release/LICENSE
           if-no-files-found: error
           retention-days: 1

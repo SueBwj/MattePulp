@@ -20,18 +20,18 @@ class LinuxArchive(unittest.TestCase):
             self.assertTrue(Path(settings.name).exists())
             self.assertTrue(Path(old_tile.name).exists())
 
-        with tarfile.open(TARGET / "MattePulp-Linux.tar.gz", "r:gz") as archive:
+        with tarfile.open(TARGET / "matte-pulp-linux.tar.gz", "r:gz") as archive:
             catalog = json.load(archive.extractfile("linux/Textures/catalog.json"))
             self.assertEqual(len({paper["id"] for paper in catalog}), 8)
             tiles = {f"linux/Textures/{paper['id']}-{tone}.bgra"
                      for paper in catalog for tone in ("Original", "LightWarm", "WarmPaper")}
-            sources = {"linux/mattepulp": "linux/mattepulp.py", "linux/LICENSE": "LICENSE",
+            sources = {"linux/matte-pulp": "linux/mattepulp.py", "linux/LICENSE": "LICENSE",
                        "linux/app-icon.png": "assets/app-icon.png"}
             files = [item for item in archive if not item.isdir()]
             self.assertCountEqual([item.name for item in files],
                                   [*sources, "linux/Textures/catalog.json", *tiles])
             self.assertTrue(all(item.isfile() for item in files))
-            self.assertTrue(archive.getmember("linux/mattepulp").mode & 0o100)
+            self.assertTrue(archive.getmember("linux/matte-pulp").mode & 0o100)
             for name, path in sources.items():
                 self.assertEqual(archive.extractfile(name).read(), (ROOT / path).read_bytes())
             for name in tiles:

@@ -30,7 +30,7 @@ function documentHarness(t) {
   let failPaint = false;
   const decode = () => {
     decodeCount += 1;
-    return {close() { operations.push('release tile'); }};
+    return {width: 512, height: 512, close() { operations.push('release tile'); }};
   };
   const restricted = (kind, value) => new Proxy(value, {get(target, key) {
     if (!Object.hasOwn(target, key)) throw Error(`unexpected ${kind} property ${String(key)}`);
@@ -42,7 +42,8 @@ function documentHarness(t) {
   });
   const documentElement = {append(node) { nodes.add(node); }};
   const globals = {
-    window: restricted('window', {navigation: restricted('navigation', events('nav:')), ...events('')}),
+    window: restricted('window', {scrollX: 0, scrollY: 0, navigation: restricted('navigation', events('nav:')), ...events('')}),
+    devicePixelRatio: 1,
     document: restricted('document', {
       documentElement,
       createElement(tag) {
@@ -60,7 +61,9 @@ function documentHarness(t) {
             const ctx = {
               globalAlpha: 1,
               fillStyle: null,
-              createPattern() { return {id: Symbol('pattern')}; },
+              createPattern() {
+                return {id: Symbol('pattern'), setTransform(matrix) { this.transform = matrix; }};
+              },
               clearRect(x, y, w, h) { operations.push(['clear', x, y, w, h]); },
               fillRect(x, y, w, h) {
                 if (failPaint) throw Error('draw blocked');
@@ -294,6 +297,39 @@ test('Approved intensity scaling: same-texture adjustment updates globalAlpha wi
   assert.deepEqual(setOverlayIntensity('Parchment', 20), {status: 'missing'});
   assert.throws(() => setOverlayIntensity('ClassicMatte', 14), RangeError);
   assert.throws(() => setOverlayIntensity('ClassicMatte', 31), RangeError);
+});
+
+test('Paper stays anchored across scrolling, zoom, intensity and texture changes', async t => {
+  const {listeners, paints, getDecodeCount} = documentHarness(t);
+  const offset = () => paints.at(-1).pattern.transform;
+  window.scrollX = 13;
+  window.scrollY = 600;
+  await applyOverlay('ClassicMatte', classicPng, 15);
+  assert.deepEqual(offset(), {e: -13, f: -88});
+
+  window.scrollX = -27;
+  window.scrollY = 1011;
+  listeners.get('scroll')();
+  assert.deepEqual(offset(), {e: 27, f: -499});
+  window.scrollY += 512;
+  listeners.get('scroll')();
+  assert.equal(paints.length, 2, 'A whole tile leaves the same pixels');
+  assert.equal(getDecodeCount(), 1);
+
+  globalThis.devicePixelRatio = 2;
+  listeners.get('resize')();
+  assert.deepEqual(offset(), {e: 54, f: -486});
+  setOverlayIntensity('ClassicMatte', 22);
+  assert.deepEqual(offset(), {e: 54, f: -486});
+  await applyOverlay('Parchment', parchmentPng, 22);
+  assert.deepEqual(offset(), {e: 54, f: -486});
+  window.scrollY = 0.5;
+  listeners.get('scroll')();
+  assert.deepEqual(offset(), {e: 54, f: -1});
+  assert.equal(paints.at(-1).alpha, 22 / 30);
+  assert.equal(getDecodeCount(), 2);
+  closeOverlay();
+  assert.equal(listeners.size, 0);
 });
 
 for (const failedStage of ['decode', 'draw']) {

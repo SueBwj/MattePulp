@@ -10,6 +10,7 @@ use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SHRegGetBoolUSValueW, SetWindowSubclass,
@@ -26,7 +27,6 @@ struct Panel {
     language: Language,
     palette: Palette,
     selection: Selection,
-    confirming: bool,
 }
 
 thread_local! {
@@ -38,6 +38,33 @@ pub fn handle() -> Option<HWND> {
 }
 
 unsafe fn palette() -> Palette {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as _,
+        ..Default::default()
+    };
+    if SystemParametersInfoW(
+        SPI_GETHIGHCONTRAST,
+        contrast.cbSize,
+        Some(std::ptr::addr_of_mut!(contrast).cast()),
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+    )
+    .is_ok()
+        && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
+    {
+        let rgb = |index| {
+            let [r, g, b, _] = GetSysColor(index).to_le_bytes();
+            [r, g, b]
+        };
+        let background = rgb(COLOR_WINDOW);
+        let text = rgb(COLOR_WINDOWTEXT);
+        return Palette {
+            background,
+            surface: background,
+            text,
+            ink: text,
+            edge: text,
+        };
+    }
     if SHRegGetBoolUSValueW(
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
         w!("AppsUseLightTheme"),
@@ -87,7 +114,6 @@ pub unsafe fn open(owner: HWND, language: Language, index: usize) -> Result<()> 
         language,
         palette: palette(),
         selection: Selection::restored(index),
-        confirming: false,
     }));
     if let Err(error) = populate(hwnd, instance, language, index) {
         let _ = DestroyWindow(hwnd);
@@ -153,13 +179,22 @@ unsafe fn populate(
     layout(hwnd, GetDpiForWindow(hwnd), None)
 }
 
-unsafe fn layout(hwnd: HWND, dpi: u32, origin: Option<POINT>) -> Result<()> {
-    let px = |n: i32| (n * dpi as i32 + 48) / 96;
-    let mut frame = RECT {
-        right: px(400),
-        bottom: px(336),
+unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
+    // The top-left corner can still be on the previous monitor while dragging.
+    let monitor = if let Some(rect) = suggested {
+        MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)
+    } else {
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as _,
         ..Default::default()
     };
+    GetMonitorInfoW(monitor, &mut info).ok()?;
+    let work = info.rcWork;
+    let mut frame = RECT::default();
     AdjustWindowRectExForDpi(
         &mut frame,
         WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as _),
@@ -167,27 +202,37 @@ unsafe fn layout(hwnd: HWND, dpi: u32, origin: Option<POINT>) -> Result<()> {
         WINDOW_EX_STYLE::default(),
         dpi,
     )?;
-    let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-    let pt = if let Some(pt) = origin {
-        pt
-    } else {
-        let mut cursor = POINT::default();
-        let _ = GetCursorPos(&mut cursor);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as _,
-            ..Default::default()
-        };
-        GetMonitorInfoW(
-            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
-            &mut info,
-        )
-        .ok()?;
-        let work = info.rcWork;
-        POINT {
+    let (border_w, border_h) = (frame.right - frame.left, frame.bottom - frame.top);
+    let mut metrics = NONCLIENTMETRICSW {
+        cbSize: size_of::<NONCLIENTMETRICSW>() as _,
+        ..Default::default()
+    };
+    let _ = SystemParametersInfoForDpi(
+        SPI_GETNONCLIENTMETRICS.0,
+        metrics.cbSize,
+        Some(std::ptr::addr_of_mut!(metrics).cast()),
+        0,
+        dpi,
+    );
+    let scale = paper::layout_dpi(
+        dpi as i32,
+        metrics.lfMessageFont.lfHeight.abs(),
+        work.right - work.left - border_w,
+        work.bottom - work.top - border_h,
+    );
+    let px = |n: i32| (n * scale + 48) / 96;
+    let (width, height) = (px(400) + border_w, px(336) + border_h);
+    let mut pt = suggested
+        .map(|r| POINT {
+            x: r.left,
+            y: r.top,
+        })
+        .unwrap_or(POINT {
             x: (work.left + work.right - width) / 2,
             y: (work.top + work.bottom - height) / 2,
-        }
-    };
+        });
+    pt.x = pt.x.min(work.right - width).max(work.left);
+    pt.y = pt.y.min(work.bottom - height).max(work.top);
     let flags = SWP_NOZORDER | SWP_NOACTIVATE;
     SetWindowPos(hwnd, None, pt.x, pt.y, width, height, flags)?;
     // Moving onto the tray monitor may already have triggered WM_DPICHANGED.
@@ -266,7 +311,6 @@ unsafe fn select(mut panel: Panel, index: usize) {
     // Start the clock after the synchronous overlay preview, not before it.
     let animate = animations() && SetTimer(panel.hwnd, TIMER, 16, None) != 0;
     panel.selection.select(index, animate, Instant::now());
-    panel.confirming = false;
     PANEL.set(Some(panel));
     redraw(panel.hwnd, old);
     redraw(panel.hwnd, index);
@@ -298,11 +342,10 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             } else if id == IDCANCEL.0 {
                 let _ = DestroyWindow(hwnd);
             } else if id == IDOK.0 {
-                if panel.selection.progress(Instant::now()) >= 1. {
+                if panel.selection.request_confirm(Instant::now()) {
                     confirm(panel);
                 } else {
                     // A quick Enter must not cut off the second stroke.
-                    panel.confirming = true;
                     PANEL.set(Some(panel));
                 }
             } else {
@@ -313,7 +356,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             redraw(hwnd, panel.selection.index);
             if panel.selection.progress(Instant::now()) >= 1. {
                 let _ = KillTimer(hwnd, TIMER);
-                if panel.confirming {
+                if panel.selection.confirming {
                     if let Ok(button) = GetDlgItem(hwnd, FIRST + panel.selection.index as i32) {
                         let _ = UpdateWindow(button);
                     }
@@ -331,22 +374,21 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return 0;
         }
         WM_DPICHANGED => {
-            let rect = &*(lp.0 as *const RECT);
-            let _ = layout(
-                hwnd,
-                wp.0 as u16 as u32,
-                Some(POINT {
-                    x: rect.left,
-                    y: rect.top,
-                }),
-            );
+            let rect = *(lp.0 as *const RECT);
+            let _ = layout(hwnd, wp.0 as u16 as u32, Some(rect));
         }
-        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
             panel.palette = palette();
             if !animations() {
-                panel.selection = Selection::restored(panel.selection.index);
+                panel.selection.stop_motion();
             }
             PANEL.set(Some(panel));
+            if msg == WM_SETTINGCHANGE || msg == WM_THEMECHANGED {
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let _ = layout(hwnd, GetDpiForWindow(hwnd), Some(rect));
+                }
+            }
             let _ = RedrawWindow(
                 hwnd,
                 None,
@@ -449,7 +491,8 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     let pixels = std::slice::from_raw_parts_mut(bits.cast(), width as usize * height as usize);
     button.draw(pixels, width as usize, swatch);
     let old_bitmap = SelectObject(dc, bitmap);
-    let px = |n| (n * GetDpiForWindow(hwnd) as i32 + 48) / 96;
+    let nominal = if swatch.is_some() { 180 } else { 86 };
+    let px = |n: i32| (n * width + nominal / 2) / nominal;
     let font = CreateFontW(
         -px(13),
         0,
@@ -571,7 +614,18 @@ mod tests {
                     assert_eq!(preview.intensity, saved.intensity);
                     assert_eq!(preview.tone, saved.tone);
                 });
-                assert!(key(5, 0x1b)); // Escape
+                // Force motion even on a reduced-motion CI desktop. Enter must
+                // not persist anything if we change selection or cancel.
+                let mut panel = PANEL.get().unwrap();
+                panel.selection = Selection::restored(4);
+                let now = Instant::now();
+                panel.selection.select(5, true, now);
+                assert!(!panel.selection.request_confirm(now));
+                PANEL.set(Some(panel));
+                assert!(key(5, 0x25)); // Left
+                assert_eq!(checked(), [4]);
+                assert!(!PANEL.get().unwrap().selection.confirming);
+                assert!(key(4, 0x1b)); // Escape
                 assert!(handle().is_none());
                 APP.with(|app| {
                     let app = app.borrow();

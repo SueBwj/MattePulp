@@ -30,10 +30,20 @@ pub fn swatches() -> [Swatch; KINDS.len()] {
     })
 }
 
+// The client area is 400 x 336 at 96 DPI. Use a single scale for the
+// raster, text and input bounds, including on short high-DPI displays.
+pub fn layout_dpi(dpi: i32, message_height: i32, width: i32, height: i32) -> i32 {
+    dpi.max(message_height * 96 / 13)
+        .min(width * 96 / 400)
+        .min(height * 96 / 336)
+        .max(1)
+}
+
 #[derive(Clone, Copy)]
 pub struct Selection {
     pub index: usize,
     started: Option<Instant>,
+    pub confirming: bool,
 }
 
 impl Selection {
@@ -41,14 +51,25 @@ impl Selection {
         Self {
             index,
             started: None,
+            confirming: false,
         }
     }
 
     pub fn select(&mut self, index: usize, animate: bool, now: Instant) {
         if self.index != index {
+            self.confirming = false;
             self.index = index;
             self.started = animate.then_some(now);
         }
+    }
+
+    pub fn stop_motion(&mut self) {
+        self.started = None;
+    }
+
+    pub fn request_confirm(&mut self, now: Instant) -> bool {
+        self.confirming = self.progress(now) < 1.;
+        !self.confirming
     }
 
     pub fn progress(self, now: Instant) -> f32 {
@@ -63,8 +84,8 @@ pub struct Palette {
     pub background: Rgb,
     pub ink: Rgb,
     pub text: Rgb,
-    surface: Rgb,
-    edge: Rgb,
+    pub surface: Rgb,
+    pub edge: Rgb,
 }
 
 pub const LIGHT: Palette = Palette {

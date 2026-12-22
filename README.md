@@ -53,7 +53,7 @@ On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chro
 
 ## Usage
 
-- **Windows:** Extract the archive and run `sue-paper.exe`. Right-click the system tray icon to configure textures, tones, intensity, snooze, app exclusions, and scheduling. Settings are stored in `%APPDATA%\Sue-Paper\settings.json`.
+- **Windows:** Extract the archive and run the executable (`sue-paper.exe` in v0.1.0, `matte-pulp.exe` in source builds). Right-click the system tray icon to configure textures, tones, intensity, snooze, app exclusions, and scheduling. Settings are stored in `%APPDATA%\Sue-Paper\settings.json`.
 - **macOS:** Open the `.dmg` and launch **MattePulp**. Click the menu bar icon to adjust settings (including a Paper Settings panel for texture, tone and a live 15% to 30% slider in source builds). Settings are stored in `~/Library/Application Support/Sue-Paper/settings.json`. See [macOS notes](macos/README.md#display-behavior) for display behavior details.
 
 - **Linux source build** uses a live settings window. Minimize it to keep the overlay and close it to quit. Settings live in `$XDG_CONFIG_HOME/MattePulp/settings.json`, defaulting to `~/.config/MattePulp/`. Scheduling, snooze, exclusions and login registration are available on Windows and macOS only.
@@ -75,7 +75,7 @@ On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chro
 ### Automation
 
 - **Schedule & Sunset:** Enable a daily `HH:mm` window, local sunset-to-sunrise coverage (estimated via [NOAA solar equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) using locally stored coordinates), or both. Manual disable, snooze, and app exclusions always take priority.
-- **Launch at Login:** Toggle directly from the tray or menu bar. On Windows, place `sue-paper.exe` in a permanent directory before enabling.
+- **Launch at Login:** Toggle directly from the tray or menu bar. On Windows, place the executable in a permanent directory before enabling.
 
 ## Building from Source
 
@@ -85,10 +85,10 @@ Build the resources with Rust stable. Run with Python 3.9+, GTK 3, PyGObject and
 
 ```sh
 ./build-linux.sh
-./target/linux/mattepulp
+./target/linux/matte-pulp
 ```
 
-The archive is `target/MattePulp-Linux.tar.gz`. See the [verification guide](tests/README.md) for test commands and texture regeneration.
+The archive is `target/matte-pulp-linux.tar.gz`. See the [verification guide](tests/README.md) for test commands and texture regeneration.
 
 ### Windows
 

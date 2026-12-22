@@ -1004,9 +1004,18 @@ try {
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: textRect.right - 2, y: textRect.y, button: 'left', buttons: 1});
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: textRect.right - 2, y: textRect.y, button: 'left', clickCount: 1});
   assert.match(await evalIn(reader.page, 'getSelection().toString()'), /texture reading/);
+  // Sample the same blank patch of the document before and after scrolling.
+  const paperPatch = async y => {
+    const clip = {x: 60, y, width: 96, height: 96, scale: 1};
+    const {data} = await reader.page.call('Page.captureScreenshot', {format: 'png', clip});
+    return createHash('sha256').update(data).digest('hex');
+  };
+  const originalPatch = await paperPatch(540);
   const scrolled = evalIn(reader.page, `new Promise(resolve => addEventListener('scroll', () => resolve(scrollY), {once: true}))`);
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 500, y: 500, deltaX: 0, deltaY: 400});
   assert(await within(scrolled, 'Mouse wheel scroll') > 0, 'Mouse wheel must scroll the reading page');
+  await evalIn(reader.page, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.equal(await paperPatch(540), originalPatch, 'Paper must move with the reading page');
   await evalIn(reader.page, 'window.scrollTo(0, 0)');
 
   const zoom = await evalIn(worker, `(async () => { const [tab] = await chrome.tabs.query({active: true, currentWindow: true}); await chrome.tabs.setZoom(tab.id, 1.25); return chrome.tabs.getZoom(tab.id); })()`);

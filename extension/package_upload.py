@@ -38,7 +38,7 @@ def git(*args):
 def main():
     parser = argparse.ArgumentParser(description="Build a Chrome Web Store ZIP from a Git commit.")
     parser.add_argument("revision", help="Git revision or WORKTREE for an uncommitted local preview")
-    parser.add_argument("output", type=Path, help="Path to the output ZIP")
+    parser.add_argument("output", nargs="?", type=Path, help="Path to the output ZIP (default: matte-pulp-chrome-v<VERSION>.zip)")
     args = parser.parse_args()
     try:
         commit = args.revision
@@ -82,7 +82,9 @@ def main():
             entry.external_attr = 0o100644 << 16
             package.writestr(entry, data, compress_type=zipfile.ZIP_STORED)
     payload = archive.getvalue()
-    args.output.write_bytes(payload)
+    output = args.output or Path(f"matte-pulp-chrome-v{manifest['version']}.zip")
+    output.write_bytes(payload)
+    print(f"ZIP: {output}")
     print(f"MattePulp Chrome {manifest['version']}  source {commit}")
     print(f"SHA-256 {hashlib.sha256(payload).hexdigest()}  ({len(payload)} bytes)")
 

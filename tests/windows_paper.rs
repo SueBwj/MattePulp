@@ -89,3 +89,33 @@ fn selected_border_lift_and_two_strokes_at_desktop_scales() {
         }
     }
 }
+
+#[test]
+fn layout_fits_short_work_areas_and_follows_larger_system_text() {
+    assert_eq!(paper::layout_dpi(96, 13, 1904, 1000), 96);
+    assert_eq!(paper::layout_dpi(120, 15, 1200, 900), 120);
+    assert_eq!(paper::layout_dpi(96, 20, 1904, 1000), 147);
+    // 1280x720 at 200%, excluding the taskbar and window frame.
+    let dpi = paper::layout_dpi(192, 26, 1248, 562);
+    assert!(dpi < 192);
+    assert!((336 * dpi + 48) / 96 <= 562);
+    assert!((400 * dpi + 48) / 96 <= 1248);
+}
+
+#[test]
+fn early_enter_waits_and_reselection_cancels_pending_save() {
+    let now = Instant::now();
+    let mut choice = Selection::restored(0);
+    choice.select(1, true, now);
+    assert!(!choice.request_confirm(now));
+    assert!(choice.confirming);
+    choice.select(0, true, now);
+    assert!(!choice.confirming);
+    assert!(!choice.request_confirm(now));
+    choice.stop_motion();
+    assert!(choice.confirming);
+    assert_eq!(choice.progress(now), 1.);
+    assert!(choice.request_confirm(now));
+    choice.select(3, true, now);
+    assert!(choice.request_confirm(now + Duration::from_millis(340)));
+}
