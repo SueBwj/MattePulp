@@ -2,6 +2,7 @@
 """MattePulp on composited X11 or Wayland with the layer-shell protocol."""
 import json
 import locale
+import math
 import os
 from pathlib import Path
 import sys
@@ -12,8 +13,9 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
+gi.require_version("PangoCairo", "1.0")
 gi.require_foreign("cairo")
-from gi.repository import Gdk, Gio, Gtk
+from gi.repository import Gdk, Gio, Gtk, Pango, PangoCairo
 
 ROOT = Path(__file__).resolve().parent
 TILES = ROOT / "Textures"
@@ -61,6 +63,135 @@ def tile(values):
     return cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32, 512, 512)
 
 
+def swatch(texture):
+    # Crop before any display scaling. Only retain the opaque 44 px composite.
+    sample = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+    context = cairo.Context(sample)
+    context.set_source_rgb(244 / 255, 240 / 255, 232 / 255)
+    context.paint()
+    context.set_source_surface(tile(dict(texture=texture, tone="Original")))
+    context.paint()
+    context.paint()
+    return sample
+
+
+def rounded_rect(context, x, y, width, height, radius):
+    context.new_sub_path()
+    for i, (cx, cy) in enumerate(((width - radius, radius), (width - radius, height - radius),
+                                  (radius, height - radius), (radius, radius))):
+        context.arc(x + cx, y + cy, radius, (i - 1) * math.pi / 2, i * math.pi / 2)
+    context.close_path()
+
+
+class PaperButton(Gtk.RadioButton):
+    """Keep GTK's radio group, focus navigation and accessible checked state."""
+
+    def __init__(self, texture, group):
+        super().__init__()
+        if group:
+            self.join_group(group)
+        self.texture = texture
+        self.title = label(PAPERS[texture])
+        self.get_accessible().set_name(self.title)
+        try:
+            self.sample = swatch(texture)
+        except (OSError, ValueError):
+            # A damaged unselected tile should not prevent opening settings.
+            self.sample = None
+        self.progress = 1
+        self.tick = None
+        self.connect("style-updated", self.measure)
+        self.connect("unmap", self.stop)
+        self.measure()
+
+    def measure(self, *_):
+        # Leave room for the sample and check even with large system fonts.
+        layout = self.create_pango_layout(self.title)
+        widest = max(self.create_pango_layout(word).get_pixel_size()[0] for word in self.title.split())
+        width = max(96, widest)
+        layout.set_width(width * Pango.SCALE)
+        self.set_size_request(width + 84, max(58, layout.get_pixel_size()[1] + 14))
+
+    def stop(self, *_):
+        if self.tick is not None:
+            self.remove_tick_callback(self.tick)
+            self.tick = None
+            self.progress = 1
+            self.queue_draw()
+
+    def animate(self):
+        if self.get_mapped() and self.get_settings().props.gtk_enable_animations:
+            self.progress = 0
+            self.tick = self.add_tick_callback(self.advance, self.get_frame_clock().get_frame_time())
+
+    def advance(self, widget, clock, start):
+        self.progress = min(1, (clock.get_frame_time() - start) / 340_000)
+        if not self.get_settings().props.gtk_enable_animations:
+            self.progress = 1
+        self.queue_draw()
+        if self.progress == 1:
+            self.tick = None
+            return False
+        return True
+
+    def do_draw(self, context):
+        width, height = self.get_allocated_width(), self.get_allocated_height()
+        selected = self.get_active()
+        state = self.get_state_flags()
+        # Use the enclosing theme's foreground, independent of the radio's checked style.
+        fg = self.get_parent().get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        text = (fg.red, fg.green, fg.blue)
+        ink = (0.61, 0.86, 0.75) if sum(text) > 1.5 else (0.13, 0.33, 0.27)
+        alpha = 1 if self.is_sensitive() else 0.5
+        tint = 0.2 if state & Gtk.StateFlags.ACTIVE else 0.11 if selected else 0.02
+        rounded_rect(context, 0.5, 0.5, width - 1, height - 1, 9)
+        context.set_source_rgba(*ink, tint * alpha)
+        context.fill_preserve()
+        context.set_source_rgba(*(ink if selected else text), alpha if selected else 0.15)
+        context.set_line_width(1)
+        context.stroke()
+        if self.has_visible_focus():
+            Gtk.render_focus(self.get_style_context(), context, 2, 2, width - 4, height - 4)
+
+        p = self.progress if selected else 1
+        lift = math.sin(math.pi * min(1, p / 0.78)) ** 2
+        middle = height // 2
+        context.save()
+        context.translate(29, middle - 3 * lift)
+        context.rotate(-0.10 * lift)
+        if lift > 0.01:
+            for spread in range(4):
+                rounded_rect(context, -22 - spread, -20 - spread,
+                             44 + 2 * spread, 44 + 2 * spread, 5 + spread)
+                context.set_source_rgba(0, 0, 0, 0.07 * lift)
+                context.fill()
+        rounded_rect(context, -22, -22, 44, 44, 5)
+        context.clip()
+        if self.sample is not None:
+            context.set_source_surface(self.sample, -22, -22)
+            context.get_source().set_extend(cairo.EXTEND_PAD)
+            context.paint_with_alpha(alpha)
+        context.restore()
+
+        layout = self.create_pango_layout(self.title)
+        layout.set_width((width - 84) * Pango.SCALE)
+        context.move_to(60, (height - layout.get_pixel_size()[1]) // 2)
+        context.set_source_rgba(*(ink if selected else text), alpha)
+        PangoCairo.show_layout(context, layout)
+        if selected and p > 0.32:
+            down = min(1, (p - 0.32) / 0.2)
+            up = max(0, (p - 0.52) / 0.48)
+            context.move_to(width - 19, middle)
+            context.rel_line_to(3 * down, 4 * down)
+            if up:
+                context.rel_line_to(6 * up, -8 * up)
+            context.set_line_width(2)
+            context.set_line_cap(cairo.LINE_CAP_ROUND)
+            context.set_line_join(cairo.LINE_JOIN_ROUND)
+            context.stroke()
+        return True
+
+
 def backend(screen):
     if not screen.get_rgba_visual():
         return None
@@ -89,26 +220,37 @@ class Paper(Gtk.Application):
             return
         self.panel = Gtk.ApplicationWindow(application=self, title="MattePulp")
         self.panel.set_icon_from_file(str(ROOT / "app-icon.png"))
-        self.panel.set_default_size(330, -1)
         self.panel.connect("destroy", lambda *_: self.clear_layers())
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20)
-        self.panel.add(box)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        self.panel.add(scroll)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=16)
+        scroll.add(box)
         self.enabled = Gtk.CheckButton(label="启用屏幕纸纹" if ZH else "Enable paper overlay")
         self.enabled.set_active(self.settings["enabled"])
         box.add(self.enabled)
         self.enabled.connect("toggled", self.changed)
-        self.selectors = {}
-        for key, choices, title in (("texture", PAPERS, "Texture 纸纹"), ("tone", TONES, "Tone 色调")):
-            row = Gtk.Box(spacing=14)
-            row.add(Gtk.Label(label=label(title)))
-            selector = Gtk.ComboBoxText(hexpand=True)
-            for item, name in choices.items():
-                selector.append(item, label(name))
-            selector.set_active_id(self.settings[key])
-            row.add(selector)
-            box.add(row)
-            self.selectors[key] = selector
-            selector.connect("changed", self.changed)
+        box.add(Gtk.Label(label=label("Texture 纸纹"), xalign=0))
+        self.grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True,
+                             column_spacing=8, row_spacing=8)
+        box.add(self.grid)
+        self.papers = {}
+        for index, texture in enumerate(PAPERS):
+            button = PaperButton(texture, next(iter(self.papers.values()), None))
+            button.set_hexpand(True)
+            self.grid.attach(button, index % 2, index // 2, 1, 1)
+            self.papers[texture] = button
+        self.papers[self.settings["texture"]].set_active(True)
+        for button in self.papers.values():
+            button.connect("toggled", self.changed)
+        row = Gtk.Box(spacing=14)
+        row.add(Gtk.Label(label=label("Tone 色调")))
+        self.tone = Gtk.ComboBoxText(hexpand=True)
+        for item, name in TONES.items():
+            self.tone.append(item, label(name))
+        self.tone.set_active_id(self.settings["tone"])
+        self.tone.connect("changed", self.changed)
+        row.add(self.tone)
+        box.add(row)
         box.add(Gtk.Label(label=label("Intensity 强度"), xalign=0))
         self.slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 15, 30, 1)
         self.slider.set_digits(0)
@@ -125,32 +267,36 @@ class Paper(Gtk.Application):
         screen.connect("composited-changed", self.rebuild)
         self.rebuild(screen)
 
-    def changed(self, *_):
-        candidate = dict(self.settings, enabled=self.enabled.get_active(),
+    def changed(self, widget):
+        if isinstance(widget, PaperButton) and not widget.get_active():
+            widget.stop()
+            return
+        texture = widget.texture if isinstance(widget, PaperButton) else self.settings["texture"]
+        candidate = dict(self.settings, texture=texture, tone=self.tone.get_active_id(),
+                         enabled=self.enabled.get_active(),
                          intensity=round(self.slider.get_value()))
-        candidate.update({key: widget.get_active_id() for key, widget in self.selectors.items()})
         if candidate == self.settings:
             return
+        paper_changed = texture != self.settings["texture"]
         try:
             surface = self.surface
-            if any(candidate[key] != self.settings[key] for key in self.selectors):
+            if paper_changed or candidate["tone"] != self.settings["tone"]:
                 surface = tile(candidate)
             save(self.path, candidate)
         except (OSError, ValueError) as error:
             self.notice.set_text(str(error))
             self.notice.show()
-            for widget in [self.enabled, self.slider, *self.selectors.values()]:
-                widget.handler_block_by_func(self.changed)
+            # Restoring the saved values hits the equality guard above.
             self.enabled.set_active(self.settings["enabled"])
             self.slider.set_value(self.settings["intensity"])
-            for key, selector in self.selectors.items():
-                selector.set_active_id(self.settings[key])
-            for widget in [self.enabled, self.slider, *self.selectors.values()]:
-                widget.handler_unblock_by_func(self.changed)
+            self.tone.set_active_id(self.settings["tone"])
+            self.papers[self.settings["texture"]].set_active(True)
             return
         self.notice.hide()
         self.settings, self.surface = candidate, surface
         self.refresh()
+        if paper_changed:
+            self.papers[texture].animate()
 
     def refresh(self):
         for layer in self.layers:
@@ -165,7 +311,7 @@ class Paper(Gtk.Application):
     def rebuild(self, screen):
         self.clear_layers()
         shell = backend(screen)
-        for widget in [self.enabled, self.slider, *self.selectors.values()]:
+        for widget in [self.enabled, self.slider, self.grid, self.tone]:
             widget.set_sensitive(shell is not None)
         if not shell:
             self.notice.set_text("请开启 X11 合成或使用支持图层协议的 Wayland 桌面。" if ZH else
