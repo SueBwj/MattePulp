@@ -3,6 +3,8 @@
   <img width="100%" src="showcase/home-zh-light.png" alt="MattePulp 柔纸 · 让屏幕的光，柔和一点。《山色入纸》左侧为原屏，右侧铺上经典哑光纸纹。">
 </picture>
 
+<p align="center">左侧为原屏 · 右侧为经典哑光纸纹</p>
+
 <div align="center">
 
 **[查看发布包](https://github.com/SueBwj/MattePulp/releases)** · [选择平台](#下载) · [离线试纸间](#离线试纸间) · [使用](#使用) · [源码构建](#源码构建) · [许可](#许可) · [English](README.md)

@@ -3,6 +3,8 @@
   <img width="100%" src="showcase/home-en-light.png" alt="MattePulp · A softer screen for reading. The left side shows the original screen and the right side shows Classic Matte.">
 </picture>
 
+<p align="center">Original (left) · Classic Matte (right)</p>
+
 <div align="center">
 
 **[View releases](https://github.com/SueBwj/MattePulp/releases)** · [Choose a platform](#download) · [Offline paper studio](#offline-paper-studio) · [Usage](#usage) · [Build](#building-from-source) · [License](#license) · [简体中文](README.zh-CN.md)

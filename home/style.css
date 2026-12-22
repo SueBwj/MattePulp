@@ -423,7 +423,8 @@ nav a,
   min-height: 36px;
   align-content: center;
 }
-.controls:has(#paper:disabled) {
+.controls:has(#paper:disabled),
+figure:has(#split:disabled) .tip {
   visibility: hidden;
 }
 @media (max-width: 980px) {
@@ -543,6 +544,11 @@ nav a,
   }
 }
 @media (max-width: 380px) {
+  .lead,
+  article p,
+  .feature p {
+    text-wrap: balance;
+  }
   .brand {
     font-size: 18px;
   }
