@@ -11,7 +11,7 @@ use crate::login_item::State as LoginItemState;
 use crate::texture::KIND_NAMES;
 use crate::{
     ID_EXCLUDE, ID_EXIT, ID_INT_BASE, ID_LANG_EN, ID_LANG_ZH, ID_LOGIN_DISABLE, ID_LOGIN_ENABLE,
-    ID_LOGIN_ERROR, ID_LOGIN_STATUS, ID_RESUME, ID_SCHEDULE, ID_SNOOZE_15, ID_SNOOZE_5,
+    ID_LOGIN_ERROR, ID_LOGIN_STATUS, ID_PICKER, ID_RESUME, ID_SCHEDULE, ID_SNOOZE_15, ID_SNOOZE_5,
     ID_TEX_BASE, ID_TOGGLE, ID_TONE_BASE, INTENSITIES,
 };
 
@@ -109,6 +109,7 @@ pub struct MenuCopy {
     pub toggle_on: &'static str,
     pub toggle_off: &'static str,
     pub texture_menu: &'static str,
+    pub picker_title: &'static str,
     pub intensity_menu: &'static str,
     pub tone_menu: &'static str,
     pub tones: [&'static str; 3],
@@ -134,6 +135,7 @@ pub fn menu_copy(language: Language) -> MenuCopy {
             toggle_on: "✔ 启用纸张纹理",
             toggle_off: "　启用纸张纹理",
             texture_menu: "纹理",
+            picker_title: "选择纸张",
             intensity_menu: "强度",
             tone_menu: "色调",
             tones: ["原色", "浅暖", "暖纸"],
@@ -156,6 +158,7 @@ pub fn menu_copy(language: Language) -> MenuCopy {
             toggle_on: "✔ Enable paper texture",
             toggle_off: "　Enable paper texture",
             texture_menu: "Texture",
+            picker_title: "Choose paper",
             intensity_menu: "Intensity",
             tone_menu: "Tone",
             tones: ["Original", "Light Warm", "Warm Paper"],
@@ -176,7 +179,7 @@ pub fn menu_copy(language: Language) -> MenuCopy {
     }
 }
 
-fn texture_label(language: Language, index: usize) -> String {
+pub fn texture_label(language: Language, index: usize) -> String {
     let (english, chinese) = split_catalog_name(KIND_NAMES[index]);
     match language {
         Language::ZhHans => chinese.to_string(),
@@ -335,6 +338,12 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
             enabled: true,
         },
         MenuNode::Separator,
+        MenuNode::Command {
+            id: ID_PICKER,
+            label: format!("{}…", copy.picker_title),
+            checked: false,
+            enabled: true,
+        },
         MenuNode::Submenu {
             label: copy.texture_menu.to_string(),
             items: textures,
@@ -487,6 +496,14 @@ mod tests {
         let english = opened(Language::En, false, 1, 2, None, false, false);
         let chinese_commands = command_labels(&chinese);
         let english_commands = command_labels(&english);
+        assert_eq!(
+            command_label(&chinese, ID_PICKER).as_deref(),
+            Some("选择纸张…")
+        );
+        assert_eq!(
+            command_label(&english, ID_PICKER).as_deref(),
+            Some("Choose paper…")
+        );
 
         assert!(
             chinese_commands.chars().all(|ch| !ch.is_ascii_alphabetic()),
