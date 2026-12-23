@@ -54,9 +54,11 @@ function unavailable(message) {
 async function loadPaper(item) {
   pending('正在加载纸纹…');
   notice.hidden = true;
-  const image = new Image();
-  image.src = 'data:image/png;base64,' + item.png;
   try {
+    const { texturePng } = await import('../extension/' + item.file);
+    if (paper.value !== item.id) return;
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + texturePng;
     await image.decode();
     if (paper.value !== item.id) return;
     currentImage = image;
@@ -73,15 +75,17 @@ async function start() {
   pending('正在加载纸纹…');
   document.querySelector('.controls').hidden = false;
   try {
-    const { TEXTURES, TEXTURE_BY_ID } = await import('../extension/textures.js');
-    if (!TEXTURES.length) {
+    const { TEXTURE_CATALOG, DEFAULT_TEXTURE } = await import('../extension/catalog.js');
+    if (!TEXTURE_CATALOG.length) {
       unavailable('暂时没有可用纸纹。');
       return;
     }
-    for (const item of TEXTURES) paper.add(new Option(item.label, item.id));
+    for (const item of TEXTURE_CATALOG) paper.add(new Option(item.label, item.id));
+    paper.value = DEFAULT_TEXTURE;
     paper.disabled = false;
-    paper.onchange = () => loadPaper(TEXTURE_BY_ID.get(paper.value));
-    await loadPaper(TEXTURE_BY_ID.get(paper.value));
+    const loadSelected = () => loadPaper(TEXTURE_CATALOG[paper.selectedIndex]);
+    paper.onchange = loadSelected;
+    await loadSelected();
   } catch {
     unavailable('纸纹目录加载失败。');
   }

@@ -55,7 +55,9 @@ def main():
             parser.error(f"manifest.json must declare {ICON} as the 128×128 icon")
         for name in RUNTIME_FILES:
             files[name] = manifest_bytes if name == "manifest.json" else read(f"extension/{name}")
-        # The original four-paper popup also remains reproducible.
+        # Keep earlier builds reproducible, including the original four-paper popup.
+        if b"./catalog.js" in files["textures.js"]:
+            files["catalog.js"] = read("extension/catalog.js")
         if any(name.encode() in files["textures.js"] for name in FIBER_FILES):
             for name in FIBER_FILES:
                 files[name] = read(f"extension/{name}")
