@@ -13,17 +13,34 @@ let tone = $('.tones [aria-pressed="true"]');
 let image, pending, pattern, failed;
 
 function compatibility() {
-  // Existing downloads label their controls with whole opacity percentages.
-  const percent = intensity.valueAsNumber;
-  const opacity = Math.round(percent * 30 / 100);
-  if (!released.includes(paper.value) || tone.value !== 'Original' ||
-      opacity < 15 || Math.round(opacity * 100 / 30) !== percent) {
+  // Preserve the exact preview opacity before looking for the nearest whole setting.
+  const opacity = intensity.valueAsNumber * 30 / 100;
+  if (opacity < 15) {
+    return english
+      ? `Preview only. ${opacity}% opacity is below the minimum of 15%.`
+      : `仅供预览。当前不透明度为 ${opacity}%，低于最低可用值 15%。`;
+  }
+
+  const level = Math.round(opacity);
+  const desktopLevel = [15, 20, 25, 30].includes(level);
+  const inDownloads = released.includes(paper.value) && tone.value === 'Original';
+  if (opacity !== level) {
+    let target = english ? 'source builds' : '源码版';
+    if (inDownloads) {
+      target = desktopLevel ? (english ? 'all three downloads' : '三个下载包')
+        : (english ? 'the Chrome preview ZIP' : 'Chrome 预览版');
+    }
+    return english
+      ? `Preview uses ${opacity}% opacity. The closest whole setting in ${target} is ${level}%.`
+      : `预览不透明度为 ${opacity}%。${target}最接近的整数档为 ${level}%。`;
+  }
+  if (!inDownloads) {
     return english ? 'Build from source for this combination.' : '这组设置需要从源码构建。';
   }
-  if ([15, 20, 25, 30].includes(opacity)) {
-    return english ? `Use ${opacity}% in all three downloads.` : `三个下载包均可选 ${opacity}%。`;
+  if (desktopLevel) {
+    return english ? `Use ${level}% in all three downloads.` : `三个下载包均可选 ${level}%。`;
   }
-  return english ? `Only the Chrome preview ZIP offers this setting (${opacity}%).` : `仅 Chrome 预览版支持这组设置，请选 ${opacity}%。`;
+  return english ? `Only the Chrome preview ZIP offers this setting (${level}%).` : `仅 Chrome 预览版支持这组设置，请选 ${level}%。`;
 }
 
 // Dragging the divider should not repeat an unchanged live-region announcement.

@@ -23,6 +23,10 @@ test('compare source papers, choose a release and reach it even without the prev
       await click(`[value="${id}"]`);
       await ready();
     };
+    const strength = value => evaluate(`(() => {
+      const slider = document.querySelector('#intensity'); slider.value = ${value};
+      slider.dispatchEvent(new Event('input'));
+    })()`);
     const fit = () => evaluate('document.querySelector("#fit").innerText');
     await ready();
     assert.deepEqual(requests.filter(p => p.endsWith('.png') && !p.endsWith('/logo.png')), ['/MattePulp/BambooLaid.png']);
@@ -30,6 +34,10 @@ test('compare source papers, choose a release and reach it even without the prev
       ['50', 'BambooLaid', '80', 'LightWarm']);
     assert.equal(await evaluate('document.querySelector("#language")'), null);
     assert.match(await fit(), /源码构建/);
+    await strength(20);
+    assert.match(await fit(), /6%.*最低.*15%/);
+    await strength(51);
+    assert.match(await fit(), /15\.3%.*整数/);
     await call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
     assert.equal(await evaluate('document.documentElement.scrollWidth'), 390);
     await call('Emulation.setDeviceMetricsOverride', {width: 1280, height: 800, deviceScaleFactor: 1, mobile: false});
@@ -50,7 +58,7 @@ test('compare source papers, choose a release and reach it even without the prev
     assert.match(await fit(), /Only the Chrome.*24%/);
     await evaluate(`document.querySelector('#intensity').focus()`);
     await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', windowsVirtualKeyCode: 39});
-    assert.match(await fit(), /from source/);
+    assert.match(await fit(), /24\.3%.*whole.*24%/);
     await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'End', windowsVirtualKeyCode: 35});
     assert.match(await fit(), /30% in all three/);
 
@@ -59,10 +67,6 @@ test('compare source papers, choose a release and reach it even without the prev
     const points = [[7, 12], [21, 54], [95, 200], [220, 151], [519, 12]];
     const sample = () => evaluate(`(${JSON.stringify(points)}).map(([x, y]) =>
       [...document.querySelector('#paper').getContext('2d').getImageData(x, y, 1, 1).data])`);
-    const strength = value => evaluate(`(() => {
-      const slider = document.querySelector('#intensity'); slider.value = ${value};
-      slider.dispatchEvent(new Event('input'));
-    })()`);
     function reference(id) {
       const file = Buffer.from(TEXTURES.find(p => p.id === id).png, 'base64');
       const rows = inflateSync(file.subarray(41, 41 + file.readUInt32BE(33)));
@@ -84,16 +88,41 @@ test('compare source papers, choose a release and reach it even without the prev
       }
     }
     await strength(0);
-    assert.match(await fit(), /from source/);
+    assert.match(await fit(), /0%.*minimum.*15%/);
     assert((await sample()).every(pixel => pixel[3] === 0));
-    await strength(50);
-    assert.match(await fit(), /15% in all three/);
+    for (const [value, opacity] of [[20, 6], [49, 14.7]]) {
+      await strength(value);
+      assert.equal(await fit(), `Preview only. ${opacity}% opacity is below the minimum of 15%.`);
+    }
+    for (const [value, opacity] of [[50, 15], [100, 30]]) {
+      await strength(value);
+      assert.equal(await fit(), `Use ${opacity}% in all three downloads.`);
+    }
+    for (const [value, opacity] of [[60, 18], [70, 21], [80, 24], [90, 27]]) {
+      await strength(value);
+      assert.match(await fit(), /Only the Chrome/);
+      assert((await fit()).includes(`(${opacity}%)`));
+    }
+    for (const [value, opacity, closest] of [[51, 15.3, 15], [67, 20.1, 20], [83, 24.9, 25]]) {
+      await strength(value);
+      const hint = await fit();
+      assert(hint.includes(`${opacity}% opacity`));
+      assert.match(hint, /closest whole setting in all three downloads/);
+      assert(hint.endsWith(`is ${closest}%.`));
+    }
+    await strength(53);
+    assert.match(await fit(), /15\.9%.*whole.*Chrome.*16%/);
     await strength(100);
     for (const {id} of TEXTURES) {
       await select(id);
       await checkTile(id);
     }
     await select('Mulberry');
+    await strength(20);
+    assert.match(await fit(), /6%.*minimum.*15%/);
+    await strength(67);
+    assert.match(await fit(), /20\.1%.*closest whole setting in source builds is 20%/);
+    await strength(100);
     for (const tone of ['LightWarm', 'WarmPaper']) {
       await select(tone);
       await checkTile('Mulberry', tone);

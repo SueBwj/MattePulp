@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {inflateSync} from 'node:zlib';
-import {BASE_INTENSITY, MAX_INTENSITY, TEXTURES} from '../extension/textures.js';
+import {BASE_INTENSITY, MIN_INTENSITY, MAX_INTENSITY, TEXTURES, isValidIntensity} from '../extension/textures.js';
 
 const source = file => new URL(file, import.meta.url);
 const output = file => source(`../target/pages/MattePulp/${file}`);
@@ -18,7 +18,11 @@ const downloads = {
 };
 
 assert.deepEqual(TEXTURES.map(p => p.id), Object.keys(names));
-assert.deepEqual([MAX_INTENSITY, BASE_INTENSITY], [30, 30]);
+// Keep the compatibility hints in preview.js aligned with the source controls.
+assert.deepEqual([MIN_INTENSITY, MAX_INTENSITY, BASE_INTENSITY], [15, 30, 30]);
+for (let tenths = 150; tenths <= 300; tenths++) {
+  assert.equal(isValidIntensity(tenths / 10), tenths % 10 === 0);
+}
 let html = readFileSync(source('index.html'), 'utf8');
 for (const [platform, {tag, file, match}] of Object.entries(downloads)) {
   const version = tag.replace(/^chrome-extension-/, '');
