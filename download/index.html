@@ -85,34 +85,42 @@ footer { justify-content: space-between; gap: 8px; padding-top: 6px }
 <script>
   const guides = {
     "zh-Hans": {
+      pending: "新版安装包暂未开放下载。",
       unavailable: "暂无下载", download: "下载", install: "打开磁盘映像，将 MattePulp 拖入应用程序。",
       note: "首次打开应用时可选择界面语言。"
     },
     "zh-Hant": {
+      pending: "新版安裝套件暫未開放下載。",
       unavailable: "暫無下載", download: "下載", install: "開啟磁碟映像，將 MattePulp 拖入「應用程式」。",
       note: "首次開啟應用程式時可選擇介面語言。"
     },
     "en": {
+      pending: "The new installer is not available yet.",
       unavailable: "Unavailable", download: "Download", install: "Open the disk image and drag MattePulp to Applications.",
       note: "Choose the app language on first launch."
     },
     "ja": {
+      pending: "新しいインストーラはまだダウンロードできません。",
       unavailable: "利用不可", download: "ダウンロード", install: "ディスクイメージを開き、MattePulp をアプリケーションにドラッグします。",
       note: "初回起動時に表示言語を選択してください。"
     },
     "ko": {
+      pending: "새 설치 파일은 아직 다운로드할 수 없습니다.",
       unavailable: "사용 불가", download: "다운로드", install: "디스크 이미지를 열고 MattePulp를 응용 프로그램 폴더로 드래그하세요.",
       note: "처음 실행할 때 앱 언어를 선택하세요."
     },
     "es": {
+      pending: "El nuevo instalador aún no está disponible.",
       unavailable: "No disponible", download: "Descargar", install: "Abre la imagen de disco y arrastra MattePulp a Aplicaciones.",
       note: "Elige el idioma al abrir la aplicación por primera vez."
     },
     "fr": {
+      pending: "Le nouvel installateur n’est pas encore disponible.",
       unavailable: "Indisponible", download: "Télécharger", install: "Ouvrez l’image disque et faites glisser MattePulp dans Applications.",
       note: "Choisissez la langue au premier lancement."
     },
     "de": {
+      pending: "Das neue Installationspaket ist noch nicht verfügbar.",
       unavailable: "Nicht verfügbar", download: "Herunterladen", install: "Öffne das Image und ziehe MattePulp nach „Programme“.",
       note: "Beim ersten Start die App-Sprache auswählen."
     }
@@ -133,9 +141,9 @@ footer { justify-content: space-between; gap: 8px; padding-top: 6px }
   const language = preferredLanguage(navigator.languages?.length ? navigator.languages : [navigator.language || "en"])
   const guide = guides[language]
   document.documentElement.lang = language
-  document.querySelector("#install").textContent = guide.install
   document.querySelector("#note").textContent = guide.note
   const button = document.querySelector(".download")
+  document.querySelector("#install").textContent = button.href ? guide.install : guide.pending
   button.textContent = button.href ? "↓ " + guide.download + " .dmg" : "DMG · " + guide.unavailable
 </script>
 </html>

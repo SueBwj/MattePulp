@@ -40,14 +40,14 @@ To preserve other settings, import this device’s existing `settings.json` befo
 
 ## Download
 
-**macOS · Apple Silicon**　Run `./build-macos.sh target/mac` and open `target/mac/download/index.html` to download the matching DMG. Instructions follow your browser language. Choose the app language on first launch. The public download below is an older release.
+**macOS · Apple Silicon**　[Build locally](#macos-apple-silicon) and launch the app from the build directory. Choose the app language on first launch. The new download page follows the browser language and enables downloads only after [signing and notarization](macos/README.md#distribution). The link below is an older public release.
 
 | Platform | Release | Package |
 |---|---|---|
 | Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [matte-pulp-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/matte-pulp-v0.1.0-windows-x64.zip) |
 | macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [matte-pulp-v0.1.1-macos.1-arm64.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/matte-pulp-v0.1.1-macos.1-arm64.dmg) |
 
-> **Note:** Prebuilt packages may lag behind `main` (build from source for the latest features such as tones, scheduling, and the macOS intensity slider). macOS builds are ad-hoc signed and not notarized.
+> **Note:** Prebuilt packages may lag behind `main` (build from source for the latest features such as tones, scheduling, and the macOS intensity slider). The macOS prerelease linked above is ad-hoc signed and not notarized.
 
 ### Chrome extension
 

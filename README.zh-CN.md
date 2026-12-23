@@ -40,7 +40,7 @@
 
 ## 下载
 
-**macOS · Apple Silicon**　运行 `./build-macos.sh target/mac` 后，打开 `target/mac/download/index.html` 直接下载同目录的 DMG。安装说明自动跟随浏览器语言，首次启动应用时可选择界面语言。下方为旧版公开下载。
+**macOS · Apple Silicon**　[本机编译](macos/README.md#build-and-run)后直接打开输出目录中的 `Sue-Paper.app`。首次启动时可选择界面语言。新版下载页自动跟随浏览器语言，通过[签名与公证](macos/README.md#distribution)后才启用下载。下方为旧版公开下载。
 
 | 平台 | 版本 | 下载 |
 |---|---|---|

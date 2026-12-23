@@ -3,11 +3,25 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
 output="${1:-$root/target/macos}"
+if [[ $# -gt 2 || ( $# -eq 2 && "$2" != --distribute ) || "${1:-}" == --distribute ]]; then
+    echo "Usage: $0 [OUTPUT_DIRECTORY [--distribute]]" >&2
+    exit 2
+fi
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
     echo "Build on an Apple Silicon Mac with Xcode command line tools and Rust stable." >&2
     exit 1
 fi
 command -v cargo >/dev/null || { echo "Rust stable (cargo) is required." >&2; exit 1; }
+if [[ "${2:-}" == --distribute ]]; then
+    # Use a single valid Developer ID Application identity, never an ad-hoc fallback.
+    identities="$(security find-identity -v -p codesigning |
+        awk -v wanted="${MATTEPULP_SIGNING_IDENTITY:-}" '/"Developer ID Application: / && (!length(wanted) || $2 == wanted) {print $2}')"
+    if [[ -z "$identities" || "$identities" == *$'\n'* ]]; then
+        echo "Expected one valid Developer ID Application identity. Install it with its private key or select its hash with MATTEPULP_SIGNING_IDENTITY." >&2
+        exit 1
+    fi
+    profile="${MATTEPULP_NOTARY_PROFILE:-matte-pulp}"
+fi
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
 if [[ -e "$output/download" || -e "$output/Sue-Paper.app" || -e "$output/sue-paper-macos-arm64.zip" ]]; then
@@ -46,23 +60,46 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/SuePaper.icns"
 plutil -lint "$app/Contents/Info.plist"
-# Local ad-hoc integrity seal only. This is not Developer ID signing or notarization.
-codesign --force --sign - "$app"
+mkdir "$stage/download"
+if [[ "${2:-}" == --distribute ]]; then
+    codesign --force --sign "$identities" --timestamp --options runtime "$app"
+else
+    codesign --force --sign - "$app"
+fi
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" "$stage/sue-paper-macos-arm64.zip"
-# Keep the guide and its matching installer together, including for offline previews.
-version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
-image="matte-pulp-v${version}-macos-arm64.dmg"
-mkdir "$stage/disk" "$stage/download"
-ln -s /Applications "$stage/disk/Applications"
-mv "$app" "$stage/disk/"
-hdiutil create -quiet -format UDZO -volname MattePulp -srcfolder "$stage/disk" "$stage/download/$image"
-sed "s|download aria-disabled=\"true\"|download href=\"$image\"|" \
-    "$root/download/index.html" > "$stage/download/index.html"
-grep -Fq "href=\"$image\"" "$stage/download/index.html"
+if [[ "${2:-}" == --distribute ]]; then
+    version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+    identifier="$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")"
+    image="matte-pulp-v${version}-macos-arm64.dmg"
+    dmg="$stage/download/$image"
+    mkdir "$stage/disk"
+    ln -s /Applications "$stage/disk/Applications"
+    ditto "$app" "$stage/disk/Sue-Paper.app"
+    hdiutil create -quiet -format UDZO -volname MattePulp -srcfolder "$stage/disk" "$dmg"
+    codesign --sign "$identities" --timestamp --identifier "$identifier.dmg" "$dmg"
+    codesign --verify --strict "$dmg"
+
+    # Submit only the outer container. Keep the download private until all checks pass.
+    xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait --output-format json |
+        tee "$stage/notary.json"
+    if [[ "$(plutil -extract status raw "$stage/notary.json")" != Accepted ]]; then
+        echo "Apple did not accept the disk image. Check the submission ID above with notarytool log." >&2
+        exit 1
+    fi
+    xcrun stapler staple "$dmg"
+    xcrun stapler validate "$dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+    spctl --assess --type execute --verbose=2 "$app"
+    sed "s|download aria-disabled=\"true\"|download href=\"$image\"|" \
+        "$root/download/index.html" > "$stage/download/index.html"
+    grep -Fq "href=\"$image\"" "$stage/download/index.html"
+else
+    cp "$root/download/index.html" "$stage/download/index.html"
+    ditto -c -k --keepParent "$app" "$stage/sue-paper-macos-arm64.zip"
+    mv "$stage/sue-paper-macos-arm64.zip" "$output/sue-paper-macos-arm64.zip"
+    echo "Local archive only: $output/sue-paper-macos-arm64.zip"
+fi
+mv "$app" "$output/Sue-Paper.app"
 mv "$stage/download" "$output/download"
-mv "$stage/disk/Sue-Paper.app" "$output/Sue-Paper.app"
-mv "$stage/sue-paper-macos-arm64.zip" "$output/sue-paper-macos-arm64.zip"
 echo "Built: $output/Sue-Paper.app"
-echo "Archive: $output/sue-paper-macos-arm64.zip"
 echo "Guide: $output/download/index.html"

@@ -8,7 +8,15 @@ The Tone menu saves an independent `tone` setting. The shared Rust color transfo
 
 See the [main README](../README.md#macos-apple-silicon) for build and launch instructions. Local execution evidence below is for macOS 26.4.1 only; Intel and universal binaries are not produced.
 
-`CARGO_TARGET_DIR` and `CLANG_MODULE_CACHE_PATH` can point to reusable build caches. The build applies only an ad-hoc integrity signature, verified with `codesign --verify --strict`. It does not use a signing identity, request certificates, notarize, publish, install to Applications, or add a login item. Downloaded copies may be blocked by Gatekeeper; this build does not bypass that protection. A distributable Developer ID/notarization process is separate work.
+Local builds use an ad-hoc signature. Launch `Sue-Paper.app` directly from the build directory. The ZIP is for local testing only. The guide has no download link. Set `CARGO_TARGET_DIR` and `CLANG_MODULE_CACHE_PATH` to reuse build caches.
+
+## Distribution
+
+Install a [Developer ID Application identity](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) with its private key in the build user's keychain. If multiple identities exist, set `MATTEPULP_SIGNING_IDENTITY` to the desired hash from `security find-identity -v -p codesigning`. Configure the notary profile once with `xcrun notarytool store-credentials matte-pulp` in a private terminal, or set `MATTEPULP_NOTARY_PROFILE` to an existing profile name.
+
+Run `./build-macos.sh target/distribution --distribute` from the repository root with a fresh output directory. This signs the hardened app and disk image, sends the DMG to Apple for notarization, staples and validates the ticket, then checks Gatekeeper acceptance. The build does not publish anything. Keep the resulting `download/index.html` and DMG together.
+
+Before publishing, serve that directory locally and use the download button in a browser. Keep quarantine intact. On a clean Mac user account with default security settings, mount the downloaded image, drag the app to Applications and launch it from Finder. Preview another language, confirm, then relaunch and check the menu language.
 
 Settings are atomically written. If they cannot be loaded, defaults are used with a menu error. A failed save leaves the current settings in effect and reports the failure in the menu. A file lock prevents two instances sharing the same settings directory. Snooze is intentionally session-only.
 
