@@ -182,8 +182,8 @@ function popupDomHarness() {
   const notice = makeFakeElement('div', {id: 'notice', hidden: true});
   const noticeText = makeFakeElement('span', {id: 'notice-text'});
   const retryBtn = makeFakeElement('button', {id: 'retry-btn', hidden: true});
-  const slider = makeFakeElement('input', {id: 'intensity-slider', value: '15'});
-  const intensityValue = makeFakeElement('output', {id: 'intensity-value', textContent: '15%'});
+  const slider = makeFakeElement('input', {id: 'intensity-slider', value: '50'});
+  const intensityValue = makeFakeElement('output', {id: 'intensity-value', textContent: '50%'});
   const toggleBtn = makeFakeElement('button', {id: 'toggle-btn', dataset: {state: 'off'}, textContent: '开启纸层'});
   const textureButtons = TEXTURES.map(item => makeFakeElement('button', {
     dataset: {texture: item.id},
@@ -328,7 +328,14 @@ test('Approved intensity scaling: same-texture adjustment updates globalAlpha wi
   assert.equal(paints.at(-1).alpha, 1, 'ResizeObserver redraw must preserve latest intensity');
 
   assert.deepEqual(setOverlayIntensity('Parchment', 20), {status: 'missing'});
-  assert.throws(() => setOverlayIntensity('ClassicMatte', 14), RangeError);
+  assert.equal(setOverlayIntensity('ClassicMatte', 0).intensity, 0);
+  assert.equal(paints.at(-1).alpha, 0);
+  assert.equal(setOverlayIntensity('ClassicMatte', 0.3).intensity, 0.3);
+  assert.equal(paints.at(-1).alpha, 0.01);
+  assert.equal(setOverlayIntensity('ClassicMatte', 5).intensity, 5);
+  assert.equal(paints.at(-1).alpha, 5 / 30);
+  assert.throws(() => setOverlayIntensity('ClassicMatte', -1), RangeError);
+  await assert.rejects(applyOverlay('ClassicMatte', classicPng, -1), RangeError);
   assert.throws(() => setOverlayIntensity('ClassicMatte', 31), RangeError);
 });
 
@@ -486,7 +493,7 @@ test('Approved local preferences: whitelist sanitizes invalid values field by fi
   assert.deepEqual(normalizePreferences({texture: 'Unknown', intensity: 27}), {
     texture: DEFAULT_TEXTURE, intensity: 27,
   });
-  assert.deepEqual(normalizePreferences({texture: 'ClassicMatte', intensity: 20.5}), {
+  assert.deepEqual(normalizePreferences({texture: 'ClassicMatte', intensity: 20.55}), {
     texture: 'ClassicMatte', intensity: DEFAULT_INTENSITY,
   });
 });
@@ -698,13 +705,13 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
   assert.deepEqual(sent, [{type: 'get-state', tabId: 99}]);
   assert.equal(dom.statusPill.textContent, '未开启');
   assert.equal(dom.toggleBtn.textContent, '开启纸层');
-  assert.equal(dom.slider.value, '22');
-  assert.equal(dom.intensityValue.textContent, '22%');
+  assert.equal(dom.slider.value, '73');
+  assert.equal(dom.intensityValue.textContent, '73%');
   assert.equal(dom.textureButtons[2].getAttribute('aria-pressed'), 'true');
   assert.equal(dom.notice.hidden, true);
 
   nextResponse = {ok: true, supported: true, active: true, texture: 'Parchment', intensity: 27};
-  dom.slider.value = '27';
+  dom.slider.value = '90';
   dom.slider.dispatch('input');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent.at(-1), {
@@ -722,8 +729,8 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
     type: 'apply', tabId: 99, texture: 'Parchment', intensity: 27, persist: true,
   });
   assert.equal(dom.statusPill.textContent, '未开启');
-  assert.equal(dom.slider.value, '22');
-  assert.equal(dom.intensityValue.textContent, '22%');
+  assert.equal(dom.slider.value, '73');
+  assert.equal(dom.intensityValue.textContent, '73%');
   assert.equal(dom.notice.hidden, false);
   assert.match(dom.noticeText.textContent, /未能保存偏好/);
   assert.equal(dom.retryBtn.hidden, false);
@@ -733,7 +740,7 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(dom.statusPill.textContent, '已开启');
   assert.equal(dom.toggleBtn.textContent, '关闭纸层');
-  assert.equal(dom.slider.value, '27');
+  assert.equal(dom.slider.value, '90');
   assert.equal(dom.notice.hidden, true);
 });
 

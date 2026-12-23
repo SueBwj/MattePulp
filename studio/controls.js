@@ -21,7 +21,8 @@ const images = new Map();
 function validate(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data) ||
       !papers.some(item => item.id === data.texture) ||
-      !Number.isInteger(data.intensity) || data.intensity < 15 || data.intensity > 30 ||
+      typeof data.intensity !== 'number' || !Number.isInteger(data.intensity * 10) ||
+      data.intensity < 0 || data.intensity > baseIntensity ||
       (data.tone !== undefined && !Object.hasOwn(tones, data.tone))) {
     throw Error('无效的纸纹、强度或色调');
   }
@@ -38,7 +39,7 @@ drawHills(byId('hills'));
 function paint() {
   const image = images.get(settings.texture);
   if (!image?.naturalWidth || mode === 'none') return;
-  drawPaper(image, settings.tone, settings.intensity/30);
+  drawPaper(image, settings.tone, settings.intensity/baseIntensity);
 }
 
 function showSplit() {
@@ -50,11 +51,13 @@ function render() {
   for (const [id, value] of [['mode', mode], ['tone',settings.tone], ['cards',settings.texture]]) {
     for (const button of byId(id).children) button.setAttribute('aria-pressed',button.value === value);
   }
-  slider.value = settings.intensity;
-  byId('amount').textContent = settings.intensity + '%';
+  const percent = Math.round(settings.intensity * 100 / baseIntensity);
+  slider.value = percent;
+  slider.setAttribute('aria-valuetext', percent + '%');
+  byId('amount').textContent = percent + '%';
   byId('description').textContent = descriptions[settings.texture];
   byId('summary').textContent = mode === 'none' ? '未叠加纸纹' :
-    papers.find(item => item.id === settings.texture).label + ' · ' + settings.intensity + '%';
+    papers.find(item => item.id === settings.texture).label + ' · ' + percent + '%';
   byId('hint').textContent = mode === 'split' ? '左侧原屏，拖动分界线对比' : '点击正文可替换样文';
   byId('divider').hidden = mode !== 'split';
   canvas.hidden = mode === 'none';
@@ -90,7 +93,7 @@ for (const item of papers) {
 }
 for (const button of byId('tone').children) button.onclick = () => change({tone:button.value});
 for (const button of byId('mode').children) button.onclick = () => { mode = button.value; render(); };
-slider.oninput = () => change({intensity:Number(slider.value)});
+slider.oninput = () => change({intensity:Number(slider.value) * baseIntensity / 100});
 byId('split').oninput = showSplit;
 byId('dark').onclick = event => event.currentTarget.setAttribute('aria-pressed',sheet.classList.toggle('dark'));
 byId('reset').onclick = () => {

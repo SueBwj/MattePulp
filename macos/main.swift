@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         .appendingPathComponent("Sue-Paper", isDirectory: true)
       } else {
-        fputs("Usage: MattePulp (Sue-Paper) [--smoke-test TEMPORARY_SETTINGS_DIRECTORY]\n", stderr)
+        fputs("Usage: matte-pulp [--smoke-test TEMPORARY_SETTINGS_DIRECTORY]\n", stderr)
         exit(2)
       }
       guard let resources = Bundle.main.resourceURL else { exit(1) }

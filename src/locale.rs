@@ -12,7 +12,7 @@ use crate::texture::KIND_NAMES;
 use crate::{
     ID_EXCLUDE, ID_EXIT, ID_INT_BASE, ID_LANG_EN, ID_LANG_ZH, ID_LOGIN_DISABLE, ID_LOGIN_ENABLE,
     ID_LOGIN_ERROR, ID_LOGIN_STATUS, ID_PICKER, ID_RESUME, ID_SCHEDULE, ID_SNOOZE_15, ID_SNOOZE_5,
-    ID_TEX_BASE, ID_TOGGLE, ID_TONE_BASE, INTENSITIES,
+    ID_TEX_BASE, ID_TOGGLE, ID_TONE_BASE, MAX_STRENGTH,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,14 +265,22 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
             enabled: true,
         })
         .collect();
-    let intensities = INTENSITIES
-        .iter()
-        .enumerate()
-        .map(|(index, value)| MenuNode::Command {
-            id: ID_INT_BASE + index as u16,
-            label: format!("{value}%"),
-            checked: index == intensity_index,
-            enabled: true,
+    // Keep all 101 choices reachable on short screens without scrolling.
+    let intensities = (0..MAX_STRENGTH)
+        .step_by(10)
+        .map(|start| {
+            let end = if start == 90 { MAX_STRENGTH } else { start + 9 };
+            MenuNode::Submenu {
+                label: format!("{start}%-{end}%"),
+                items: (start..=end)
+                    .map(|percent| MenuNode::Command {
+                        id: ID_INT_BASE + percent,
+                        label: format!("{percent}%"),
+                        checked: usize::from(percent) == intensity_index,
+                        enabled: true,
+                    })
+                    .collect(),
+            }
         })
         .collect();
     let tones = Tone::ALL
@@ -349,7 +357,7 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
             items: textures,
         },
         MenuNode::Submenu {
-            label: copy.intensity_menu.to_string(),
+            label: format!("{} ({intensity_index}%)", copy.intensity_menu),
             items: intensities,
         },
         MenuNode::Submenu {
@@ -515,11 +523,11 @@ mod tests {
         );
         assert_eq!(
             intensity_labels(&chinese),
-            INTENSITIES.map(|v| format!("{v}%"))
+            (0..=100).map(|v| format!("{v}%")).collect::<Vec<_>>()
         );
         assert_eq!(
             intensity_labels(&english),
-            INTENSITIES.map(|v| format!("{v}%"))
+            (0..=100).map(|v| format!("{v}%")).collect::<Vec<_>>()
         );
         assert_eq!(
             language_entries(&chinese),
@@ -576,7 +584,7 @@ mod tests {
         assert!(!command_checked(&awake, ID_EXCLUDE));
         assert_eq!(
             intensity_labels(&awake),
-            INTENSITIES.map(|v| format!("{v}%"))
+            (0..=100).map(|v| format!("{v}%")).collect::<Vec<_>>()
         );
 
         let snoozed = opened(Language::En, true, 0, 1, Some("photos.exe"), true, true);
@@ -658,7 +666,7 @@ mod tests {
         collect_commands(nodes, &mut labels);
         labels
             .into_iter()
-            .filter(|(id, _)| (ID_INT_BASE..ID_INT_BASE + INTENSITIES.len() as u16).contains(id))
+            .filter(|(id, _)| (ID_INT_BASE..=ID_INT_BASE + MAX_STRENGTH).contains(id))
             .map(|(_, label)| label)
             .collect()
     }

@@ -1,14 +1,14 @@
 # Native Mac build
 
-The Mac app is a Swift/AppKit menu bar process. `build-macos.sh` runs the existing Rust texture engine to generate all eight textures at every intensity from 15% to 30% in 1% steps (128 premultiplied BGRA tiles), then bundles them. The Rust engine in `src/texture.rs` incorporates the fiber maps from `tools/paper.mjs`. The translucent paper artwork supplies the app icon, and the native menu bar uses a readable S in the system text color. On first launch, preview a language and confirm to save it. The Language menu can switch between system preferences and `zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `es`, `fr` and `de`. With no saved language, the first supported system preference wins, falling back to English. Clicking Paper Settings opens a compact nonactivating panel with texture, tone and intensity controls (`IntensityPanel`) spanning 15% to 30% in 1% steps (initial 20%, preserving all four legacy intensities 15/20/25/30). The bundle display name is MattePulp. The executable name stays `Sue-Paper`. The same build copies `LICENSE` into `Contents/Resources`. That MIT text covers repository source and documentation. It does not license the icon, screenshots, or other media.
+The Mac app is a Swift/AppKit menu bar process. `build-macos.sh` runs the existing Rust texture engine to generate one premultiplied BGRA tile at 30% opacity for each of the eight papers. The Rust engine in `src/texture.rs` incorporates the fiber maps from `tools/paper.mjs`. The translucent paper artwork supplies the app icon, and the native menu bar uses a readable S in the system text color. On first launch, preview a language and confirm to save it. The Language menu can switch between system preferences and `zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `es`, `fr` and `de`. With no saved language, the first supported system preference wins, falling back to English. Clicking Paper Settings opens a compact nonactivating panel with texture, tone and intensity controls (`IntensityPanel`) spanning 0% to 100% in 1% steps (initial 67%, corresponding to the original 20% opacity). The build produces `matte-pulp.app` and `matte-pulp-macos-arm64.zip`. The same build copies `LICENSE` into `Contents/Resources`. That MIT text covers repository source and documentation. It does not license the icon, screenshots, or other media.
 
 ## Build and run
 
-The Tone menu saves an independent `tone` setting. The shared Rust color transform runs when macOS loads the selected texture and tone, keeping only that combination's 16 slider levels in memory and using the same 128 bundled base tiles. Files from older installs open in Original tone.
+The Tone menu saves an independent `tone` setting. The shared Rust color transform runs when macOS loads the selected texture and tone, keeping just one tile in memory. AppKit draws it with a multiplier from 0 to 1. JSON `intensity` remains actual opacity in percent (0 to 30), so existing values survive without rounding. Files from older installs open in Original tone.
 
 See the [main README](../README.md#macos-apple-silicon) for build and launch instructions. Local execution evidence below is for macOS 26.4.1 only; Intel and universal binaries are not produced.
 
-Local builds use an ad-hoc signature. Launch `Sue-Paper.app` directly from the build directory. The ZIP is for local testing only. The guide has no download link. Set `CARGO_TARGET_DIR` and `CLANG_MODULE_CACHE_PATH` to reuse build caches.
+Local builds use an ad-hoc signature. Launch `matte-pulp.app` directly from the build directory. The ZIP is for local testing only. The guide has no download link. Set `CARGO_TARGET_DIR` and `CLANG_MODULE_CACHE_PATH` to reuse build caches.
 
 ## Distribution
 
@@ -24,7 +24,7 @@ For a short launch/exit check without writing normal user settings:
 
 ```sh
 scratch=$(mktemp -d)
-/tmp/mattepulp-build/Sue-Paper.app/Contents/MacOS/Sue-Paper --smoke-test "$scratch"
+/tmp/mattepulp-build/matte-pulp.app/Contents/MacOS/matte-pulp --smoke-test "$scratch"
 rm -rf "$scratch"
 ```
 
@@ -42,9 +42,9 @@ The panels request all Spaces and fullscreen auxiliary behavior, with `canJoinAl
 
 Both modes check every bundled ICNS representation and the system-read app icon against the product source.
 
-The slider journey computes drag coordinates from the native track and knob width, and rejects drags that send no horizontal movement. `--fixtures-only` runs the offscreen checks, including the native tone menu actions and light and dark texture composites under `BUILD_OUTPUT_DIRECTORY/test-results`, without presenting the app or inspecting the desktop. It does not verify foreground switching.
+The slider journey uses the native track and knob size to calculate pointer coordinates, and rejects drags that send no horizontal movement. `--fixtures-only` runs the offscreen checks, including the native tone menu actions and light and dark texture composites under `BUILD_OUTPUT_DIRECTORY/test-results`, without presenting the app or inspecting the desktop. It does not verify foreground switching.
 
-Observed on an Apple Silicon Mac running macOS 26.4.1, Swift 6.3.3 and Rust 1.100.0:
+Earlier validation of the original 15% to 30% scale on an Apple Silicon Mac running macOS 26.4.1, Swift 6.3.3 and Rust 1.100.0:
 
 - Native arm64 app build, menu bar creation, launch and termination passed.
 - All 64 texture/intensity combinations (4 textures x 16 levels) loaded; intensity increases opacity monotonically. Offscreen 1x and 2x rendering produced identical physical pixels and repeated seamlessly.

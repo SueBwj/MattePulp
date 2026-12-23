@@ -37,10 +37,6 @@ pub const KIND_NAMES: [&str; KINDS.len()] = [
     "Mulberry 桑皮纸",
 ];
 
-pub const INTENSITIES: [u32; 16] = [
-    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
-];
-
 /// 平铺块边长（像素）
 pub const TILE: usize = 512;
 
@@ -99,7 +95,7 @@ fn sample(map: &[u8; TILE * TILE], x: usize, y: usize) -> f32 {
 }
 
 /// 生成 512x512 BGRA 预乘 alpha 平铺块。
-/// intensity: 目标平均不透明度，百分比（15..30）
+/// intensity: 目标平均不透明度，百分比（纸纹基准为 30）
 ///
 /// 纸质纹理设计（参考读书软件的纸张模拟）：
 /// - 颜色噪声而非透明度噪声：每像素颜色围绕中灰双向波动（暗纤维/亮间隙），

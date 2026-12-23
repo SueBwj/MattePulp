@@ -38,6 +38,14 @@ final class IntensityPanel: NSPanel {
 /// may not fire a trailing action on mouse-up when the snapped tick value is unchanged).
 @MainActor
 final class TrackingSliderCell: NSSliderCell {
+  // Snap to every percent, but only draw a mark at each tenth of the track.
+  override func drawTickMarks() {
+    NSColor.separatorColor.setFill()
+    for index in stride(from: 0, to: numberOfTickMarks, by: 10) {
+      rectOfTickMark(at: index).fill()
+    }
+  }
+
   private(set) var isTrackingMouse = false
   var onTrackingEnd: ((_ mouseIsUp: Bool) -> Void)?
 
@@ -60,7 +68,7 @@ final class TrackingSliderCell: NSSliderCell {
 
 /// Menu-bar intensity control: a native, keyboard-focusable slider with a live percent
 /// readout. Mouse drags and arrow keys both move in real one-percentage-point steps
-/// (the sixteen tick marks at 15%...30% keep every committed value an integer). While a
+/// (the slider tick marks keep every committed value an integer). While a
 /// drag is tracking, every action previews through `onPreview` without touching storage;
 /// mouse release, key presses, and accessibility adjustments additionally invoke `onCommit`
 /// so the shown value is persisted.

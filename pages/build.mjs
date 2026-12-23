@@ -19,9 +19,9 @@ const downloads = {
 
 assert.deepEqual(TEXTURES.map(p => p.id), Object.keys(names));
 // Keep the compatibility hints in preview.js aligned with the source controls.
-assert.deepEqual([MIN_INTENSITY, MAX_INTENSITY, BASE_INTENSITY], [15, 30, 30]);
-for (let tenths = 150; tenths <= 300; tenths++) {
-  assert.equal(isValidIntensity(tenths / 10), tenths % 10 === 0);
+assert.deepEqual([MIN_INTENSITY, MAX_INTENSITY, BASE_INTENSITY], [0, 30, 30]);
+for (let tenths = 0; tenths <= 300; tenths++) {
+  assert.equal(isValidIntensity(tenths / 10), true);
 }
 let html = readFileSync(source('index.html'), 'utf8');
 for (const [platform, {tag, file, match}] of Object.entries(downloads)) {

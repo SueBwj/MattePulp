@@ -35,9 +35,9 @@ test('compare source papers, choose a release and reach it even without the prev
     assert.equal(await evaluate('document.querySelector("#language")'), null);
     assert.match(await fit(), /源码构建/);
     await strength(20);
-    assert.match(await fit(), /6%.*最低.*15%/);
+    assert.match(await fit(), /源码构建.*20%.*6%/);
     await strength(51);
-    assert.match(await fit(), /15\.3%.*整数/);
+    assert.match(await fit(), /源码构建.*51%.*15\.3%/);
     await call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
     assert.equal(await evaluate('document.documentElement.scrollWidth'), 390);
     await call('Emulation.setDeviceMetricsOverride', {width: 1280, height: 800, deviceScaleFactor: 1, mobile: false});
@@ -92,7 +92,7 @@ test('compare source papers, choose a release and reach it even without the prev
     assert((await sample()).every(pixel => pixel[3] === 0));
     for (const [value, opacity] of [[20, 6], [49, 14.7]]) {
       await strength(value);
-      assert.equal(await fit(), `Preview only. ${opacity}% opacity is below the minimum of 15%.`);
+      assert.equal(await fit(), `Build from source for ${value}% strength (${opacity}% opacity). The minimum opacity in the downloads is 15%.`);
     }
     for (const [value, opacity] of [[50, 15], [100, 30]]) {
       await strength(value);
@@ -119,9 +119,9 @@ test('compare source papers, choose a release and reach it even without the prev
     }
     await select('Mulberry');
     await strength(20);
-    assert.match(await fit(), /6%.*minimum.*15%/);
+    assert.match(await fit(), /from source.*20%.*6%/);
     await strength(67);
-    assert.match(await fit(), /20\.1%.*closest whole setting in source builds is 20%/);
+    assert.match(await fit(), /from source.*67%.*20\.1%/);
     await strength(100);
     for (const tone of ['LightWarm', 'WarmPaper']) {
       await select(tone);

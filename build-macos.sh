@@ -24,13 +24,15 @@ if [[ "${2:-}" == --distribute ]]; then
 fi
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
-if [[ -e "$output/download" || -e "$output/Sue-Paper.app" || -e "$output/sue-paper-macos-arm64.zip" ]]; then
+bundle="matte-pulp.app"
+archive="matte-pulp-macos-arm64.zip"
+if [[ -e "$output/download" || -e "$output/$bundle" || -e "$output/$archive" ]]; then
     echo "Output already contains a download directory, app or archive; choose a fresh output directory." >&2
     exit 1
 fi
-stage="$(mktemp -d "$output/.sue-paper-build.XXXXXX")"
+stage="$(mktemp -d "$output/.matte-pulp-build.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/Sue-Paper.app"
+app="$stage/$bundle"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$output/rust-target}"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$output/module-cache}"
@@ -48,7 +50,7 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -O -target arm64-apple-macosx1
     "$root/macos/Settings.swift" "$root/macos/Locale.swift" "$root/macos/Overlay.swift" \
     "$root/macos/IntensitySlider.swift" "$root/macos/LanguagePicker.swift" \
     "$root/macos/AppController.swift" "$root/macos/main.swift" \
-    -o "$app/Contents/MacOS/Sue-Paper"
+    -o "$app/Contents/MacOS/matte-pulp"
 cp "$root/macos/Info.plist" "$app/Contents/Info.plist"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
 iconset="$stage/SuePaper.iconset"
@@ -74,7 +76,7 @@ if [[ "${2:-}" == --distribute ]]; then
     dmg="$stage/download/$image"
     mkdir "$stage/disk"
     ln -s /Applications "$stage/disk/Applications"
-    ditto "$app" "$stage/disk/Sue-Paper.app"
+    ditto "$app" "$stage/disk/$bundle"
     hdiutil create -quiet -format UDZO -volname MattePulp -srcfolder "$stage/disk" "$dmg"
     codesign --sign "$identities" --timestamp --identifier "$identifier.dmg" "$dmg"
     codesign --verify --strict "$dmg"
@@ -97,11 +99,11 @@ if [[ "${2:-}" == --distribute ]]; then
     grep -Fq "href=\"$image\"" "$stage/download/index.html"
 else
     cp "$root/download/index.html" "$stage/download/index.html"
-    ditto -c -k --keepParent "$app" "$stage/sue-paper-macos-arm64.zip"
-    mv "$stage/sue-paper-macos-arm64.zip" "$output/sue-paper-macos-arm64.zip"
-    echo "Local archive only: $output/sue-paper-macos-arm64.zip"
+    ditto -c -k --keepParent "$app" "$stage/$archive"
+    mv "$stage/$archive" "$output/$archive"
+    echo "Local archive only: $output/$archive"
 fi
-mv "$app" "$output/Sue-Paper.app"
+mv "$app" "$output/$bundle"
 mv "$stage/download" "$output/download"
-echo "Built: $output/Sue-Paper.app"
+echo "Built: $output/$bundle"
 echo "Guide: $output/download/index.html"

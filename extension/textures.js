@@ -10,8 +10,8 @@ import {texturePng as BambooLaid} from './texture-BambooLaid.js';
 import {texturePng as Mulberry} from './texture-Mulberry.js';
 
 export const BASE_INTENSITY = 30;
-export const MIN_INTENSITY = 15;
-export const MAX_INTENSITY = 30;
+export const MIN_INTENSITY = 0;
+export const MAX_INTENSITY = BASE_INTENSITY;
 export {DEFAULT_TEXTURE};
 export const DEFAULT_INTENSITY = 15;
 
@@ -26,7 +26,7 @@ export function isValidTextureId(value) {
 }
 
 export function isValidIntensity(value) {
-  return typeof value === 'number' && Number.isInteger(value)
+  return typeof value === 'number' && Number.isInteger(value * 10)
     && value >= MIN_INTENSITY && value <= MAX_INTENSITY;
 }
 

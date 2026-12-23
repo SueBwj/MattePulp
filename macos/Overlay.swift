@@ -21,12 +21,12 @@ struct TextureStore {
     }
   }
 
-  func image(texture: String, intensity: Int, tone: PaperTone) throws -> CGImage {
-    guard Settings.textures.contains(texture), Settings.intensityRange.contains(intensity) else {
+  func image(texture: String, tone: PaperTone) throws -> CGImage {
+    guard Settings.textures.contains(texture) else {
       throw NSError(domain: "SuePaper", code: 2)
     }
     var data = try Data(
-      contentsOf: directory.appendingPathComponent("\(texture)-\(intensity).bgra"))
+      contentsOf: directory.appendingPathComponent("\(texture)-30.bgra"))
     guard data.count == 512 * 512 * 4 else {
       throw NSError(
         domain: "SuePaper", code: 3,
@@ -57,22 +57,16 @@ struct TextureStore {
     }
     return image
   }
-
-  /// Preload the selected texture and tone so slider previews never read from disk.
-  func images(texture: String, tone: PaperTone) throws -> [Int: CGImage] {
-    var images: [Int: CGImage] = [:]
-    for intensity in Settings.intensityRange {
-      images[intensity] = try image(texture: texture, intensity: intensity, tone: tone)
-    }
-    return images
-  }
 }
 
 @MainActor
 final class TextureView: NSView {
   var image: CGImage { didSet { needsDisplay = true } }
 
-  init(frame: NSRect, image: CGImage) {
+  var strength: Double { didSet { needsDisplay = true } }
+
+  init(frame: NSRect, image: CGImage, strength: Double) {
+    self.strength = strength
     self.image = image
     super.init(frame: frame)
   }
@@ -85,12 +79,15 @@ final class TextureView: NSView {
   override func draw(_ dirtyRect: NSRect) {
     guard let context = NSGraphicsContext.current?.cgContext else { return }
     let scale = convertToBacking(NSRect(x: 0, y: 0, width: 1, height: 1)).width
-    Self.draw(image, in: context, bounds: bounds, scale: scale)
+    Self.draw(image, in: context, bounds: bounds, scale: scale, strength: strength)
   }
 
-  static func draw(_ image: CGImage, in context: CGContext, bounds: CGRect, scale: CGFloat) {
+  static func draw(
+    _ image: CGImage, in context: CGContext, bounds: CGRect, scale: CGFloat, strength: Double
+  ) {
     context.saveGState()
     context.clear(bounds)
+    context.setAlpha(strength)
     context.interpolationQuality = .none
     // A source pixel stays one backing pixel on Retina and mixed-DPI displays.
     let side = CGFloat(image.width) / max(scale, 1)
@@ -104,7 +101,7 @@ final class Overlay: NSPanel {
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
 
-  init(screen: NSScreen, image: CGImage) {
+  init(screen: NSScreen, image: CGImage, strength: Double) {
     super.init(
       contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered, defer: false)
@@ -120,7 +117,8 @@ final class Overlay: NSPanel {
     level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     if #available(macOS 13.0, *) { collectionBehavior.insert(.canJoinAllApplications) }
-    contentView = TextureView(frame: NSRect(origin: .zero, size: screen.frame.size), image: image)
+    contentView = TextureView(
+      frame: NSRect(origin: .zero, size: screen.frame.size), image: image, strength: strength)
     setFrame(screen.frame, display: false)
   }
 }

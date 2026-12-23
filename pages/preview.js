@@ -15,27 +15,24 @@ let image, pending, pattern, failed;
 function compatibility() {
   // Preserve the exact preview opacity before looking for the nearest whole setting.
   const opacity = intensity.valueAsNumber * 30 / 100;
+  const source = english
+    ? `Build from source for ${intensity.value}% strength (${opacity}% opacity).`
+    : `从源码构建即可使用 ${intensity.value}% 强度（${opacity}% 不透明度）。`;
+  if (!released.includes(paper.value) || tone.value !== 'Original') return source;
   if (opacity < 15) {
-    return english
-      ? `Preview only. ${opacity}% opacity is below the minimum of 15%.`
-      : `仅供预览。当前不透明度为 ${opacity}%，低于最低可用值 15%。`;
+    return source + (english
+      ? ' The minimum opacity in the downloads is 15%.'
+      : '下载包最低不透明度为 15%。');
   }
 
   const level = Math.round(opacity);
   const desktopLevel = [15, 20, 25, 30].includes(level);
-  const inDownloads = released.includes(paper.value) && tone.value === 'Original';
   if (opacity !== level) {
-    let target = english ? 'source builds' : '源码版';
-    if (inDownloads) {
-      target = desktopLevel ? (english ? 'all three downloads' : '三个下载包')
-        : (english ? 'the Chrome preview ZIP' : 'Chrome 预览版');
-    }
+    const target = desktopLevel ? (english ? 'all three downloads' : '三个下载包')
+      : (english ? 'the Chrome preview ZIP' : 'Chrome 预览版');
     return english
-      ? `Preview uses ${opacity}% opacity. The closest whole setting in ${target} is ${level}%.`
-      : `预览不透明度为 ${opacity}%。${target}最接近的整数档为 ${level}%。`;
-  }
-  if (!inDownloads) {
-    return english ? 'Build from source for this combination.' : '这组设置需要从源码构建。';
+      ? `${source} The closest whole setting in ${target} is ${level}%.`
+      : `${source}${target}最接近的整数档为 ${level}%。`;
   }
   if (desktopLevel) {
     return english ? `Use ${level}% in all three downloads.` : `三个下载包均可选 ${level}%。`;

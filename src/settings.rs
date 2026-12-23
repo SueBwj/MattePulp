@@ -20,8 +20,9 @@ use crate::texture::TextureKind;
 pub struct Settings {
     pub enabled: bool,
     pub texture: TextureKind,
-    /// 目标不透明度，百分比（15..30）
-    pub intensity: u32,
+    /// Tenths of a percent, so each UI point adds exactly 0.3% opacity.
+    #[serde(rename = "intensity", serialize_with = "serialize_opacity")]
+    pub opacity_tenths: u32,
     pub tone: Tone,
     /// 排除列表：进程可执行文件名（小写），如 "photoshop.exe"
     pub exclusions: Vec<String>,
@@ -32,6 +33,14 @@ pub struct Settings {
     )]
     pub language: Option<Language>,
     pub schedule: ScheduleSettings,
+}
+
+fn serialize_opacity<S: serde::Serializer>(tenths: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+    if tenths.is_multiple_of(10) {
+        serializer.serialize_u32(tenths / 10)
+    } else {
+        serializer.serialize_f64(f64::from(*tenths) / 10.0)
+    }
 }
 
 impl<'de> Deserialize<'de> for Settings {
@@ -52,9 +61,11 @@ impl<'de> Deserialize<'de> for Settings {
         }
         if let Some(value) = fields
             .get("intensity")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(|v| v.as_f64())
+            .map(|opacity| opacity * 10.0)
+            .filter(|v| (0.0..=300.0).contains(v) && v.fract() == 0.0)
         {
-            settings.intensity = value;
+            settings.opacity_tenths = value as u32;
         }
         if let Some(value) = fields
             .get("tone")
@@ -84,7 +95,7 @@ impl Default for Settings {
         Self {
             enabled: true,
             texture: TextureKind::ClassicMatte,
-            intensity: 20,
+            opacity_tenths: 200,
             tone: Tone::Original,
             exclusions: Vec::new(),
             language: None,
@@ -145,25 +156,25 @@ impl Settings {
     pub fn change_paper(
         &mut self,
         texture: TextureKind,
-        intensity: u32,
+        opacity_tenths: u32,
         tone: Tone,
     ) -> io::Result<bool> {
-        self.change_paper_at(texture, intensity, tone, &settings_path())
+        self.change_paper_at(texture, opacity_tenths, tone, &settings_path())
     }
 
     fn change_paper_at(
         &mut self,
         texture: TextureKind,
-        intensity: u32,
+        opacity_tenths: u32,
         tone: Tone,
         path: &Path,
     ) -> io::Result<bool> {
-        if (self.texture, self.intensity, self.tone) == (texture, intensity, tone) {
+        if (self.texture, self.opacity_tenths, self.tone) == (texture, opacity_tenths, tone) {
             return Ok(false);
         }
         let mut updated = self.clone();
         updated.texture = texture;
-        updated.intensity = intensity;
+        updated.opacity_tenths = opacity_tenths;
         updated.tone = tone;
         save_to_path(path, &updated)?;
         *self = updated;
@@ -171,8 +182,8 @@ impl Settings {
     }
 
     fn normalized(mut self) -> Self {
-        if !crate::INTENSITIES.contains(&self.intensity) {
-            self.intensity = Self::default().intensity;
+        if self.opacity_tenths > 300 {
+            self.opacity_tenths = Self::default().opacity_tenths;
         }
         self.exclusions = self
             .exclusions
@@ -245,7 +256,7 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
         assert!(!settings.enabled);
         assert_eq!(settings.texture, TextureKind::ClassicMatte);
-        assert_eq!(settings.intensity, 20);
+        assert_eq!(settings.opacity_tenths, 200);
         assert_eq!(settings.language, None);
         assert_eq!(settings.schedule, ScheduleSettings::default());
     }
@@ -258,7 +269,7 @@ mod tests {
             .unwrap_or_default();
         assert!(!settings.enabled);
         assert_eq!(settings.texture, TextureKind::ClassicMatte);
-        assert_eq!(settings.intensity, 25);
+        assert_eq!(settings.opacity_tenths, 250);
         assert_eq!(settings.exclusions, ["foo.exe"]);
         assert_eq!(settings.language, Some(Language::En));
     }
@@ -283,8 +294,8 @@ mod tests {
                 "{field}"
             );
             assert_eq!(
-                settings.intensity,
-                if field == "intensity" { 20 } else { 30 },
+                settings.opacity_tenths,
+                if field == "intensity" { 200 } else { 300 },
                 "{field}"
             );
             assert_eq!(
@@ -319,6 +330,8 @@ mod tests {
         let legacy = dir.join("paperman-rs/settings.json");
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         for (texture, intensity) in [
+            ("ClassicMatte", 0),
+            ("ClassicMatte", 5),
             ("ClassicMatte", 15),
             ("WhisperWeave", 20),
             ("Parchment", 25),
@@ -331,7 +344,7 @@ mod tests {
             .unwrap();
             let loaded = Settings::load_from_paths(&current, &legacy);
             assert!(!loaded.enabled);
-            assert_eq!(loaded.intensity, intensity);
+            assert_eq!(loaded.opacity_tenths, intensity * 10);
             assert_eq!(serde_json::to_value(loaded.texture).unwrap(), texture);
             assert_eq!(Settings::load_from_paths(&current, &legacy), loaded);
             std::fs::remove_file(&current).unwrap();
@@ -349,13 +362,13 @@ mod tests {
     #[test]
     fn normalization_repairs_user_config() {
         let settings = Settings {
-            intensity: 99,
+            opacity_tenths: 990,
             exclusions: vec![" Foo.EXE ".into(), "foo.exe".into(), "".into()],
             language: Some(Language::En),
             ..Settings::default()
         }
         .normalized();
-        assert_eq!(settings.intensity, 20);
+        assert_eq!(settings.opacity_tenths, 200);
         assert_eq!(settings.exclusions, ["foo.exe"]);
         assert_eq!(settings.language, Some(Language::En));
     }
@@ -373,7 +386,7 @@ mod tests {
         )
         .unwrap();
         let mut updated = Settings::load_from_paths(&path, &legacy);
-        assert!(!updated.enabled && updated.intensity == 30);
+        assert!(!updated.enabled && updated.opacity_tenths == 300);
         assert_eq!(updated.exclusions, ["demo.exe"]);
         assert_eq!(updated.language, Some(Language::En));
         assert!(!updated.schedule.valid_time() && !updated.schedule.valid_location());
@@ -411,7 +424,7 @@ mod tests {
     fn language_choice_is_saved_and_unknown_values_do_not_reset_other_fields() {
         let chosen = Settings {
             enabled: false,
-            intensity: 30,
+            opacity_tenths: 300,
             language: Some(Language::ZhHans),
             ..Settings::default()
         };
@@ -424,13 +437,13 @@ mod tests {
         let old: Settings = serde_json::from_str(legacy).unwrap();
         assert!(!old.enabled);
         assert_eq!(old.texture, TextureKind::Parchment);
-        assert_eq!(old.intensity, 25);
+        assert_eq!(old.opacity_tenths, 250);
         assert_eq!(old.language, None);
 
         let unknown = r#"{"enabled":false,"intensity":15,"language":"zh-Hant"}"#;
         let fallback: Settings = serde_json::from_str(unknown).unwrap();
         assert!(!fallback.enabled);
-        assert_eq!(fallback.intensity, 15);
+        assert_eq!(fallback.opacity_tenths, 150);
         assert_eq!(fallback.language, None);
         assert!(!serde_json::to_string(&Settings::default())
             .unwrap()
@@ -443,7 +456,7 @@ mod tests {
         let expected: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(expected.tone, Tone::Original);
         assert_eq!(expected.texture, TextureKind::Parchment);
-        assert_eq!(expected.intensity, 25);
+        assert_eq!(expected.opacity_tenths, 250);
         assert_eq!(expected.language, Some(Language::En));
         assert_eq!(expected.exclusions, ["demo.exe"]);
         assert!(!expected.enabled && expected.schedule.timed && expected.schedule.valid_time());
@@ -461,31 +474,31 @@ mod tests {
         let legacy = dir.join("unused-legacy.json");
         let mut settings = Settings {
             texture: TextureKind::VellumMist,
-            intensity: 15,
+            opacity_tenths: 150,
             ..Settings::default()
         };
         assert!(settings
-            .change_paper_at(TextureKind::RicePaper, 17, Tone::LightWarm, &path)
+            .change_paper_at(TextureKind::RicePaper, 51, Tone::LightWarm, &path)
             .unwrap());
         assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
         std::fs::rename(&path, &backup).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(settings
-            .change_paper_at(TextureKind::Mulberry, 23, Tone::WarmPaper, &path)
+            .change_paper_at(TextureKind::Mulberry, 69, Tone::WarmPaper, &path)
             .is_err());
         assert_eq!(settings.tone, Tone::LightWarm);
         assert_eq!(Settings::load_from_paths(&backup, &legacy), settings);
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(&backup, &path).unwrap();
         assert!(settings
-            .change_paper_at(TextureKind::Mulberry, 23, Tone::WarmPaper, &path)
+            .change_paper_at(TextureKind::Mulberry, 69, Tone::WarmPaper, &path)
             .unwrap());
         assert!(!settings
-            .change_paper_at(TextureKind::Mulberry, 23, Tone::WarmPaper, &path)
+            .change_paper_at(TextureKind::Mulberry, 69, Tone::WarmPaper, &path)
             .unwrap());
         assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
         assert!(settings
-            .change_paper_at(TextureKind::Mulberry, 23, Tone::Original, &path)
+            .change_paper_at(TextureKind::Mulberry, 69, Tone::Original, &path)
             .unwrap());
         assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
         std::fs::remove_dir_all(dir).unwrap();

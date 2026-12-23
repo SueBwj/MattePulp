@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 TILES = ROOT / "Textures"
 PAPERS = {entry["id"]: entry["name"] for entry in json.loads((TILES / "catalog.json").read_text())}
 TONES = {"Original": "Original 原色", "LightWarm": "Light Warm 浅暖", "WarmPaper": "Warm Paper 暖纸"}
+BASE_INTENSITY = 30
 ZH = (locale.getlocale()[0] or "").startswith("zh")
 
 
@@ -38,7 +39,9 @@ def load(path):
     for key, choices in (("texture", PAPERS), ("tone", TONES)):
         if not isinstance(data.get(key), str) or data[key] not in choices:
             data[key] = next(iter(choices))
-    if type(data.get("intensity")) is not int or not 15 <= data["intensity"] <= 30:
+    opacity = data.get("intensity")
+    if (type(opacity) not in (int, float) or not 0 <= opacity <= BASE_INTENSITY
+            or round(opacity, 1) != opacity):
         data["intensity"] = 20
     if not isinstance(data.get("enabled"), bool):
         data["enabled"] = True
@@ -254,9 +257,9 @@ class Paper(Gtk.Application):
         row.add(self.tone)
         box.add(row)
         box.add(Gtk.Label(label=label("Intensity 强度"), xalign=0))
-        self.slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 15, 30, 1)
+        self.slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.slider.set_digits(0)
-        self.slider.set_value(self.settings["intensity"])
+        self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
         self.slider.connect("format-value", lambda _, v: f"{round(v)}%")
         self.slider.connect("value-changed", self.changed)
         box.add(self.slider)
@@ -275,8 +278,9 @@ class Paper(Gtk.Application):
             return
         texture = widget.texture if isinstance(widget, PaperButton) else self.settings["texture"]
         candidate = dict(self.settings, texture=texture, tone=self.tone.get_active_id(),
-                         enabled=self.enabled.get_active(),
-                         intensity=round(self.slider.get_value()))
+                         enabled=self.enabled.get_active())
+        if widget is self.slider:
+            candidate["intensity"] = round(self.slider.get_value()) * BASE_INTENSITY / 100
         if candidate == self.settings:
             return
         paper_changed = texture != self.settings["texture"]
@@ -288,9 +292,13 @@ class Paper(Gtk.Application):
         except (OSError, ValueError) as error:
             self.notice.set_text(str(error))
             self.notice.show()
-            # Restoring the saved values hits the equality guard above.
+            # Do not round a saved opacity back through the whole-percent slider.
             self.enabled.set_active(self.settings["enabled"])
-            self.slider.set_value(self.settings["intensity"])
+            self.slider.handler_block_by_func(self.changed)
+            try:
+                self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
+            finally:
+                self.slider.handler_unblock_by_func(self.changed)
             self.tone.set_active_id(self.settings["tone"])
             self.papers[self.settings["texture"]].set_active(True)
             return
@@ -369,7 +377,7 @@ class Paper(Gtk.Application):
         scale = layer.get_scale_factor()
         paper.set_matrix(cairo.Matrix(xx=scale, yy=scale))
         context.set_source(paper)
-        context.paint_with_alpha(self.settings["intensity"] / 30)
+        context.paint_with_alpha(self.settings["intensity"] / BASE_INTENSITY)
         return True
 
 

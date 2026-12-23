@@ -159,7 +159,7 @@ class LinuxDesktop(unittest.TestCase):
             self.assertTrue(layer.get_window().get_pass_through())
             self.check_pointer_target(app)
             self.assertEqual(len(app.layers), app.panel.get_display().get_n_monitors())
-            self.assertEqual(app.slider.get_value(), 20)
+            self.assertEqual(app.slider.get_value(), 67)
             self.check_picker(app)
             self.check_selection(app)
             # Render the actual drawing callback into an isolated surface. The
@@ -174,9 +174,13 @@ class LinuxDesktop(unittest.TestCase):
 
             initial = pixels()
             self.assertEqual(initial[:2048], initial[2048:4096])
-            app.slider.set_value(15)
+            app.slider.set_value(0)
+            self.assertEqual(sum(pixels()[3::4]), 0)
+            self.assertEqual(module["load"](app.path)["intensity"], 0)
+            app.slider.set_value(50)
+            self.assertEqual(module["load"](app.path)["intensity"], 15)
             self.assertLess(sum(pixels()[3::4]), sum(initial[3::4]))
-            app.slider.set_value(30)
+            app.slider.set_value(100)
             self.assertGreater(sum(pixels()[3::4]), sum(initial[3::4]))
             self.assertIsNone(app.papers["ClassicMatte"].tick)
             app.enabled.set_active(False)
@@ -194,7 +198,7 @@ class LinuxDesktop(unittest.TestCase):
             self.assertTrue(layer.get_visible())
             self.check_pointer_target(app)
             saved = module["load"](app.path)
-            self.assertEqual(saved, dict(enabled=True, texture="Mulberry", tone="WarmPaper", intensity=17))
+            self.assertEqual(saved, dict(enabled=True, texture="Mulberry", tone="WarmPaper", intensity=5.1))
             app.path = app.path / "not-a-directory"
             old_surface = app.surface
             app.papers["Parchment"].clicked()
@@ -204,7 +208,7 @@ class LinuxDesktop(unittest.TestCase):
             self.assertTrue(all(button.tick is None for button in app.papers.values()))
             app.tone.set_active_id("Original")
             self.assertEqual(app.tone.get_active_id(), "WarmPaper")
-            app.slider.set_value(30)
+            app.slider.set_value(100)
             self.assertEqual(app.slider.get_value(), 17)
             self.assertEqual(app.settings, saved)
             self.assertTrue(app.notice.get_visible())
@@ -224,7 +228,7 @@ class LinuxDesktop(unittest.TestCase):
         self.addCleanup(restored.panel.destroy)
         settle(lambda: restored.layers and restored.panel.get_mapped())
         self.assertEqual(restored.settings, dict(enabled=True, texture="Mulberry",
-                                                 tone="WarmPaper", intensity=17))
+                                                 tone="WarmPaper", intensity=5.1))
         self.assertEqual(restored.tone.get_active_id(), "WarmPaper")
         self.assertEqual(restored.slider.get_value(), 17)
         self.check_picker(restored)

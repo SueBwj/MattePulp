@@ -1,7 +1,7 @@
 //! Export the shared texture engine's premultiplied BGRA tiles for desktop bundles.
 
 use std::{io, path::PathBuf};
-use sue_paper::texture::{generate_tile, INTENSITIES, KINDS, KIND_NAMES};
+use sue_paper::texture::{generate_tile, KINDS, KIND_NAMES};
 
 use sue_paper::tone::Tone;
 
@@ -29,21 +29,16 @@ fn main() -> io::Result<()> {
     for (kind, name) in KINDS.iter().zip(KIND_NAMES) {
         let id = serde_json::to_value(kind).map_err(io::Error::other)?;
         let id = id.as_str().expect("texture kinds serialize as strings");
+        let base = generate_tile(*kind, 30);
         if base_only {
-            // GTK composites the 30% tile at slider / 30 opacity, as Chrome does.
-            let base = generate_tile(*kind, 30);
             for tone in Tone::ALL {
                 let mut tile = base.clone();
                 tone.apply(&mut tile);
                 std::fs::write(directory.join(format!("{id}-{tone:?}.bgra")), tile)?;
             }
         } else {
-            for intensity in INTENSITIES {
-                std::fs::write(
-                    directory.join(format!("{id}-{intensity}.bgra")),
-                    generate_tile(*kind, intensity),
-                )?;
-            }
+            // AppKit applies the tone at load time and the strength at draw time.
+            std::fs::write(directory.join(format!("{id}-30.bgra")), base)?;
         }
         catalog.push(serde_json::json!({ "id": id, "name": name }));
     }
@@ -55,30 +50,28 @@ fn main() -> io::Result<()> {
 
 #[cfg(test)]
 #[test]
-fn warm_tones_are_distinct_and_preserve_alpha_at_every_texture_and_intensity() {
+fn warm_tones_are_distinct_and_preserve_alpha_on_every_base_tile() {
     for kind in KINDS {
-        for intensity in INTENSITIES {
-            let original = generate_tile(kind, intensity);
-            let mut previous = i64::MIN;
-            for tone in Tone::ALL {
-                let mut tile = original.clone();
-                tone.apply(&mut tile);
-                let mut red_minus_blue = 0;
-                for ([b, g, r, a], base) in tile
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(original.as_chunks::<4>().0)
-                {
-                    assert_eq!(*a, base[3]);
-                    assert!(b <= a && g <= a && r <= a);
-                    red_minus_blue += i64::from(*r) - i64::from(*b);
-                }
-                assert!(red_minus_blue > previous);
-                previous = red_minus_blue;
-                if tone == Tone::Original {
-                    assert_eq!(tile, original);
-                }
+        let original = generate_tile(kind, 30);
+        let mut previous = i64::MIN;
+        for tone in Tone::ALL {
+            let mut tile = original.clone();
+            tone.apply(&mut tile);
+            let mut red_minus_blue = 0;
+            for ([b, g, r, a], base) in tile
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(original.as_chunks::<4>().0)
+            {
+                assert_eq!(*a, base[3]);
+                assert!(b <= a && g <= a && r <= a);
+                red_minus_blue += i64::from(*r) - i64::from(*b);
+            }
+            assert!(red_minus_blue > previous);
+            previous = red_minus_blue;
+            if tone == Tone::Original {
+                assert_eq!(tile, original);
             }
         }
     }

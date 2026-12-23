@@ -17,14 +17,14 @@
 
 ## 特性
 
-- **八种纸纹，三种色调**。从细密的经典哑光到长纤维的桑皮纸，搭配原色、浅暖或暖纸。当前桌面源码支持 15% 至 30% 的不透明度。[看看每种纸的特点](#纹理一览)。
+- **八种纸纹，三种色调**。从细密的经典哑光到长纤维的桑皮纸，搭配原色、浅暖或暖纸。当前桌面源码支持 0% 至 100% 的强度，最高对应 30% 不透明度。[看看每种纸的特点](#纹理一览)。
 - **点击直接穿透**。纸层无缝平铺，不抢焦点，也不出现在窗口切换列表里。选中文字、滚动页面、切换应用都和原来一样。
 - **日落开启，修图时暂停**。在 Windows 和 macOS 上，可以设为登录时启动，按本地时间或日出日落自动开关。把修图软件加入排除列表，切到前台时纸层会暂时隐藏。也可以手动打盹。
 - **原生界面**。Windows 使用 Rust 和 Win32，支持简体中文和英语。macOS 使用 AppKit，无需辅助功能或屏幕录制权限，首次启动可选择跟随系统、简体中文、繁體中文、English、日本語、한국어、Español、Français 或 Deutsch。
 
 ## 下载
 
-**macOS · Apple Silicon**　[本机编译](macos/README.md#build-and-run)后直接打开输出目录中的 `Sue-Paper.app`。首次启动时可选择界面语言。[新版下载页](https://suebwj.github.io/MattePulp/download.html)自动跟随浏览器语言，通过[签名与公证](macos/README.md#distribution)后才启用下载。下方为旧版公开下载。
+**macOS · Apple Silicon**　[本机编译](macos/README.md#build-and-run)后直接打开输出目录中的 `matte-pulp.app`。首次启动时可选择界面语言。[新版下载页](https://suebwj.github.io/MattePulp/download.html)自动跟随浏览器语言，通过[签名与公证](macos/README.md#distribution)后才启用下载。下方为旧版公开下载。
 
 | 平台 | 版本 | 下载 |
 |---|---|---|
@@ -43,7 +43,7 @@
 
 在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1`，打开 [本地首页](http://127.0.0.1:8000/)。拖动《山色入纸》上的分界线或用方向键比较原屏与纸纹。首页的 0% 至 100% 是预览刻度，最高对应 30% 不透明度。
 
-用 Node.js 22+ 运行 `node studio/build.mjs`，双击 `target/MattePulp.html`。在样张内切换 8 款纸纹、3 种色调和 15% 至 30% 强度，可编辑样文、切换深色或拖动分界线对比。页面无需联网，只在浏览器中记住纸纹、色调与强度。
+用 Node.js 22+ 运行 `node studio/build.mjs`，双击 `target/MattePulp.html`。在样张内切换 8 款纸纹、3 种色调和 0% 至 100% 强度，可编辑样文、切换深色或拖动分界线对比。页面无需联网，只在浏览器中记住纸纹、色调与强度。
 
 要沿用桌面端已有设置，请先导入该设备的 `settings.json` 再导出，保留定时与排除列表等其他字段。退出桌面端并备份旧文件，再将新文件放到对应设置目录，重新启动。导出的设置可能包含原文件的经纬度或排除列表，请妥善保管。Chrome 扩展在自己的面板里单独调节。
 
@@ -109,7 +109,7 @@ cargo test --all-targets
 ```sh
 ./build-macos.sh /tmp/mattepulp-build
 ./test-macos.sh /tmp/mattepulp-build
-open /tmp/mattepulp-build/Sue-Paper.app
+open /tmp/mattepulp-build/matte-pulp.app
 ```
 
 如需只运行夹具检查而不启动应用，可使用 `./test-macos.sh /tmp/mattepulp-build --fixtures-only`。两种测试模式都会将构建出的应用图标与产品源图比较。

@@ -566,7 +566,7 @@ mod tests {
         let saved = APP.with(|app| {
             let mut app = app.borrow_mut();
             app.settings.texture = KINDS[2];
-            app.settings.intensity = 17;
+            app.settings.opacity_tenths = 170;
             app.settings.tone = sue_paper::tone::Tone::WarmPaper;
             app.settings.clone()
         });
@@ -611,7 +611,7 @@ mod tests {
                 APP.with(|app| {
                     let preview = app.borrow().preview.unwrap();
                     assert_eq!(preview.texture, KINDS[5]);
-                    assert_eq!(preview.intensity, saved.intensity);
+                    assert_eq!(preview.opacity_tenths, saved.opacity_tenths);
                     assert_eq!(preview.tone, saved.tone);
                 });
                 // Force motion even on a reduced-motion CI desktop. Enter must
