@@ -40,7 +40,7 @@ To preserve other settings, import this device’s existing `settings.json` befo
 
 ## Download
 
-**macOS · Apple Silicon**　[Build locally](#macos-apple-silicon) and launch the app from the build directory. Choose the app language on first launch. The new download page follows the browser language and enables downloads only after [signing and notarization](macos/README.md#distribution). The link below is an older public release.
+**macOS · Apple Silicon**　[Build locally](#macos-apple-silicon) and launch the app from the build directory. Choose the app language on first launch. The [new download page](https://suebwj.github.io/MattePulp/download.html) follows the browser language and enables downloads only after [signing and notarization](macos/README.md#distribution). The link below is an older public release.
 
 | Platform | Release | Package |
 |---|---|---|
@@ -51,7 +51,7 @@ To preserve other settings, import this device’s existing `settings.json` befo
 
 ### Chrome extension
 
-On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.4` and select `MattePulp-Chrome-v0.1.4.zip` under Assets, not `Source code (zip)`. If that asset is not listed yet, it is not available to download from this page. Extract the ZIP before loading it in Chrome; see the [installation guide](extension/README.md).
+Public preview: [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/releases/download/chrome-extension-v0.1.5/matte-pulp-chrome-v0.1.5.zip). The eight-language 0.1.6 candidate is local only. Run `python3 extension/package_upload.py WORKTREE` at the repository root to create `matte-pulp-chrome-v0.1.6.zip`. Extract either ZIP, enable Developer mode at `chrome://extensions`, choose **Load unpacked** and select the folder containing `manifest.json`. See the [installation guide](extension/README.md).
 
 ## Usage
 

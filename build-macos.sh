@@ -90,7 +90,9 @@ if [[ "${2:-}" == --distribute ]]; then
     xcrun stapler validate "$dmg"
     spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
     spctl --assess --type execute --verbose=2 "$app"
-    sed "s|download aria-disabled=\"true\"|download href=\"$image\"|" \
+    sed -e "s|download aria-disabled=\"true\"|download href=\"$image\"|" \
+        -e 's|>DMG · Unavailable</a>|>Download .dmg</a>|' \
+        -e 's|id="install">The new installer is not available yet.|id="install">Open the disk image and drag MattePulp to Applications.|' \
         "$root/download/index.html" > "$stage/download/index.html"
     grep -Fq "href=\"$image\"" "$stage/download/index.html"
 else

@@ -40,7 +40,7 @@
 
 ## 下载
 
-**macOS · Apple Silicon**　[本机编译](macos/README.md#build-and-run)后直接打开输出目录中的 `Sue-Paper.app`。首次启动时可选择界面语言。新版下载页自动跟随浏览器语言，通过[签名与公证](macos/README.md#distribution)后才启用下载。下方为旧版公开下载。
+**macOS · Apple Silicon**　[本机编译](macos/README.md#build-and-run)后直接打开输出目录中的 `Sue-Paper.app`。首次启动时可选择界面语言。[新版下载页](https://suebwj.github.io/MattePulp/download.html)自动跟随浏览器语言，通过[签名与公证](macos/README.md#distribution)后才启用下载。下方为旧版公开下载。
 
 | 平台 | 版本 | 下载 |
 |---|---|---|
@@ -51,7 +51,7 @@
 
 ### Chrome 扩展
 
-在 [Releases 页面](https://github.com/SueBwj/MattePulp/releases)找到 `chrome-extension-v0.1.4`，在 Assets 中选择 `MattePulp-Chrome-v0.1.4.zip`，不要选择 `Source code (zip)`。如果尚未列出该附件，则目前无法从此页面下载。加载到 Chrome 前须先解压，详见[安装说明](extension/README.md)。
+公开预览版 [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/releases/download/chrome-extension-v0.1.5/matte-pulp-chrome-v0.1.5.zip)。支持八种语言的 0.1.6 是未发布的本地候选版，在仓库根目录运行 `python3 extension/package_upload.py WORKTREE` 可生成 `matte-pulp-chrome-v0.1.6.zip`。任选一包解压，在 `chrome://extensions` 开启开发者模式，点击「加载已解压的扩展程序」并选择含 `manifest.json` 的目录。[安装说明](extension/README.md)
 
 ## 使用
 

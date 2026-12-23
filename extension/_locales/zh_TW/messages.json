@@ -1,4 +1,7 @@
 {
+  "documentLanguage": {
+    "message": "zh-TW"
+  },
   "name": {
     "message": "MattePulp 網頁紙層"
   },

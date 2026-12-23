@@ -23,8 +23,9 @@ const chinese = catalog('zh_CN');
 const i18n = {getMessage: key => key === '@@ui_locale' ? 'zh_CN' : chinese[key].message};
 
 test('All Chrome locales render the popup in the browser language', async () => {
-  for (const locale of ['en', 'zh_CN', 'zh_TW', 'ja', 'ko', 'es', 'fr', 'de']) {
-    const messages = catalog(locale);
+  for (const locale of ['en', 'zh_CN', 'zh_TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
+    const resolved = locale === 'ru' ? 'en' : locale;
+    const messages = catalog(resolved);
     const dom = popupDomHarness();
     const controller = initPopup(dom.root, {
       i18n: {getMessage: key => key === '@@ui_locale' ? locale : messages[key].message},
@@ -32,7 +33,7 @@ test('All Chrome locales render the popup in the browser language', async () => 
     });
     assert.equal(dom.statusPill.textContent, messages.loading.message);
     await controller.ready;
-    assert.equal(dom.root.documentElement.lang, locale.replace('_', '-'));
+    assert.equal(dom.root.documentElement.lang, resolved.replace('_', '-'));
     assert.equal(dom.root.getElementById('texture-label').textContent, messages.texture.message);
     assert.equal(dom.toggleBtn.textContent, messages.enable.message);
     assert.equal(dom.noticeText.textContent, messages.blocked.message);

@@ -1,4 +1,7 @@
 {
+  "documentLanguage": {
+    "message": "de"
+  },
   "name": {
     "message": "MattePulp - Papierstruktur"
   },

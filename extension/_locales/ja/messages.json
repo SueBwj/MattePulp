@@ -1,4 +1,7 @@
 {
+  "documentLanguage": {
+    "message": "ja"
+  },
   "name": {
     "message": "MattePulp 紙の質感"
   },

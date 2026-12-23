@@ -1,4 +1,7 @@
 {
+  "documentLanguage": {
+    "message": "en"
+  },
   "name": {
     "message": "MattePulp Paper Overlay"
   },

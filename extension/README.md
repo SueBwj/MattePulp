@@ -8,7 +8,7 @@
 
 Starting with 0.1.6, the extension follows Chrome’s interface language, including when Chrome follows the operating system. Unsupported languages fall back to English. On Windows, Linux or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
 
-1. Open [GitHub Releases](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.6`, and download `matte-pulp-chrome-v0.1.6.zip` under Assets, not `Source code (zip)`. If the asset is not listed, it is not yet available there.
+1. Download the public preview [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/releases/download/chrome-extension-v0.1.5/matte-pulp-chrome-v0.1.5.zip). For the unpublished multilingual 0.1.6 candidate, run `python3 extension/package_upload.py WORKTREE` from the repository root to create `matte-pulp-chrome-v0.1.6.zip`.
 2. Extract the ZIP to a folder you will keep. Chrome cannot load the ZIP directly; keep the extracted folder in place.
 3. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder directly containing `manifest.json`. If Chrome cannot find the manifest, check which folder you selected.
 4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. In the source build, click its icon to open the control panel without modifying the page; pick one of the eight papers, drag the 15%–30% intensity slider, or click **Enable paper overlay** / **Disable paper overlay**. Your chosen texture and intensity are remembered locally on this device for other tabs. Each tab still turns on only when you activate it; the layer stays on through same-document navigation and returns after a reload or navigation while Chrome still grants access. It does not return after you turn it off, access is revoked, or the browser restarts. The released 0.1.3 and the 0.1.4 candidate with the Canvas fix instead toggle Classic Matte on and off.
@@ -20,7 +20,7 @@ The extension does not update automatically: download, extract, and manually loa
 
 适用于能够开启开发者模式的 Windows、Linux 或 macOS 桌面 Chrome，无需安装桌面程序或构建工具。
 
-1. 打开 [GitHub Releases](https://github.com/SueBwj/MattePulp/releases)，在 `chrome-extension-v0.1.6` 的 Assets 中下载 `matte-pulp-chrome-v0.1.6.zip`，不要选择 `Source code (zip)`。如果看不到该附件，则目前尚不能从这里下载。
+1. 下载公开预览版 [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/releases/download/chrome-extension-v0.1.5/matte-pulp-chrome-v0.1.5.zip)。如需未发布的多语言候选版 0.1.6，在仓库根目录运行 `python3 extension/package_upload.py WORKTREE` 生成 `matte-pulp-chrome-v0.1.6.zip`。
 2. 将 ZIP 解压到长期保留的目录。Chrome 不能直接加载 ZIP；请保留解压后的文件夹。
 3. 在 Chrome 地址栏打开 `chrome://extensions`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择直接包含 `manifest.json` 的文件夹。如果提示找不到清单，请检查是否选中了该文件夹。
 4. 打开普通网页，必要时通过工具栏的扩展程序菜单固定 MattePulp 图标。源码构建版点击图标仅打开控制面板，不改写当前网页；可在面板中直选经典哑光、织物纹理、羊皮纸、薄纱雾面、云纤宣纸、冷压棉纸、竹帘纹纸或桑皮纸，拖动 15%–30% 强度滑杆，或点击“开启纸层”/“关闭纸层”。已选纸纹与强度会仅在本机记住以便新标签页沿用，但每个标签页仍需手动开启；同文档翻页保留纸层，刷新或导航后仅在 Chrome 仍允许访问时恢复。手动关闭、访问授权撤销或浏览器重启后不会自动恢复。已发布的 0.1.3 和包含 Canvas 修复的 0.1.4 候选版则仅开关经典哑光。

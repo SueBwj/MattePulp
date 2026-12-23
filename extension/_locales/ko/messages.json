@@ -1,4 +1,7 @@
 {
+  "documentLanguage": {
+    "message": "ko"
+  },
   "name": {
     "message": "MattePulp 종이 필터"
   },

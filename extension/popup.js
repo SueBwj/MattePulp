@@ -61,7 +61,7 @@ async function paintSwatches(root) {
 
 export function initPopup(root = document, api = chrome) {
   const message = key => api.i18n.getMessage(key);
-  root.documentElement.lang = message('@@ui_locale').replaceAll('_', '-');
+  root.documentElement.lang = message('documentLanguage');
   root.getElementById('texture-label').textContent = message('texture');
   root.getElementById('intensity-label').textContent = message('intensity');
   const statusPill = root.getElementById('status-pill');

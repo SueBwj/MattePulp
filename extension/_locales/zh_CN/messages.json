@@ -1,4 +1,7 @@
 {
+  "documentLanguage": {
+    "message": "zh-CN"
+  },
   "name": {
     "message": "MattePulp 网页纸层"
   },

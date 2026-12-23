@@ -772,6 +772,8 @@ try {
   let popup = await openPopup(extension.id);
   assert.equal(await evalIn(reader.page, overlay), false, 'Opening popup must leave the reading page unchanged');
   const offUi = await popupState(popup);
+  assert.equal(await evalIn(popup, 'document.documentElement.lang'),
+    await evalIn(worker, "chrome.i18n.getMessage('documentLanguage')"));
   assert.equal(offUi.statusState, 'off');
   assert.equal(offUi.toggleText, messages.enable);
   assert.equal(offUi.selectedTexture, 'ClassicMatte');
