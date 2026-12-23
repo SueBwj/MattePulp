@@ -36,6 +36,8 @@ final class LanguagePickerWindow: NSWindowController, NSWindowDelegate {
     window.delegate = self
     for button in [followSystem] + choices {
       button.setButtonType(.radio)
+      button.wantsLayer = true
+      button.layer?.cornerRadius = 5
       button.target = self
       button.action = #selector(pick(_:))
     }
@@ -59,7 +61,11 @@ final class LanguagePickerWindow: NSWindowController, NSWindowDelegate {
     self.stack = stack
     stack.orientation = .vertical
     stack.alignment = .leading
-    stack.spacing = 10
+    stack.spacing = 6
+    for button in [followSystem] + choices {
+      button.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    }
     stack.setCustomSpacing(14, after: choices.last!)
     stack.translatesAutoresizingMaskIntoConstraints = false
     let content = window.contentView!
@@ -91,7 +97,12 @@ final class LanguagePickerWindow: NSWindowController, NSWindowDelegate {
 
   private func refreshText() {
     window?.title = display.pickerTitle
-    followSystem.title = display.followTitle
+    followSystem.title = display.followTitle + " · " + systemLanguage.menuTitle
+    for button in [followSystem] + choices {
+      button.layer?.backgroundColor =
+        button.state == .on
+        ? NSColor.systemGreen.withAlphaComponent(0.15).cgColor : nil
+    }
     intro.stringValue = display.text(
       "首次启动：选择柔纸的界面语言。", "First launch: choose the interface language for MattePulp.",
       hant: "首次啟動：選擇柔紙的介面語言。", ja: "MattePulp の表示言語を選択してください。", ko: "MattePulp에서 사용할 언어를 선택하세요.",

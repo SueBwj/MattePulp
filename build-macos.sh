@@ -10,8 +10,8 @@ fi
 command -v cargo >/dev/null || { echo "Rust stable (cargo) is required." >&2; exit 1; }
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
-if [[ -e "$output/Sue-Paper.app" || -e "$output/sue-paper-macos-arm64.zip" ]]; then
-    echo "Output already contains an app or archive; choose a fresh output directory." >&2
+if [[ -e "$output/download" || -e "$output/Sue-Paper.app" || -e "$output/sue-paper-macos-arm64.zip" ]]; then
+    echo "Output already contains a download directory, app or archive; choose a fresh output directory." >&2
     exit 1
 fi
 stage="$(mktemp -d "$output/.sue-paper-build.XXXXXX")"
@@ -50,7 +50,19 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ditto -c -k --keepParent "$app" "$stage/sue-paper-macos-arm64.zip"
-mv "$app" "$output/Sue-Paper.app"
+# Keep the guide and its matching installer together, including for offline previews.
+version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+image="matte-pulp-v${version}-macos-arm64.dmg"
+mkdir "$stage/disk" "$stage/download"
+ln -s /Applications "$stage/disk/Applications"
+mv "$app" "$stage/disk/"
+hdiutil create -quiet -format UDZO -volname MattePulp -srcfolder "$stage/disk" "$stage/download/$image"
+sed "s|download aria-disabled=\"true\"|download href=\"$image\"|" \
+    "$root/download/index.html" > "$stage/download/index.html"
+grep -Fq "href=\"$image\"" "$stage/download/index.html"
+mv "$stage/download" "$output/download"
+mv "$stage/disk/Sue-Paper.app" "$output/Sue-Paper.app"
 mv "$stage/sue-paper-macos-arm64.zip" "$output/sue-paper-macos-arm64.zip"
 echo "Built: $output/Sue-Paper.app"
 echo "Archive: $output/sue-paper-macos-arm64.zip"
+echo "Guide: $output/download/index.html"

@@ -268,7 +268,20 @@ func writeWindowSnapshot(_ window: NSWindow, to url: URL) throws {
 @MainActor
 func renderSyntheticLanguagePickerSnapshots(to evidence: URL) throws {
   try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
+  require(
+    AppLanguage.allCases == [.zhHans, .zhHant, .en, .ja, .ko, .es, .fr, .de],
+    "language order matches the download guide")
   for language in AppLanguage.allCases {
+    let schedule = ScheduleWindow(language: language, settings: ScheduleSettings()) { _ in true }
+    let content = schedule.window!.contentView!
+    content.layoutSubtreeIfNeeded()
+    let tables = viewTree(content).compactMap { $0 as? NSGridView }
+    require(tables.count == 2, "time and location grids")
+    for table in tables {
+      let fields = (0..<2).map { table.cell(atColumnIndex: 1, rowIndex: $0).contentView! }
+      let centers = fields.map { $0.convert($0.bounds, to: content).midY }
+      require(abs(centers[1] - centers[0]) == 31, "uniform field spacing in " + language.menuTitle)
+    }
     let picker = LanguagePickerWindow(following: language)
     let window = picker.window!
     window.contentView?.layoutSubtreeIfNeeded()
@@ -469,7 +482,7 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     textures: ["经典哑光", "织物纹理", "羊皮纸", "薄纱雾面", "云纤宣纸", "冷压棉纸", "竹帘纹纸", "桑皮纸"],
     intensity: "纸纹设置 - 17%…", snooze5: "暂停 5 分钟", snooze15: "暂停 15 分钟", resume: "立即恢复",
     quit: "退出柔纸")
-  menu.item(withTitle: "语言")!.submenu!.performActionForItem(at: 1)
+  menu.item(withTitle: "语言")!.submenu!.performActionForItem(at: 2)
   checkMenu(
     toggle: "Enable paper texture", texture: "Texture",
     textures: [
@@ -546,7 +559,7 @@ func toneMenuTests(resources: URL, scratch: URL) throws {
   require(restarted.intensityImages[17]!.dataProvider!.data! as Data == warm, "warm pixels reopen")
   require(
     choices(restarted, "色调").items.map(\.state) == [.off, .off, .on], "restarted tone is checked")
-  menu.item(withTitle: "语言")!.submenu!.performActionForItem(at: 1)
+  menu.item(withTitle: "语言")!.submenu!.performActionForItem(at: 2)
   let english = choices(restarted, "Tone")
   require(english.items.map(\.title) == ["Original", "Light Warm", "Warm Paper"], "English tones")
   require(english.items.map(\.state) == [.off, .off, .on], "restarted tone is checked")
@@ -656,7 +669,8 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   /// with retry. Every window is hosted offscreen; nothing forces the foreground.
   func exerciseLanguagePicker() throws {
     let systemLanguage = AppLanguage.resolved(saved: nil)
-    let systemFollowTitle = systemLanguage.followTitle
+    let suffix = " · " + systemLanguage.menuTitle
+    let systemFollowTitle = systemLanguage.followTitle + suffix
     let systemEntryTitle = systemLanguage.pickerTitle
     func synthesize(_ candidate: AppController) {
       candidate.presentLanguageWindow = { _ in }
@@ -677,7 +691,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         buttons.first { $0.keyEquivalent == "\r" }
         ?? buttons.first { $0.cell === window.defaultButtonCell }
       let follow = buttons.first { button in
-        AppLanguage.allCases.contains { $0.followTitle == button.title }
+        AppLanguage.allCases.contains { $0.followTitle + suffix == button.title }
       }
       let chinese = buttons.first { $0.title == "简体中文" }
       let english = buttons.first { $0.title == "English" }
@@ -724,17 +738,18 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         radio?.state == .on && controller.languagePicker?.selection == language,
         "selecting " + language.menuTitle)
       require(
-        window.title == language.pickerTitle && controlsIn.follow.title == language.followTitle,
+        window.title == language.pickerTitle
+          && controlsIn.follow.title == language.followTitle + suffix,
         "preview follows the selected language")
       require(controller.settings.language == nil, "preview keeps settings unchanged")
     }
     controlsIn.chinese.performClick(nil)
     require(
-      window.title == "选择语言" && controlsIn.follow.title == "跟随系统",
+      window.title == "选择语言" && controlsIn.follow.title == "跟随系统" + suffix,
       "choosing Simplified Chinese re-localizes the entry immediately")
     controlsIn.english.performClick(nil)
     require(
-      window.title == "Choose Language" && controlsIn.follow.title == "Follow system",
+      window.title == "Choose Language" && controlsIn.follow.title == "Follow system" + suffix,
       "choosing English re-localizes the entry immediately")
     controlsIn.follow.performClick(nil)
     require(window.title == systemEntryTitle, "follow system returns to the system language")
@@ -1441,7 +1456,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let menu = controller.statusItem!.menu!
     controller.menuNeedsUpdate(menu)
     let language = MenuText.resolved(saved: controller.settings.language).languageMenu
-    menu.item(withTitle: language)!.submenu!.performActionForItem(at: 1)
+    menu.item(withTitle: language)!.submenu!.performActionForItem(at: 2)
     controller.menuNeedsUpdate(menu)
     require(controller.settings.language == "en", "English choice persisted")
     require(menu.item(at: 0)?.title == "Enable paper texture", "English menu refreshed")

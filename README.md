@@ -40,7 +40,7 @@ To preserve other settings, import this device’s existing `settings.json` befo
 
 ## Download
 
-**macOS · Apple Silicon**　[Download the multilingual guide](download/index.html?raw=1). Open the saved HTML in a browser to choose a guide language before downloading. The older package below may lack the language picker. Build from current source for all eight interface languages.
+**macOS · Apple Silicon**　[Preview the eight-language guide template](download/index.html?raw=1). Run `./build-macos.sh target/mac` and open `target/mac/download/index.html` to choose a guide language and download the matching DMG. Confirm the app language on first launch. The public download below is an older release.
 
 | Platform | Release | Package |
 |---|---|---|

@@ -2,8 +2,8 @@ import Foundation
 
 enum AppLanguage: String, CaseIterable {
   case zhHans = "zh-Hans"
-  case en
   case zhHant = "zh-Hant"
+  case en
   case ja, ko, es, fr, de
 
   var menuTitle: String {

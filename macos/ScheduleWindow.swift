@@ -93,6 +93,11 @@ final class ScheduleWindow: NSWindowController {
       table.rowSpacing = 7
       table.column(at: 0).width = 190
       table.xPlacement = .leading
+      table.yPlacement = .center
+      for row in 0..<table.numberOfRows {
+        table.row(at: row).height = 24
+      }
+      table.heightAnchor.constraint(equalToConstant: 2 * 24 + table.rowSpacing).isActive = true
     }
     for field in [start, end, latitude, longitude] {
       field.widthAnchor.constraint(equalToConstant: 125).isActive = true
@@ -132,11 +137,13 @@ final class ScheduleWindow: NSWindowController {
     stack.translatesAutoresizingMaskIntoConstraints = false
     let content = window.contentView!
     content.addSubview(stack)
+    let bottom = stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
+    bottom.priority = .defaultLow
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
       stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
       stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
-      stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+      bottom,
       buttons.widthAnchor.constraint(equalTo: stack.widthAnchor),
       status.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
       next.heightAnchor.constraint(greaterThanOrEqualToConstant: 17),
@@ -145,6 +152,7 @@ final class ScheduleWindow: NSWindowController {
     for label in [note, status, next, message] {
       label.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
+    content.layoutSubtreeIfNeeded()
     window.setContentSize(NSSize(width: 470, height: stack.fittingSize.height + 34))
     window.initialFirstResponder = timed
     window.center()

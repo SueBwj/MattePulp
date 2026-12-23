@@ -40,7 +40,7 @@
 
 ## 下载
 
-**macOS · Apple Silicon**　[下载多语言安装指南](download/index.html?raw=1)，用浏览器打开保存的 HTML，选择说明语言后下载。下方旧版安装包可能没有语言选择窗口。要体验八种界面语言，请从当前源码构建。
+**macOS · Apple Silicon**　[多语言安装指南模板](download/index.html?raw=1)可预览八种语言。运行 `./build-macos.sh target/mac` 后，打开 `target/mac/download/index.html` 选择说明语言并下载同目录的新版 DMG。首次启动时再确认界面语言。下方为旧版公开下载。
 
 | 平台 | 版本 | 下载 |
 |---|---|---|
