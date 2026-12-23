@@ -199,15 +199,17 @@ body {
 }
 
 .texture-grid {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .texture-card {
-  display: flex;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   min-width: 0;
   min-height: 58px;
   padding: 6px;
@@ -238,20 +240,54 @@ body {
 }
 
 .swatch {
-  flex: none;
+  grid-area: 1 / 1;
   border-radius: 5px;
   background-color: #f4f0e8;
 }
 
 .texture-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  grid-area: 1 / 2;
+  word-break: keep-all;
+  hyphens: auto;
 }
 
 .texture-check {
-  flex: 0 0 auto;
+  grid-area: 1 / 1;
+  place-self: end;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  padding: 2px;
+  border-radius: 50%;
+  color: var(--accent-fg);
+  background: var(--accent-fill);
   visibility: hidden;
+}
+
+/* Use the actual grid width when Chrome caps the popup on scaled displays. */
+@container (max-width: 359px) {
+  .texture-card {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 32px auto;
+    gap: 3px;
+    padding: 4px;
+    justify-items: center;
+    text-align: center;
+  }
+
+  .swatch {
+    width: 32px;
+    height: 32px;
+  }
+
+  .texture-name {
+    grid-area: 2 / 1;
+    align-self: start;
+  }
+
+  .texture-check {
+    place-self: center end;
+  }
 }
 
 .texture-card[aria-pressed="true"] .texture-check {

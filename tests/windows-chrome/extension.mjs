@@ -376,26 +376,47 @@ async function checkPaperGrid(popup) {
   assert.deepEqual(matches, Array(8).fill(true), 'All labels and double-painted 30% crops match');
   const layout = await evalIn(popup, `(() => {
     const cards = [...document.querySelectorAll('.texture-card')];
-    const longName = cards[2].querySelector('.texture-name');
-    const original = longName.textContent;
-    const result = [];
-    for (const scale of [1, 1.25, 2]) {
-      document.body.style.zoom = scale;
-      longName.textContent = 'Sunbaked Parchment';
-      result.push(cards.every((card, i) => {
-        const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
-        const box = card.getBoundingClientRect();
-        return Math.abs(box.width / scale - 180) < 1 && Math.abs(sample.width / scale - 44) < 1 &&
-          box.top === cards[i - i % 2].getBoundingClientRect().top &&
-          sample.right < label.left && label.right < check.left && check.right < box.right &&
-          label.bottom < box.bottom && card.scrollWidth <= card.clientWidth;
-      }));
+    const labels = cards.map(card => card.querySelector('.texture-name'));
+    const originals = labels.map(label => label.textContent);
+    const names = ['Transparentpapier', 'ライスペーパー', 'Sunbaked Parchment', 'Baumwollpapier',
+      'Maulbeerpapier', 'Whisper Weave', 'Parchemin', 'Algodón'];
+    const errors = [];
+    for (const width of [320, 400]) {
+      document.body.style.width = width + 'px';
+      for (const scale of [1, 1.25, 2]) {
+        document.body.style.zoom = scale;
+        for (const texts of [originals, names]) {
+          labels.forEach((label, i) => { label.textContent = texts[i]; });
+          cards.forEach((card, i) => {
+            const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
+            const box = card.getBoundingClientRect();
+            const compact = width === 320;
+            const separated = compact
+              ? sample.bottom < label.top && check.bottom < label.top
+              : sample.right < label.left && check.right < label.left;
+            if (Math.abs(box.width / scale - (compact ? 140 : 180)) >= 1 ||
+                Math.abs(sample.width / scale - (compact ? 32 : 44)) >= 1 ||
+                box.top !== cards[i - i % 2].getBoundingClientRect().top ||
+                !separated || check.right >= box.right || label.bottom >= box.bottom ||
+                card.scrollWidth > card.clientWidth || labels[i].scrollWidth > labels[i].clientWidth) {
+              errors.push({width, scale, overflow: texts[i]});
+            }
+            const range = document.createRange();
+            for (const word of texts[i].matchAll(/[^ ]+/g)) {
+              range.setStart(labels[i].firstChild, word.index);
+              range.setEnd(labels[i].firstChild, word.index + word[0].length);
+              if (range.getClientRects().length > 1) errors.push({width, scale, split: word[0]});
+            }
+          });
+        }
+      }
     }
     document.body.style.zoom = '';
-    longName.textContent = original;
-    return result;
+    document.body.style.width = '';
+    labels.forEach((label, i) => { label.textContent = originals[i]; });
+    return errors;
   })()`);
-  assert.deepEqual(layout, [true, true, true], 'Two columns and wrapped names at 100%, 125%, 200% CSS zoom');
+  assert.deepEqual(layout, [], 'Paper names fit without broken words at 320/400px and 100%, 125%, 200% zoom');
   await waitPopupCondition(popup, `Math.abs(innerWidth - document.body.offsetWidth) <= 1 &&
     document.documentElement.scrollHeight <= innerHeight + 1`, 'Popup auto-resize after zoom');
   const size = await evalIn(popup, '({width: innerWidth, height: innerHeight})');
