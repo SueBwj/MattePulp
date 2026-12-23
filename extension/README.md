@@ -2,16 +2,16 @@
 
 这是独立于桌面程序的 Chrome 扩展。点击工具栏图标打开面板，可在当前网页选择八种纸纹，并在 15%–30% 范围内实时调节纸纹强度，无需配置站点规则或运行桌面程序。
 
-本说明描述源码中的行为；已发布的 0.1.3 和包含 Canvas 修复的 0.1.4 候选版仍为单击开关经典哑光。
+从 0.1.6 起，扩展自动跟随 Chrome 界面语言，支持简体中文、繁體中文、English、日本語、한국어、Español、Français 和 Deutsch。Chrome 跟随系统时，扩展也跟随系统。其他语言回退至英语。
 
 ## Installation and use
 
-This guide describes the source version; the released 0.1.3 and the 0.1.4 candidate with the Canvas fix still toggle Classic Matte. On Windows, Linux or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
+Starting with 0.1.6, the extension follows Chrome’s interface language, including when Chrome follows the operating system. Unsupported languages fall back to English. On Windows, Linux or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
 
-1. Open [GitHub Releases](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.4`, and download `MattePulp-Chrome-v0.1.4.zip` under Assets, not `Source code (zip)`. If the asset is not listed, it is not yet available there.
+1. Open [GitHub Releases](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.6`, and download `matte-pulp-chrome-v0.1.6.zip` under Assets, not `Source code (zip)`. If the asset is not listed, it is not yet available there.
 2. Extract the ZIP to a folder you will keep. Chrome cannot load the ZIP directly; keep the extracted folder in place.
 3. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder directly containing `manifest.json`. If Chrome cannot find the manifest, check which folder you selected.
-4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. In the source build, click its icon to open the control panel without modifying the page; pick one of the eight papers, drag the 15%–30% intensity slider, or click **开启纸层** / **关闭纸层**. Your chosen texture and intensity are remembered locally on this device for other tabs. Each tab still turns on only when you activate it; the layer stays on through same-document navigation and returns after a reload or navigation while Chrome still grants access. It does not return after you turn it off, access is revoked, or the browser restarts. The released 0.1.3 and the 0.1.4 candidate with the Canvas fix instead toggle Classic Matte on and off.
+4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. In the source build, click its icon to open the control panel without modifying the page; pick one of the eight papers, drag the 15%–30% intensity slider, or click **Enable paper overlay** / **Disable paper overlay**. Your chosen texture and intensity are remembered locally on this device for other tabs. Each tab still turns on only when you activate it; the layer stays on through same-document navigation and returns after a reload or navigation while Chrome still grants access. It does not return after you turn it off, access is revoked, or the browser restarts. The released 0.1.3 and the 0.1.4 candidate with the Canvas fix instead toggle Classic Matte on and off.
 5. An exclamation mark on the icon (or an unavailable notice inside the panel) means the layer cannot be shown on that page.
 
 The extension does not update automatically: download, extract, and manually load each new version. If you installed an older source version, remove it and completely restart Chrome before installing the new one. The extension ID and old settings may not be retained. If a managed browser disables developer mode, contact its administrator rather than bypassing the restriction.
@@ -20,7 +20,7 @@ The extension does not update automatically: download, extract, and manually loa
 
 适用于能够开启开发者模式的 Windows、Linux 或 macOS 桌面 Chrome，无需安装桌面程序或构建工具。
 
-1. 打开 [GitHub Releases](https://github.com/SueBwj/MattePulp/releases)，在 `chrome-extension-v0.1.4` 的 Assets 中下载 `MattePulp-Chrome-v0.1.4.zip`，不要选择 `Source code (zip)`。如果看不到该附件，则目前尚不能从这里下载。
+1. 打开 [GitHub Releases](https://github.com/SueBwj/MattePulp/releases)，在 `chrome-extension-v0.1.6` 的 Assets 中下载 `matte-pulp-chrome-v0.1.6.zip`，不要选择 `Source code (zip)`。如果看不到该附件，则目前尚不能从这里下载。
 2. 将 ZIP 解压到长期保留的目录。Chrome 不能直接加载 ZIP；请保留解压后的文件夹。
 3. 在 Chrome 地址栏打开 `chrome://extensions`，开启“开发者模式”，点击“加载已解压的扩展程序”，选择直接包含 `manifest.json` 的文件夹。如果提示找不到清单，请检查是否选中了该文件夹。
 4. 打开普通网页，必要时通过工具栏的扩展程序菜单固定 MattePulp 图标。源码构建版点击图标仅打开控制面板，不改写当前网页；可在面板中直选经典哑光、织物纹理、羊皮纸、薄纱雾面、云纤宣纸、冷压棉纸、竹帘纹纸或桑皮纸，拖动 15%–30% 强度滑杆，或点击“开启纸层”/“关闭纸层”。已选纸纹与强度会仅在本机记住以便新标签页沿用，但每个标签页仍需手动开启；同文档翻页保留纸层，刷新或导航后仅在 Chrome 仍允许访问时恢复。手动关闭、访问授权撤销或浏览器重启后不会自动恢复。已发布的 0.1.3 和包含 Canvas 修复的 0.1.4 候选版则仅开关经典哑光。

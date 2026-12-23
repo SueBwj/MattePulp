@@ -54,87 +54,67 @@ main {
   display: grid;
   gap: 10px;
 }
-header, footer, label, .download { display: flex; align-items: center }
+header, footer, .download { display: flex; align-items: center }
 header { gap: 10px; font: bold 18px Georgia, serif; padding-bottom: 12px; border-bottom: 1px solid var(--border) }
 header svg { width: 23px; height: 26px }
 header a { margin-left: auto; font: 500 12px system-ui; color: var(--fg-muted) }
-h1 { margin: 4px 0 0; font-size: 19px; line-height: 1.3 }
-#languages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
-label, .download { padding: 9px 12px; border: 1px solid var(--border); border-radius: 7px }
-label { cursor: pointer; overflow-wrap: anywhere; background: var(--surface); position: relative }
-label:first-child { grid-column: 1 / -1 }
-label:hover { background: var(--surface-hover) }
-input { position: absolute; opacity: 0; width: 1px; height: 1px }
-label:has(:checked) { background: var(--accent-tint); border-color: var(--accent); color: var(--accent); font-weight: 600 }
-label:has(:checked)::before { content: "✓"; margin-right: 4px }
-label:has(:focus-visible), a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
+.download { padding: 9px 12px; border: 1px solid transparent; border-radius: 7px }
+a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
 #install { background: var(--accent-tint); color: var(--accent); padding: 12px; border-radius: 7px; min-height: calc(2.9em + 24px) }
 #note { color: var(--fg-muted); margin: 10px 0 0; min-height: 2.9em }
 footer { justify-content: space-between; gap: 8px; padding-top: 6px }
-.download { justify-content: center; background: var(--accent-fill); border-color: transparent; color: var(--accent-fg); font-weight: 600; text-decoration: none; white-space: nowrap }
+.download { justify-content: center; background: var(--accent-fill); color: var(--accent-fg); font-weight: 600; text-decoration: none; white-space: nowrap }
 .download:hover { background: var(--accent-fill-hover) }
 .download[aria-disabled] { opacity: .55; pointer-events: none }
 @media (max-width: 420px) { .download { padding-inline: 8px } }
 @media (max-width: 374px) {
   footer { flex-direction: column; align-items: stretch }
-  #languages { grid-template-columns: 1fr }
 }
 </style>
 <main>
   <header><svg width="31" height="34" viewBox="0 0 31 34" aria-hidden="true"><path d="M1 7 22 1v25L1 32Z" fill="#94aea2"/><path d="M9 1 30 7v25L9 26Z" fill="#225745" fill-opacity=".87"/></svg>MattePulp<a href="https://github.com/SueBwj/MattePulp/releases">GitHub Releases</a></header>
-  <h1 id="heading">Guide language</h1>
-  <div id="languages" role="radiogroup" aria-labelledby="heading"></div>
-  <div aria-live="polite">
+  <div>
     <div id="install">Open the disk image and drag MattePulp to Applications.</div>
     <p id="note"></p>
   </div>
   <footer>
     <strong>macOS · Apple Silicon</strong>
-    <a class="download" download aria-disabled="true">…</a>
+    <a class="download" download aria-disabled="true">Download .dmg</a>
   </footer>
-  <noscript><style>#heading, #languages, .download { display: none }</style></noscript>
 </main>
 <script>
   const guides = {
     "zh-Hans": {
-      name: "简体中文", heading: "下载说明语言", system: "跟随系统",
       unavailable: "暂无下载", download: "下载", install: "打开磁盘映像，将 MattePulp 拖入应用程序。",
-      note: "首次打开应用时，请再次选择界面语言。"
+      note: "首次打开应用时可选择界面语言。"
     },
     "zh-Hant": {
-      name: "繁體中文", heading: "下載說明語言", system: "跟隨系統",
       unavailable: "暫無下載", download: "下載", install: "開啟磁碟映像，將 MattePulp 拖入「應用程式」。",
-      note: "首次開啟應用程式時，請再次選擇介面語言。"
+      note: "首次開啟應用程式時可選擇介面語言。"
     },
     "en": {
-      name: "English", heading: "Guide language", system: "Use system language",
       unavailable: "Unavailable", download: "Download", install: "Open the disk image and drag MattePulp to Applications.",
-      note: "Choose the app language again on first launch."
+      note: "Choose the app language on first launch."
     },
     "ja": {
-      name: "日本語", heading: "ガイドの言語", system: "システムに合わせる",
       unavailable: "利用不可", download: "ダウンロード", install: "ディスクイメージを開き、MattePulp をアプリケーションにドラッグします。",
-      note: "初回起動時に表示言語をもう一度選択してください。"
+      note: "初回起動時に表示言語を選択してください。"
     },
     "ko": {
-      name: "한국어", heading: "안내 언어", system: "시스템 언어 사용",
       unavailable: "사용 불가", download: "다운로드", install: "디스크 이미지를 열고 MattePulp를 응용 프로그램 폴더로 드래그하세요.",
-      note: "처음 실행할 때 앱 언어를 다시 선택하세요."
+      note: "처음 실행할 때 앱 언어를 선택하세요."
     },
     "es": {
-      name: "Español", heading: "Idioma de la guía", system: "Usar idioma del sistema",
       unavailable: "No disponible", download: "Descargar", install: "Abre la imagen de disco y arrastra MattePulp a Aplicaciones.",
-      note: "Vuelve a elegir el idioma al abrir la aplicación por primera vez."
+      note: "Elige el idioma al abrir la aplicación por primera vez."
     },
     "fr": {
-      name: "Français", heading: "Langue du guide", system: "Langue du système",
       unavailable: "Indisponible", download: "Télécharger", install: "Ouvrez l’image disque et faites glisser MattePulp dans Applications.",
-      note: "Choisissez à nouveau la langue au premier lancement."
+      note: "Choisissez la langue au premier lancement."
     },
     "de": {
-      name: "Deutsch", heading: "Sprache der Anleitung", system: "Systemsprache",
       unavailable: "Nicht verfügbar", download: "Herunterladen", install: "Öffne das Image und ziehe MattePulp nach „Programme“.",
-      note: "Beim ersten Start die App-Sprache erneut auswählen."
+      note: "Beim ersten Start die App-Sprache auswählen."
     }
   }
 
@@ -150,35 +130,12 @@ footer { justify-content: space-between; gap: 8px; padding-top: 6px }
     return "en"
   }
 
-  const system = preferredLanguage(navigator.languages?.length ? navigator.languages : [navigator.language || "en"])
-  const group = document.querySelector("#languages")
+  const language = preferredLanguage(navigator.languages?.length ? navigator.languages : [navigator.language || "en"])
+  const guide = guides[language]
+  document.documentElement.lang = language
+  document.querySelector("#install").textContent = guide.install
+  document.querySelector("#note").textContent = guide.note
   const button = document.querySelector(".download")
-  const follow = document.createElement("span")
-  function render(language) {
-    const guide = guides[language]
-    document.documentElement.lang = language
-    follow.textContent = guide.system + " · " + guides[system].name
-    for (const key of ["heading", "install", "note"]) {
-      document.getElementById(key).textContent = guide[key]
-    }
-    button.textContent = button.href ? "↓ " + guide.download + " .dmg" : "DMG · " + guide.unavailable
-  }
-
-  for (const code of ["", ...Object.keys(guides)]) {
-    const label = document.createElement("label")
-    const radio = document.createElement("input")
-    radio.type = "radio"
-    radio.name = "language"
-    radio.value = code
-    radio.checked = !code
-    radio.addEventListener("change", () => render(code || system))
-    if (code) label.lang = code
-    label.append(radio, code ? guides[code].name : follow)
-    group.append(label)
-  }
-
-  // The build sets a relative URL only after creating the matching disk image.
-  if (button.href) button.removeAttribute("aria-disabled")
-  render(system)
+  button.textContent = button.href ? "↓ " + guide.download + " .dmg" : "DMG · " + guide.unavailable
 </script>
 </html>

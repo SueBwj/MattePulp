@@ -1,0 +1,77 @@
+{
+  "name": {
+    "message": "MattePulp 종이 필터"
+  },
+  "description": {
+    "message": "현재 페이지의 종이 질감을 켜거나 끄고 강도를 조절하세요."
+  },
+  "texture": {
+    "message": "종이 질감"
+  },
+  "intensity": {
+    "message": "강도"
+  },
+  "retry": {
+    "message": "다시 시도"
+  },
+  "loading": {
+    "message": "불러오는 중"
+  },
+  "unavailable": {
+    "message": "사용 불가"
+  },
+  "on": {
+    "message": "켜짐"
+  },
+  "off": {
+    "message": "꺼짐"
+  },
+  "enable": {
+    "message": "종이 필터 켜기"
+  },
+  "disable": {
+    "message": "종이 필터 끄기"
+  },
+  "blocked": {
+    "message": "이 페이지에서는 종이 필터를 사용할 수 없습니다."
+  },
+  "saveFailed": {
+    "message": "저장하지 못해 이전 설정으로 복원했습니다."
+  },
+  "applyFailed": {
+    "message": "종이 필터를 업데이트하지 못했습니다."
+  },
+  "loadFailed": {
+    "message": "설정을 불러올 수 없어 기본값을 사용합니다."
+  },
+  "shown": {
+    "message": "현재 페이지의 종이 필터를 켰습니다."
+  },
+  "closed": {
+    "message": "현재 페이지의 종이 필터를 껐습니다."
+  },
+  "ClassicMatte": {
+    "message": "무광"
+  },
+  "WhisperWeave": {
+    "message": "직물"
+  },
+  "Parchment": {
+    "message": "양피지"
+  },
+  "VellumMist": {
+    "message": "안개 비단"
+  },
+  "RicePaper": {
+    "message": "화선지"
+  },
+  "CottonRag": {
+    "message": "면지"
+  },
+  "BambooLaid": {
+    "message": "대나무 종이"
+  },
+  "Mulberry": {
+    "message": "뽕나무 종이"
+  }
+}

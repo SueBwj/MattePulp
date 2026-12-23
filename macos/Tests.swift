@@ -270,7 +270,7 @@ func renderSyntheticLanguagePickerSnapshots(to evidence: URL) throws {
   try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
   require(
     AppLanguage.allCases == [.zhHans, .zhHant, .en, .ja, .ko, .es, .fr, .de],
-    "language order matches the download guide")
+    "first-launch language order")
   for language in AppLanguage.allCases {
     let schedule = ScheduleWindow(language: language, settings: ScheduleSettings()) { _ in true }
     let content = schedule.window!.contentView!

@@ -1,0 +1,77 @@
+{
+  "name": {
+    "message": "MattePulp - Papierstruktur"
+  },
+  "description": {
+    "message": "Papierstruktur für diese Seite ein- oder ausschalten und die Stärke anpassen."
+  },
+  "texture": {
+    "message": "Papierstruktur"
+  },
+  "intensity": {
+    "message": "Stärke"
+  },
+  "retry": {
+    "message": "Erneut versuchen"
+  },
+  "loading": {
+    "message": "Wird geladen"
+  },
+  "unavailable": {
+    "message": "Nicht verfügbar"
+  },
+  "on": {
+    "message": "Aktiv"
+  },
+  "off": {
+    "message": "Inaktiv"
+  },
+  "enable": {
+    "message": "Papierstruktur aktivieren"
+  },
+  "disable": {
+    "message": "Papierstruktur deaktivieren"
+  },
+  "blocked": {
+    "message": "Papierstruktur auf dieser Seite nicht verfügbar."
+  },
+  "saveFailed": {
+    "message": "Speichern fehlgeschlagen. Vorherige Einstellungen wiederhergestellt."
+  },
+  "applyFailed": {
+    "message": "Papierstruktur konnte nicht aktualisiert werden."
+  },
+  "loadFailed": {
+    "message": "Einstellungen nicht lesbar. Standardwerte werden verwendet."
+  },
+  "shown": {
+    "message": "Papierstruktur auf dieser Seite aktiviert."
+  },
+  "closed": {
+    "message": "Papierstruktur auf dieser Seite deaktiviert."
+  },
+  "ClassicMatte": {
+    "message": "Klassisch matt"
+  },
+  "WhisperWeave": {
+    "message": "Gewebe"
+  },
+  "Parchment": {
+    "message": "Pergament"
+  },
+  "VellumMist": {
+    "message": "Transparentpapier"
+  },
+  "RicePaper": {
+    "message": "Reispapier"
+  },
+  "CottonRag": {
+    "message": "Baumwollpapier"
+  },
+  "BambooLaid": {
+    "message": "Bambuspapier"
+  },
+  "Mulberry": {
+    "message": "Maulbeerpapier"
+  }
+}

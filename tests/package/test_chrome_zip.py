@@ -127,6 +127,11 @@ class ChromePackageTest(unittest.TestCase):
             self.assertEqual(len(names), len(set(names)))
             manifest = json.loads(archive.read("manifest.json"))
             self.assertEqual(manifest, json.loads(source("extension/manifest.json")))
+            if manifest.get("default_locale"):
+                self.assertEqual(manifest["default_locale"], "en")
+                for locale in ("en", "zh_CN", "zh_TW", "ja", "ko", "es", "fr", "de"):
+                    name = f"_locales/{locale}/messages.json"
+                    self.assertEqual(archive.read(name), source(f"extension/{name}"))
             self.assertEqual(archive.read("LICENSE"), source("LICENSE"))
             for forbidden in ("host_permissions", "optional_permissions", "optional_host_permissions", "content_scripts", "options_page", "options_ui"):
                 self.assertFalse(manifest.get(forbidden), forbidden)
