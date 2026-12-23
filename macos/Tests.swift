@@ -139,17 +139,25 @@ func settingsTests(_ scratch: URL) throws {
   }
   let unknown = try JSONDecoder().decode(
     Settings.self,
-    from: Data("{\"enabled\":false,\"intensity\":15,\"language\":\"zh-Hant\"}".utf8))
+    from: Data("{\"enabled\":false,\"intensity\":15,\"language\":\"xx\"}".utf8))
   require(
     !unknown.enabled && unknown.intensity == 15 && unknown.language == nil,
     "unknown language does not reset settings")
   require(
     AppLanguage.resolved(saved: nil, preferred: ["zh-Hans-CN"]) == .zhHans, "simplified default")
   require(
-    AppLanguage.resolved(saved: nil, preferred: ["zh-Hant-TW"]) == .en, "traditional uses English")
+    AppLanguage.resolved(saved: nil, preferred: ["zh-Hant-TW"]) == .zhHant, "traditional default")
   require(AppLanguage.resolved(saved: nil, preferred: ["en-US"]) == .en, "english default")
   require(AppLanguage.resolved(saved: nil, preferred: []) == .en, "missing locale uses English")
   require(AppLanguage.resolved(saved: "en", preferred: ["zh-Hans-CN"]) == .en, "saved choice wins")
+  for language in AppLanguage.allCases {
+    require(
+      AppLanguage.resolved(saved: nil, preferred: ["xx", language.rawValue + "-XX"]) == language,
+      "preferred language")
+    require(
+      AppLanguage.resolved(saved: language.rawValue, preferred: []) == language, "saved language")
+  }
+  require(AppLanguage.resolved(saved: nil, preferred: ["zh_HK"]) == .zhHant, "Hong Kong locale")
   var chosen = Settings()
   chosen.language = "zh-Hans"
   chosen.intensity = 25
@@ -260,7 +268,7 @@ func writeWindowSnapshot(_ window: NSWindow, to url: URL) throws {
 @MainActor
 func renderSyntheticLanguagePickerSnapshots(to evidence: URL) throws {
   try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
-  for language in [AppLanguage.zhHans, .en] {
+  for language in AppLanguage.allCases {
     let picker = LanguagePickerWindow(following: language)
     let window = picker.window!
     window.contentView?.layoutSubtreeIfNeeded()
@@ -648,8 +656,8 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   /// with retry. Every window is hosted offscreen; nothing forces the foreground.
   func exerciseLanguagePicker() throws {
     let systemLanguage = AppLanguage.resolved(saved: nil)
-    let systemFollowTitle = systemLanguage == .zhHans ? "跟随系统" : "Follow system"
-    let systemEntryTitle = systemLanguage == .zhHans ? "选择语言" : "Choose Language"
+    let systemFollowTitle = systemLanguage.followTitle
+    let systemEntryTitle = systemLanguage.pickerTitle
     func synthesize(_ candidate: AppController) {
       candidate.presentLanguageWindow = { _ in }
       candidate.screensProvider = { [] }
@@ -668,7 +676,9 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       let ok =
         buttons.first { $0.keyEquivalent == "\r" }
         ?? buttons.first { $0.cell === window.defaultButtonCell }
-      let follow = buttons.first { $0.title == "跟随系统" || $0.title == "Follow system" }
+      let follow = buttons.first { button in
+        AppLanguage.allCases.contains { $0.followTitle == button.title }
+      }
       let chinese = buttons.first { $0.title == "简体中文" }
       let english = buttons.first { $0.title == "English" }
       let cancel = buttons.first { $0.keyEquivalent == "\u{1b}" }
@@ -706,6 +716,18 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       controlsIn.follow.state == .on && controlsIn.chinese.state == .off
         && controlsIn.english.state == .off,
       "follow system is preselected")
+    let radios = viewTree(window.contentView!).compactMap { $0 as? NSButton }
+    for language in AppLanguage.allCases {
+      let radio = radios.first { $0.title == language.menuTitle }
+      radio?.performClick(nil)
+      require(
+        radio?.state == .on && controller.languagePicker?.selection == language,
+        "selecting " + language.menuTitle)
+      require(
+        window.title == language.pickerTitle && controlsIn.follow.title == language.followTitle,
+        "preview follows the selected language")
+      require(controller.settings.language == nil, "preview keeps settings unchanged")
+    }
     controlsIn.chinese.performClick(nil)
     require(
       window.title == "选择语言" && controlsIn.follow.title == "跟随系统",

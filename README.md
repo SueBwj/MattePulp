@@ -29,7 +29,7 @@ A lightweight, click-through paper-texture overlay for Windows and macOS, with e
 - **Textures & Tones** — Combine 8 paper textures with 3 color tones (*Original*, *Light Warm*, *Warm Paper*) and adjustable intensity (15%–30%).
 - **Smart Automation** — Supports quick snooze, per-app exclusion, launch at login, and automatic **Schedule & Sunset** rules (24-hour local schedule or solar sunset-to-sunrise based on coordinates).
 - **Privacy-First & Native** — Built with native Windows (Rust / Win32) and macOS (AppKit) APIs. No Accessibility or Screen Recording permissions required on macOS.
-- **Bilingual UI** — Follows your system language by default, with manual switching between English and Simplified Chinese.
+- **Interface language**: macOS follows the system or lets you choose Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Spanish, French or German. Windows supports English and Simplified Chinese.
 - **Optional Chrome Extension** — Switch between 8 paper textures and adjust intensity (15%–30%) on the current page from the toolbar panel without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
 
 ## Offline paper studio
@@ -40,10 +40,12 @@ To preserve other settings, import this device’s existing `settings.json` befo
 
 ## Download
 
+**macOS · Apple Silicon**　[Download the multilingual guide](download/index.html?raw=1). Open the saved HTML in a browser to choose a guide language before downloading. The older package below may lack the language picker. Build from current source for all eight interface languages.
+
 | Platform | Release | Package |
 |---|---|---|
-| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [sue-paper-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
-| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
+| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [matte-pulp-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/matte-pulp-v0.1.0-windows-x64.zip) |
+| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [matte-pulp-v0.1.1-macos.1-arm64.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/matte-pulp-v0.1.1-macos.1-arm64.dmg) |
 
 > **Note:** Prebuilt packages may lag behind `main` (build from source for the latest features such as tones, scheduling, and the macOS intensity slider). macOS builds are ad-hoc signed and not notarized.
 

@@ -1,32 +1,66 @@
 import Foundation
 
-enum AppLanguage: String {
+enum AppLanguage: String, CaseIterable {
   case zhHans = "zh-Hans"
-  case en = "en"
+  case en
+  case zhHant = "zh-Hant"
+  case ja, ko, es, fr, de
 
   var menuTitle: String {
     switch self {
-    case .zhHans: "中文"
+    case .zhHans: "简体中文"
     case .en: "English"
+    case .zhHant: "繁體中文"
+    case .ja: "日本語"
+    case .ko: "한국어"
+    case .es: "Español"
+    case .fr: "Français"
+    case .de: "Deutsch"
     }
   }
 
-  static func resolved(
-    saved: String?, preferred: [String] = Locale.preferredLanguages
-  ) -> AppLanguage {
+  static func resolved(saved: String?, preferred: [String] = Locale.preferredLanguages)
+    -> AppLanguage
+  {
     if let saved, let language = AppLanguage(rawValue: saved) { return language }
-    guard let identifier = preferred.first else { return .en }
-    return fromIdentifier(identifier)
+    for identifier in preferred {
+      let parts = identifier.lowercased().split(whereSeparator: { "-_.".contains($0) })
+      guard let code = parts.first else { continue }
+      if code == "zh" {
+        if parts.contains("hans") || parts.contains("chs") { return .zhHans }
+        return parts.contains(where: { ["hant", "cht", "tw", "hk", "mo"].contains($0) })
+          ? .zhHant : .zhHans
+      }
+      if let language = AppLanguage(rawValue: String(code)) { return language }
+    }
+    return .en
   }
 
-  static func fromIdentifier(_ identifier: String) -> AppLanguage {
-    let tag =
-      identifier.replacingOccurrences(of: "_", with: "-").lowercased().split(separator: ".").first
-      .map(String.init) ?? ""
-    let simplified =
-      tag.hasPrefix("zh-hans") || tag.hasPrefix("zh-cn") || tag.hasPrefix("zh-sg")
-      || tag.hasPrefix("zh-chs")
-    return simplified ? .zhHans : .en
+  func text(
+    _ zh: String, _ en: String, hant: String, ja: String, ko: String, es: String, fr: String,
+    de: String
+  ) -> String {
+    switch self {
+    case .zhHans: zh
+    case .en: en
+    case .zhHant: hant
+    case .ja: ja
+    case .ko: ko
+    case .es: es
+    case .fr: fr
+    case .de: de
+    }
+  }
+
+  var followTitle: String {
+    text(
+      "跟随系统", "Follow system", hant: "跟隨系統", ja: "システムに合わせる", ko: "시스템 언어 사용",
+      es: "Idioma del sistema", fr: "Langue du système", de: "Systemsprache")
+  }
+  var pickerTitle: String {
+    text(
+      "选择语言", "Choose Language", hant: "選擇語言", ja: "言語を選択", ko: "언어 선택", es: "Elegir idioma",
+      fr: "Choisir la langue", de: "Sprache auswählen")
   }
 }
 
@@ -112,58 +146,207 @@ struct MenuText {
         loadFailed: "Could not load settings; using defaults",
         displaysFailed: "Could not update displays",
         saveFailed: "Change not saved; check settings storage and app resources")
+    case .zhHant:
+      return MenuText(
+        language: language,
+        product: "柔紙",
+        toggle: "啟用紙張紋理",
+        textureMenu: "紋理",
+        intensityMenu: "強度",
+        snooze5: "暫停 5 分鐘",
+        snooze15: "暫停 15 分鐘",
+        resume: "立即恢復",
+        languageMenu: "語言",
+        launchAtLogin: "登入時啟動",
+        loginApproval: "登入項目需要系統核准",
+        removeLoginItem: "移除登入項目",
+        loginUnavailable: "無法取得登入項目狀態",
+        loginChangeFailed: "無法變更登入啟動設定",
+        quit: "結束柔紙",
+        loadFailed: "無法讀取設定，已使用預設值",
+        displaysFailed: "無法更新顯示器",
+        saveFailed: "變更未儲存，請檢查設定儲存位置和應用程式資源")
+    case .ja:
+      return MenuText(
+        language: language,
+        product: "MattePulp",
+        toggle: "紙の質感を有効にする",
+        textureMenu: "質感",
+        intensityMenu: "強さ",
+        snooze5: "5 分間停止",
+        snooze15: "15 分間停止",
+        resume: "今すぐ再開",
+        languageMenu: "言語",
+        launchAtLogin: "ログイン時に起動",
+        loginApproval: "ログイン項目にはシステムの承認が必要です",
+        removeLoginItem: "ログイン項目を削除",
+        loginUnavailable: "ログイン項目の状態を取得できません",
+        loginChangeFailed: "ログイン時の起動を変更できません",
+        quit: "MattePulp を終了",
+        loadFailed: "設定を読み込めないため初期値を使用します",
+        displaysFailed: "ディスプレイを更新できません",
+        saveFailed: "保存できません。設定の保存先とアプリのリソースを確認してください")
+    case .ko:
+      return MenuText(
+        language: language,
+        product: "MattePulp",
+        toggle: "종이 질감 켜기",
+        textureMenu: "질감",
+        intensityMenu: "강도",
+        snooze5: "5분간 일시 정지",
+        snooze15: "15분간 일시 정지",
+        resume: "지금 재개",
+        languageMenu: "언어",
+        launchAtLogin: "로그인 시 실행",
+        loginApproval: "로그인 항목에 시스템 승인 필요",
+        removeLoginItem: "로그인 항목 제거",
+        loginUnavailable: "로그인 항목 상태를 확인할 수 없음",
+        loginChangeFailed: "로그인 시 실행을 변경할 수 없음",
+        quit: "MattePulp 종료",
+        loadFailed: "설정을 읽을 수 없어 기본값 사용",
+        displaysFailed: "디스플레이를 업데이트할 수 없음",
+        saveFailed: "저장할 수 없습니다. 설정 저장 위치와 앱 리소스를 확인하세요")
+    case .es:
+      return MenuText(
+        language: language,
+        product: "MattePulp",
+        toggle: "Activar textura de papel",
+        textureMenu: "Textura",
+        intensityMenu: "Intensidad",
+        snooze5: "Pausar 5 minutos",
+        snooze15: "Pausar 15 minutos",
+        resume: "Reanudar ahora",
+        languageMenu: "Idioma",
+        launchAtLogin: "Abrir al iniciar sesión",
+        loginApproval: "El inicio automático requiere aprobación del sistema",
+        removeLoginItem: "Eliminar ítem de inicio",
+        loginUnavailable: "Estado de inicio no disponible",
+        loginChangeFailed: "No se pudo cambiar el inicio automático",
+        quit: "Salir de MattePulp",
+        loadFailed: "No se pudieron leer los ajustes. Se usarán los valores predeterminados",
+        displaysFailed: "No se pudieron actualizar las pantallas",
+        saveFailed: "No se guardaron los cambios. Revisa el almacenamiento y los recursos de la app"
+      )
+    case .fr:
+      return MenuText(
+        language: language,
+        product: "MattePulp",
+        toggle: "Activer la texture du papier",
+        textureMenu: "Texture",
+        intensityMenu: "Intensité",
+        snooze5: "Pause de 5 minutes",
+        snooze15: "Pause de 15 minutes",
+        resume: "Reprendre",
+        languageMenu: "Langue",
+        launchAtLogin: "Ouvrir à la connexion",
+        loginApproval: "Autorisation du système requise à la connexion",
+        removeLoginItem: "Supprimer des éléments d’ouverture",
+        loginUnavailable: "État de l’ouverture indisponible",
+        loginChangeFailed: "Impossible de modifier l’ouverture à la connexion",
+        quit: "Quitter MattePulp",
+        loadFailed: "Réglages illisibles. Valeurs par défaut utilisées",
+        displaysFailed: "Impossible de mettre à jour les écrans",
+        saveFailed: "Échec de l’enregistrement. Vérifiez le stockage et les ressources de l’app")
+    case .de:
+      return MenuText(
+        language: language,
+        product: "MattePulp",
+        toggle: "Papierstruktur aktivieren",
+        textureMenu: "Struktur",
+        intensityMenu: "Stärke",
+        snooze5: "5 Minuten pausieren",
+        snooze15: "15 Minuten pausieren",
+        resume: "Jetzt fortsetzen",
+        languageMenu: "Sprache",
+        launchAtLogin: "Bei Anmeldung starten",
+        loginApproval: "Anmeldeobjekt benötigt Systemfreigabe",
+        removeLoginItem: "Anmeldeobjekt entfernen",
+        loginUnavailable: "Status des Anmeldeobjekts nicht verfügbar",
+        loginChangeFailed: "Autostart konnte nicht geändert werden",
+        quit: "MattePulp beenden",
+        loadFailed: "Einstellungen nicht lesbar. Standardwerte werden verwendet",
+        displaysFailed: "Bildschirme konnten nicht aktualisiert werden",
+        saveFailed: "Änderung nicht gespeichert. Speicherort und App-Ressourcen prüfen")
     }
   }
 
   static func textureTitle(id: String, language: AppLanguage) -> String {
-    switch (id, language) {
-    case ("ClassicMatte", .zhHans): "经典哑光"
-    case ("ClassicMatte", .en): "Classic Matte"
-    case ("WhisperWeave", .zhHans): "织物纹理"
-    case ("WhisperWeave", .en): "Whisper Weave"
-    case ("Parchment", .zhHans): "羊皮纸"
-    case ("Parchment", .en): "Sunbaked Parchment"
-    case ("VellumMist", .zhHans): "薄纱雾面"
-    case ("VellumMist", .en): "Vellum Mist"
-    case ("RicePaper", .zhHans): "云纤宣纸"
-    case ("RicePaper", .en): "Rice Paper"
-    case ("CottonRag", .zhHans): "冷压棉纸"
-    case ("CottonRag", .en): "Cotton Rag"
-    case ("BambooLaid", .zhHans): "竹帘纹纸"
-    case ("BambooLaid", .en): "Bamboo Laid"
-    case ("Mulberry", .zhHans): "桑皮纸"
-    case ("Mulberry", .en): "Mulberry"
+    switch id {
+    case "ClassicMatte":
+      language.text(
+        "经典哑光", "Classic Matte", hant: "經典霧面", ja: "マット", ko: "무광", es: "Mate clásico",
+        fr: "Mat classique", de: "Klassisch matt")
+    case "WhisperWeave":
+      language.text(
+        "织物纹理", "Whisper Weave", hant: "織物紋理", ja: "織物", ko: "직물", es: "Tejido", fr: "Tissage",
+        de: "Gewebe")
+    case "Parchment":
+      language.text(
+        "羊皮纸", "Sunbaked Parchment", hant: "羊皮紙", ja: "羊皮紙", ko: "양피지", es: "Pergamino",
+        fr: "Parchemin", de: "Pergament")
+    case "VellumMist":
+      language.text(
+        "薄纱雾面", "Vellum Mist", hant: "薄紗霧面", ja: "薄絹", ko: "안개 비단", es: "Vitela", fr: "Vélin",
+        de: "Transparentpapier")
+    case "RicePaper":
+      language.text(
+        "云纤宣纸", "Rice Paper", hant: "雲纖宣紙", ja: "ライスペーパー", ko: "화선지", es: "Papel de arroz",
+        fr: "Papier de riz", de: "Reispapier")
+    case "CottonRag":
+      language.text(
+        "冷压棉纸", "Cotton Rag", hant: "冷壓棉紙", ja: "コットン紙", ko: "면지", es: "Algodón", fr: "Coton",
+        de: "Baumwollpapier")
+    case "BambooLaid":
+      language.text(
+        "竹帘纹纸", "Bamboo Laid", hant: "竹簾紋紙", ja: "竹簀紙", ko: "대나무 종이", es: "Bambú", fr: "Bambou",
+        de: "Bambuspapier")
+    case "Mulberry":
+      language.text(
+        "桑皮纸", "Mulberry", hant: "桑皮紙", ja: "桑紙", ko: "뽕나무 종이", es: "Morera", fr: "Mûrier",
+        de: "Maulbeerpapier")
     default: id
     }
   }
 
   func exclusionTitle(name: String, excluded: Bool) -> String {
-    switch (language, excluded) {
-    case (.zhHans, true): "取消排除 \(name)"
-    case (.zhHans, false): "排除 \(name)"
-    case (.en, true): "Include \(name)"
-    case (.en, false): "Exclude \(name)"
+    if excluded {
+      return language.text(
+        "取消排除 \(name)", "Include \(name)", hant: "取消排除 \(name)", ja: "\(name) を含める",
+        ko: "\(name) 포함", es: "Incluir \(name)", fr: "Inclure \(name)", de: "\(name) einbeziehen")
     }
+    return language.text(
+      "排除 \(name)", "Exclude \(name)", hant: "排除 \(name)", ja: "\(name) を除外", ko: "\(name) 제외",
+      es: "Excluir \(name)", fr: "Exclure \(name)", de: "\(name) ausschließen")
   }
 
   var paperSettings: String {
-    language == .zhHans ? "纸纹设置" : "Paper Settings"
+    language.text(
+      "纸纹设置", "Paper Settings", hant: "紙紋設定", ja: "用紙設定", ko: "종이 설정", es: "Ajustes de papel",
+      fr: "Réglages du papier", de: "Papiereinstellungen")
   }
-
   func intensityTitle(_ percent: Int) -> String {
     "\(paperSettings) - \(percent)%…"
   }
 
-  var toneMenu: String { language == .zhHans ? "色调" : "Tone" }
+  var toneMenu: String {
+    language.text(
+      "色调", "Tone", hant: "色調", ja: "色調", ko: "색조", es: "Tono", fr: "Teinte", de: "Farbton")
+  }
 
   func toneTitle(_ tone: PaperTone) -> String {
-    switch (language, tone) {
-    case (.zhHans, .original): "原色"
-    case (.zhHans, .lightWarm): "浅暖"
-    case (.zhHans, .warmPaper): "暖纸"
-    case (.en, .original): "Original"
-    case (.en, .lightWarm): "Light Warm"
-    case (.en, .warmPaper): "Warm Paper"
+    switch tone {
+    case .original:
+      language.text(
+        "原色", "Original", hant: "原色", ja: "原色", ko: "원본", es: "Original", fr: "Original",
+        de: "Original")
+    case .lightWarm:
+      language.text(
+        "浅暖", "Light Warm", hant: "淺暖", ja: "淡い暖色", ko: "연한 온색", es: "Cálido suave",
+        fr: "Chaud léger", de: "Leicht warm")
+    case .warmPaper:
+      language.text(
+        "暖纸", "Warm Paper", hant: "暖紙", ja: "暖色紙", ko: "따뜻한 종이", es: "Papel cálido",
+        fr: "Papier chaud", de: "Warmes Papier")
     }
   }
 
@@ -176,9 +359,8 @@ struct MenuText {
   }
 
   var unnamedApp: String {
-    switch language {
-    case .zhHans: "当前应用"
-    case .en: "current app"
-    }
+    language.text(
+      "当前应用", "current app", hant: "目前的應用程式", ja: "現在のアプリ", ko: "현재 앱", es: "app actual",
+      fr: "app active", de: "aktive App")
   }
 }

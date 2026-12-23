@@ -29,7 +29,7 @@
 - **多种纹理与色调** — 内置 8 种纸张纹理与 3 种色调（原色、浅暖、暖纸），支持 15%–30% 强度调节。
 - **智能控制** — 支持临时打盹、前景应用排除、登录时启动，以及基于本地时间或经纬度日出日落的**定时与日落**自动规则。
 - **原生轻量，注重隐私** — 基于 Windows 原生（Rust / Win32）与 macOS 原生（AppKit）实现，macOS 端无需辅助功能或屏幕录制权限。
-- **双语界面** — 默认跟随系统语言，支持在中文与 English 之间随时切换。
+- **界面语言**：macOS 支持跟随系统、简体中文、繁體中文、English、日本語、한국어、Español、Français 和 Deutsch。Windows 支持简体中文和英语。
 - **可选 Chrome 扩展** — 无需运行桌面端，即可通过工具栏面板为当前网页切换 8 种纸纹并调节 15%–30% 强度。详见 [Chrome 扩展说明](extension/README.md) 与 [隐私政策](PRIVACY.md)。
 
 ## 离线试纸间
@@ -40,10 +40,12 @@
 
 ## 下载
 
+**macOS · Apple Silicon**　[下载多语言安装指南](download/index.html?raw=1)，用浏览器打开保存的 HTML，选择说明语言后下载。下方旧版安装包可能没有语言选择窗口。要体验八种界面语言，请从当前源码构建。
+
 | 平台 | 版本 | 下载 |
 |---|---|---|
-| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [sue-paper-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
-| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
+| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [matte-pulp-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/matte-pulp-v0.1.0-windows-x64.zip) |
+| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [matte-pulp-v0.1.1-macos.1-arm64.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/matte-pulp-v0.1.1-macos.1-arm64.dmg) |
 
 > **说明：** 已发布安装包可能落后于 `main` 分支（如需色调、定时与日落、macOS 强度滑杆等最新特性，请从源码构建）。macOS 预发布镜像为 ad-hoc 签名、未公证。
 

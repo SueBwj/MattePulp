@@ -403,12 +403,15 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   }
 
   @objc func selectLanguage(_ item: NSMenuItem) {
-    guard let raw = item.representedObject as? String, AppLanguage(rawValue: raw) != nil else {
+    guard let raw = item.representedObject as? String,
+      raw.isEmpty || AppLanguage(rawValue: raw) != nil
+    else {
       return
     }
     var updated = settings
-    guard updated.language != raw else { return }
-    updated.language = raw
+    let choice = raw.isEmpty ? nil : raw
+    guard updated.language != choice else { return }
+    updated.language = choice
     change(updated)
   }
 
@@ -523,11 +526,15 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     }
     submenu(text.toneMenu, toneMenu)
     let languageMenu = NSMenu(title: text.languageMenu)
-    for choice in [AppLanguage.zhHans, AppLanguage.en] {
+    for choice in AppLanguage.allCases {
       item(
         choice.menuTitle, #selector(selectLanguage(_:)),
-        checked: text.language == choice, represented: choice.rawValue, parent: languageMenu)
+        checked: settings.language == choice.rawValue, represented: choice.rawValue,
+        parent: languageMenu)
     }
+    item(
+      text.language.followTitle, #selector(selectLanguage(_:)), checked: settings.language == nil,
+      represented: "", parent: languageMenu)
     submenu(text.languageMenu, languageMenu)
     menu.addItem(.separator())
     item(ScheduleWindow.title(text.language) + "…", #selector(showSchedule))

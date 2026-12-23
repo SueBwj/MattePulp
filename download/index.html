@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MattePulp · macOS</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f8f6f1;
+  --surface: #ffffff;
+  --surface-hover: #f2efe8;
+  --fg: #1f242b;
+  --fg-muted: #555c66;
+  --border: #d5cfc3;
+  --accent: #175540;
+  --accent-fill: #175540;
+  --accent-fill-hover: #124433;
+  --accent-fg: #ffffff;
+  --accent-tint: #e6f0ec;
+  --focus: #1d4ed8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1d1f;
+    --surface: #26282b;
+    --surface-hover: #303338;
+    --fg: #f1efe9;
+    --fg-muted: #b5b2a8;
+    --border: #3c3f45;
+    --accent: #54b991;
+    --accent-fill: #1f6f53;
+    --accent-fill-hover: #278564;
+    --accent-fg: #ffffff;
+    --accent-tint: #1d322a;
+    --focus: #7cb4ff;
+  }
+}
+
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+main {
+  width: min(100% - 24px, 490px);
+  margin: clamp(12px, 6vh, 72px) auto;
+  padding: clamp(16px, 5vw, 28px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+header, footer, label, .download { display: flex; align-items: center; gap: 10px }
+header { font: bold 24px Georgia, serif }
+h1 { margin: 24px 0 12px; font-size: 19px }
+#languages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+label, .download, #install { padding: 10px 12px; border-radius: 9px }
+label { border: 1px solid var(--border); cursor: pointer; overflow-wrap: anywhere }
+label:first-child { grid-column: 1 / -1 }
+label:hover { background: var(--surface-hover) }
+input { margin: 0; accent-color: var(--accent); flex: none }
+label:has(:checked) { background: var(--accent-tint); border-color: var(--accent); color: var(--accent) }
+label:has(:focus-visible), a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px }
+#install { background: var(--bg); margin: 18px 0 8px }
+p, small { color: var(--fg-muted); font-size: 14px; margin: 0 }
+footer { justify-content: space-between; flex-wrap: wrap; margin-top: 20px }
+a { color: var(--accent) }
+.download { justify-content: center; color: var(--accent-fg); background: var(--accent-fill); font-weight: 600; text-decoration: none }
+.download:hover { background: var(--accent-fill-hover) }
+.download[aria-disabled] { opacity: .55; pointer-events: none }
+@media (max-width: 420px) { .download { width: 100% } }
+@media (max-width: 340px) { #languages { grid-template-columns: 1fr } }
+</style>
+<main>
+  <header><svg width="31" height="34" viewBox="0 0 31 34" aria-hidden="true"><path d="M1 7 22 1v25L1 32Z" fill="#94aea2"/><path d="M9 1 30 7v25L9 26Z" fill="#225745" fill-opacity=".87"/></svg>MattePulp</header>
+  <h1 id="heading">Guide language</h1>
+  <div id="languages" role="radiogroup" aria-labelledby="heading"></div>
+  <div aria-live="polite">
+    <div id="install">Open the disk image and drag MattePulp to Applications.</div>
+    <p id="note"></p>
+  </div>
+  <footer>
+    <div><strong>macOS · Apple Silicon</strong><br>
+      <small><a href="https://github.com/SueBwj/MattePulp/releases">GitHub Releases</a> · <span id="version"></span></small>
+    </div>
+    <a class="download" aria-disabled="true">…</a>
+  </footer>
+  <noscript><style>#heading, #languages, .download { display: none }</style>
+    <a href="https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1">macOS .dmg</a>
+  </noscript>
+</main>
+<script>
+  const guides = {
+    "zh-Hans": {
+      name: "简体中文", heading: "下载说明语言", system: "跟随系统",
+      download: "下载", install: "打开磁盘映像，将 MattePulp 拖入应用程序。",
+      note: "网页选择不会写入应用。新版首次打开时请再选一次，旧版可能不支持。"
+    },
+    "zh-Hant": {
+      name: "繁體中文", heading: "下載說明語言", system: "跟隨系統",
+      download: "下載", install: "開啟磁碟映像，將 MattePulp 拖入「應用程式」。",
+      note: "網頁選擇不會寫入應用程式。新版首次開啟時請再選一次，舊版可能不支援。"
+    },
+    "en": {
+      name: "English", heading: "Guide language", system: "Use system language",
+      download: "Download", install: "Open the disk image and drag MattePulp to Applications.",
+      note: "This choice only changes the guide. Choose again on first launch in newer builds. Older releases may lack this option."
+    },
+    "ja": {
+      name: "日本語", heading: "ガイドの言語", system: "システムに合わせる",
+      download: "ダウンロード", install: "ディスクイメージを開き、MattePulp をアプリケーションにドラッグします。",
+      note: "ここでの選択はガイドのみに反映されます。新版では初回起動時に再度選択してください。旧版では選択できない場合があります。"
+    },
+    "ko": {
+      name: "한국어", heading: "안내 언어", system: "시스템 언어 사용",
+      download: "다운로드", install: "디스크 이미지를 열고 MattePulp를 응용 프로그램 폴더로 드래그하세요.",
+      note: "안내 언어만 바뀝니다. 새 버전은 처음 실행할 때 다시 선택하세요. 이전 버전은 지원하지 않을 수 있습니다."
+    },
+    "es": {
+      name: "Español", heading: "Idioma de la guía", system: "Usar idioma del sistema",
+      download: "Descargar", install: "Abre la imagen de disco y arrastra MattePulp a Aplicaciones.",
+      note: "Solo cambia la guía. Vuelve a elegir al abrir la app por primera vez en las versiones nuevas. Las anteriores pueden no ofrecer esta opción."
+    },
+    "fr": {
+      name: "Français", heading: "Langue du guide", system: "Langue du système",
+      download: "Télécharger", install: "Ouvrez l’image disque et faites glisser MattePulp dans Applications.",
+      note: "Seul le guide change. Dans les versions récentes, choisissez à nouveau au premier lancement. Les anciennes versions peuvent ne pas proposer ce choix."
+    },
+    "de": {
+      name: "Deutsch", heading: "Sprache der Anleitung", system: "Systemsprache",
+      download: "Herunterladen", install: "Öffne das Image und ziehe MattePulp in den Ordner „Programme“.",
+      note: "Die Auswahl gilt nur für die Anleitung. In neuen Versionen beim ersten Start erneut wählen. In älteren Versionen fehlt diese Option möglicherweise."
+    }
+  }
+
+  function preferredLanguage(tags) {
+    for (const tag of tags) {
+      const [code, ...parts] = tag.toLowerCase().split(/[-_]/)
+      if (code === "zh") {
+        if (parts.includes("hans") || parts.includes("chs")) return "zh-Hans"
+        return parts.some(part => ["hant", "cht", "tw", "hk", "mo"].includes(part)) ? "zh-Hant" : "zh-Hans"
+      }
+      if (Object.hasOwn(guides, code)) return code
+    }
+    return "en"
+  }
+
+  const system = preferredLanguage(navigator.languages?.length ? navigator.languages : [navigator.language || "en"])
+  const group = document.querySelector("#languages")
+  const button = document.querySelector(".download")
+  const follow = document.createElement("span")
+  function render(language) {
+    const guide = guides[language]
+    document.documentElement.lang = language
+    follow.textContent = guide.system + " · " + guides[system].name
+    for (const key of ["heading", "install", "note"]) {
+      document.getElementById(key).textContent = guide[key]
+    }
+    if (button.href) button.textContent = "↓ " + guide.download + " .dmg"
+  }
+
+  for (const code of ["", ...Object.keys(guides)]) {
+    const label = document.createElement("label")
+    const radio = document.createElement("input")
+    radio.type = "radio"
+    radio.name = "language"
+    radio.value = code
+    radio.checked = !code
+    radio.addEventListener("change", () => render(code || system))
+    if (code) label.lang = code
+    label.append(radio, code ? guides[code].name : follow)
+    group.append(label)
+  }
+
+  // Use only verified release assets. The guide also works from a local file.
+  const release = "v0.1.1-macos.1"
+  const asset = "matte-pulp-" + release + "-arm64.dmg"
+  document.querySelector("#version").textContent = release
+  if (release) {
+    button.href = "https://github.com/SueBwj/MattePulp/releases/download/" + release + "/" + asset
+    button.removeAttribute("aria-disabled")
+  } else {
+    button.textContent = "DMG ✕"
+  }
+  render(system)
+</script>
+</html>
