@@ -503,13 +503,21 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     ],
     intensity: "Paper Settings - 17%…", snooze5: "Snooze 5 minutes", snooze15: "Snooze 15 minutes",
     resume: "Resume now", quit: "Quit MattePulp")
-  let slider = IntensitySliderView(intensity: 17).slider
+  let view = IntensitySliderView(intensity: 17)
+  let slider = view.slider
   require(
-    slider.minValue == 0 && slider.maxValue == 100 && slider.numberOfTickMarks == 101
-      && slider.allowsTickMarkValuesOnly, "approved reduction: native slider bounds and ticks")
+    slider.minValue == 0 && slider.maxValue == 100 && slider.numberOfTickMarks == 0,
+    "native slider spans 0...100 without drawing a tick per percent")
+  let marks = view.scaleMarks
   require(
-    (0..<101).allSatisfy { abs(slider.tickMarkValue(at: $0) - Double($0)) < 1e-9 },
-    "approved reduction: native slider one-percent steps")
+    marks.count == 11 && marks.allSatisfy { $0.maxY < slider.frame.minY && $0.height > $0.width }
+      && zip(marks, marks.dropFirst()).allSatisfy { $0.maxX < $1.minX },
+    "eleven separate vertical marks below the thumb")
+  for percent in 0...100 {
+    slider.doubleValue = Double(percent)
+    _ = slider.sendAction(slider.action, to: slider.target)
+    require(view.percentLabel.stringValue == "\(percent)%", "one-percent slider steps")
+  }
   print("PASS: approved reduction native menus and slider")
 }
 
@@ -1086,7 +1094,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       "panel restores original combination")
     require(
       slider.minValue == 0 && slider.maxValue == 100 && slider.isContinuous
-        && slider.numberOfTickMarks == 101 && slider.allowsTickMarkValuesOnly,
+        && slider.numberOfTickMarks == 0 && view.scaleMarks.count == 11,
       "slider spans 0...100 with real one-point steps")
     require(
       view.percent == 67 && view.percentLabel.stringValue == "67%"

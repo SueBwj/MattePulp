@@ -35,17 +35,9 @@ final class IntensityPanel: NSPanel {
 }
 /// Subclass of NSSliderCell that tracks the exact mouse-drag lifecycle so mouse release
 /// commits reliably across macOS versions (including macOS 15, where continuous sliders
-/// may not fire a trailing action on mouse-up when the snapped tick value is unchanged).
+/// may not fire a trailing action on mouse-up when the rounded value is unchanged).
 @MainActor
 final class TrackingSliderCell: NSSliderCell {
-  // Snap to every percent, but only draw a mark at each tenth of the track.
-  override func drawTickMarks() {
-    NSColor.separatorColor.setFill()
-    for index in stride(from: 0, to: numberOfTickMarks, by: 10) {
-      rectOfTickMark(at: index).fill()
-    }
-  }
-
   private(set) var isTrackingMouse = false
   var onTrackingEnd: ((_ mouseIsUp: Bool) -> Void)?
 
@@ -66,11 +58,33 @@ final class TrackingSliderCell: NSSliderCell {
   }
 }
 
+// Without native ticks, AppKit defaults to five-percent keyboard increments.
+@MainActor
+private final class PercentSlider: NSSlider {
+  private func step(_ delta: Double) -> Bool {
+    guard isEnabled else { return false }
+    let next = min(maxValue, max(minValue, doubleValue.rounded() + delta))
+    guard next != doubleValue else { return true }
+    doubleValue = next
+    return sendAction(action, to: target)
+  }
+
+  override func keyDown(with event: NSEvent) {
+    switch event.specialKey {
+    case .leftArrow, .downArrow: _ = step(-1)
+    case .rightArrow, .upArrow: _ = step(1)
+    default: super.keyDown(with: event)
+    }
+  }
+
+  override func accessibilityPerformIncrement() -> Bool { step(1) }
+  override func accessibilityPerformDecrement() -> Bool { step(-1) }
+}
+
 /// Menu-bar intensity control: a native, keyboard-focusable slider with a live percent
 /// readout. Mouse drags and arrow keys both move in real one-percentage-point steps
-/// (the slider tick marks keep every committed value an integer). While a
-/// drag is tracking, every action previews through `onPreview` without touching storage;
-/// mouse release, key presses, and accessibility adjustments additionally invoke `onCommit`
+/// independently of the visual ticks. Dragging previews without touching storage.
+/// Mouse release, key presses, and accessibility adjustments additionally invoke `onCommit`
 /// so the shown value is persisted.
 @MainActor
 final class IntensitySliderView: NSView {
@@ -97,15 +111,12 @@ final class IntensitySliderView: NSView {
     percentLabel.alignment = .right
     let cell = TrackingSliderCell()
     trackingCell = cell
-    slider = NSSlider(frame: NSRect(x: 16, y: 8, width: 236, height: 28))
+    slider = PercentSlider(frame: .zero)
     slider.cell = cell
     slider.minValue = Double(Settings.intensityRange.lowerBound)
     slider.maxValue = Double(Settings.intensityRange.upperBound)
     slider.doubleValue = Double(intensity)
     slider.isContinuous = true
-    slider.numberOfTickMarks = Settings.intensityRange.count
-    slider.tickMarkPosition = .below
-    slider.allowsTickMarkValuesOnly = true
     slider.setAccessibilityLabel(titleText)
     slider.setAccessibilityValueDescription("\(intensity)%")
     super.init(frame: NSRect(x: 0, y: 0, width: 268, height: 144))
@@ -146,10 +157,27 @@ final class IntensitySliderView: NSView {
     addSubview(slider)
     title.frame = NSRect(x: 16, y: 40, width: 150, height: 18)
     percentLabel.frame = NSRect(x: 166, y: 40, width: 86, height: 18)
-    slider.frame = NSRect(x: 16, y: 8, width: 236, height: 28)
+    slider.frame = NSRect(x: 16, y: 12, width: 236, height: 24)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+
+  // Keep the scale clear of the thumb. AppKit draws every native snap point.
+  var scaleMarks: [NSRect] {
+    let knob = trackingCell.knobRect(flipped: slider.isFlipped)
+    let bar = trackingCell.barRect(flipped: slider.isFlipped)
+    let track = convert(bar.insetBy(dx: knob.width / 2, dy: 0), from: slider)
+    return (0...10).map { index in
+      let x = track.minX + track.width * CGFloat(index) / 10
+      return NSRect(x: x.rounded(), y: 6, width: 1, height: 5)
+    }
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    NSColor.secondaryLabelColor.setFill()
+    for mark in scaleMarks { mark.fill() }
+  }
 
   func syncPaper(_ settings: Settings) {
     if let index = Settings.textures.firstIndex(of: settings.texture) {
@@ -182,6 +210,7 @@ final class IntensitySliderView: NSView {
 
   @objc private func adjust(_ sender: NSSlider) {
     let value = Int(sender.doubleValue.rounded())
+    sender.doubleValue = Double(value)
     reflect(percent: value)
     // Mouse-drag actions preview only; release commits via TrackingSliderCell.stopTracking.
     // Keyboard and accessibility adjustments run outside mouse tracking and commit immediately.
