@@ -1,55 +1,51 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="showcase/home-zh-dark.png">
+  <img width="100%" src="showcase/home-zh-light.png" alt="MattePulp 柔纸 · 让屏幕的光，柔和一点。《山色入纸》左侧为原屏，右侧铺上经典哑光纸纹。">
+</picture>
+
+<p align="center">左侧为原屏 · 右侧为经典哑光纸纹</p>
+
 <div align="center">
 
-<img src="assets/app-icon.png" width="96" alt="MattePulp 图标">
-
-# MattePulp（柔纸）
-
-**让屏幕的光，柔和一点。**
-
-一款轻量、可穿透点击的 Windows / macOS 桌面纸纹覆盖工具，另有实验性 Linux 版本。
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#下载)
-[![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases&filter=v*)](https://github.com/SueBwj/MattePulp/releases)
-
-[English](README.md) · **简体中文**
-
-[特性](#特性) · [下载](#下载) · [使用](#使用) · [源码构建](#源码构建) · [许可](#许可)
+**[查看发布包](https://github.com/SueBwj/MattePulp/releases)** · [选择平台](#下载) · [离线试纸间](#离线试纸间) · [使用](#使用) · [源码构建](#源码构建) · [许可](#许可) · [English](README.md)
 
 </div>
 
-<br>
+# MattePulp 柔纸
 
-![阅读场景的原屏与经典哑光纸纹对比](showcase/reading-comparison.png)
-<p align="center"><sub>右侧叠加经典哑光纸纹（原色，15% 强度）。</sub></p>
+为 Windows 和 macOS 的每块屏幕铺一层纸纹。读长文、写笔记时，鼠标和键盘依然直接操作原来的窗口。只想给网页加纸纹，可以单独安装 [Chrome 扩展](#chrome-扩展)。Linux 版仍在实验中。
 
 ## 特性
 
-- **无缝覆盖，自由穿透** — 通过分形噪声和纤维模拟生成的纸纹可无缝平铺于每块屏幕；鼠标与键盘操作直接穿透，不抢占焦点，也不出现在窗口切换列表中。
-- **多种纹理与色调** — 内置 8 种纸张纹理与 3 种色调（原色、浅暖、暖纸），支持 15%–30% 强度调节。
-- **智能控制** — 支持临时打盹、前景应用排除、登录时启动，以及基于本地时间或经纬度日出日落的**定时与日落**自动规则。
-- **原生轻量，注重隐私** — 基于 Windows 原生（Rust / Win32）与 macOS 原生（AppKit）实现，macOS 端无需辅助功能或屏幕录制权限。
-- **双语界面** — 默认跟随系统语言，支持在中文与 English 之间随时切换。
-- **可选 Chrome 扩展** — 无需运行桌面端，即可通过工具栏面板为当前网页切换 8 种纸纹并调节 15%–30% 强度。详见 [Chrome 扩展说明](extension/README.md) 与 [隐私政策](PRIVACY.md)。
-
-## 离线试纸间
-
-用 Node.js 22+ 运行 `node studio/build.mjs`，双击 `target/MattePulp.html`。在样张内切换 8 款纸纹、3 种色调和 15% 至 30% 强度，可编辑样文、切换深色或拖动分界线对比。页面无需联网，只在浏览器中记住纸纹、色调与强度。
-
-要沿用桌面端已有设置，请先导入该设备的 `settings.json` 再导出，保留定时与排除列表等其他字段。退出桌面端并备份旧文件，再将新文件放到对应设置目录，重新启动。导出的设置可能包含原文件的经纬度或排除列表，请妥善保管。Chrome 扩展在自己的面板里单独调节。
+- **八种纸纹，三种色调**。从细密的经典哑光到长纤维的桑皮纸，搭配原色、浅暖或暖纸。当前桌面源码支持 15% 至 30% 的不透明度。[看看每种纸的特点](#纹理一览)。
+- **点击直接穿透**。纸层无缝平铺，不抢焦点，也不出现在窗口切换列表里。选中文字、滚动页面、切换应用都和原来一样。
+- **日落开启，修图时暂停**。在 Windows 和 macOS 上，可以设为登录时启动，按本地时间或日出日落自动开关。把修图软件加入排除列表，切到前台时纸层会暂时隐藏。也可以手动打盹。
+- **原生双语界面**。Windows 使用 Rust 和 Win32，macOS 使用 AppKit，无需辅助功能或屏幕录制权限。语言默认跟随系统，可切换中文和英文。
 
 ## 下载
 
 | 平台 | 版本 | 下载 |
 |---|---|---|
-| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [sue-paper-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
-| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
+| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [下载 ZIP](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
+| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *（预发布）* | [下载 DMG](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
 
 > **说明：** 已发布安装包可能落后于 `main` 分支（如需色调、定时与日落、macOS 强度滑杆等最新特性，请从源码构建）。macOS 预发布镜像为 ad-hoc 签名、未公证。
 
+- **Linux（实验性）** 需要支持透明合成的桌面，请按[源码构建说明](#源码构建)安装。
+
 ### Chrome 扩展
 
+源码版可在当前网页选择八种纸纹并调节 15% 至 30% 强度。0.1.3 和 0.1.4 候选版仅开关经典哑光。[隐私政策](PRIVACY.md)
+
 在 [Releases 页面](https://github.com/SueBwj/MattePulp/releases)找到 `chrome-extension-v0.1.4`，在 Assets 中选择 `MattePulp-Chrome-v0.1.4.zip`，不要选择 `Source code (zip)`。如果尚未列出该附件，则目前无法从此页面下载。加载到 Chrome 前须先解压，详见[安装说明](extension/README.md)。
+
+## 离线试纸间
+
+在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1`，打开 [本地首页](http://127.0.0.1:8000/)。拖动《山色入纸》上的分界线或用方向键比较原屏与纸纹。首页的 0% 至 100% 是预览刻度，最高对应 30% 不透明度。
+
+用 Node.js 22+ 运行 `node studio/build.mjs`，双击 `target/MattePulp.html`。在样张内切换 8 款纸纹、3 种色调和 15% 至 30% 强度，可编辑样文、切换深色或拖动分界线对比。页面无需联网，只在浏览器中记住纸纹、色调与强度。
+
+要沿用桌面端已有设置，请先导入该设备的 `settings.json` 再导出，保留定时与排除列表等其他字段。退出桌面端并备份旧文件，再将新文件放到对应设置目录，重新启动。导出的设置可能包含原文件的经纬度或排除列表，请妥善保管。Chrome 扩展在自己的面板里单独调节。
 
 ## 使用
 

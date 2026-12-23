@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MattePulp 柔纸 · 桌面纸纹</title>
+  <meta
+    name="description"
+    content="在原屏和纸纹之间拖动对比，试试八种纸纹和三种色调。了解 Windows、macOS、Chrome 和实验性 Linux 版本的安装方法。"
+  />
+  <link rel="icon" href="assets/app-icon.png" />
+  <link rel="stylesheet" href="studio/base.css" />
+  <link rel="stylesheet" href="home/style.css" />
+  <script defer src="studio/preview.js"></script>
+  <script defer src="home/main.js"></script>
+  <body>
+    <header>
+      <div class="brand">
+        <svg aria-hidden="true" width="31" height="34" viewBox="0 0 31 34">
+          <path d="M1 7 22 1v25L1 32Z" fill="#94aea2" />
+          <path d="M9 1 30 7v25L9 26Z" fill="var(--green)" fill-opacity=".87" />
+        </svg>
+        MattePulp
+        <small>柔纸</small>
+      </div>
+      <nav>
+        <a class="optional" href="#features">功能</a>
+        <a href="#start">安装指南</a>
+        <a href="https://github.com/SueBwj/MattePulp">GitHub ↗</a>
+        <button id="theme" aria-label="深色模式" aria-pressed="false" hidden>
+          <span class="moon">
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.55"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z" />
+            </svg>
+          </span>
+          <span class="sun">
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.55"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4"
+              />
+            </svg>
+          </span>
+        </button>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <div class="intro">
+          <div class="eyebrow">MattePulp &nbsp; / &nbsp; 桌面纸纹</div>
+          <h1>
+            让屏幕的光，
+            <br />
+            柔和一点。
+          </h1>
+          <p class="lead">
+            给屏幕铺一层薄薄的纸纹。读长文、写笔记，
+            <br />
+            鼠标和键盘依然直接操作原来的窗口。
+          </p>
+          <div class="pair">
+            <a class="btn" href="https://github.com/SueBwj/MattePulp/releases">
+              <svg
+                aria-hidden="true"
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.55"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
+              </svg>
+              查看发布包
+            </a>
+            <a href="#start">选择平台 ↓</a>
+          </div>
+          <div class="fine">Windows · macOS &nbsp; / &nbsp; 另有 Chrome 扩展</div>
+        </div>
+        <figure>
+          <article id="sheet">
+            <div class="row folio">
+              <span>原屏</span>
+              <span id="after" role="status"></span>
+            </div>
+            <h2>山色入纸</h2>
+            <svg class="land" viewBox="0 0 600 208" aria-hidden="true">
+              <circle cx="426" cy="64" r="42" fill="var(--sun)" />
+              <g fill="none" stroke="currentColor" stroke-linejoin="round">
+                <path
+                  d="M96 32q9-2 13 5 4-7 13-6m14-12q5 0 8 4 4-5 10-5m52 24q6-2 9 3 3-5 9-4"
+                  stroke-width="1.6"
+                />
+                <g id="hills" transform="translate(0 34) scale(1 1.19)"></g>
+              </g>
+            </svg>
+            <p>
+              清晨的雾退到山腰，远处的松林才露出轮廓。窗边摊开一张纸，光从细小的纤维间散开，像一层薄薄的雪。
+            </p>
+            <canvas aria-hidden="true"></canvas>
+            <div class="handle" hidden>
+              <span>
+                <svg
+                  aria-hidden="true"
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.55"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M9 7l-5 5 5 5m6-10 5 5-5 5" />
+                </svg>
+              </span>
+              <input disabled id="split" type="range" value="46" aria-label="拖动分界线，比较原屏和纸纹" />
+            </div>
+          </article>
+          <figcaption>
+            <noscript>启用 JavaScript 即可拖动对比纸纹。</noscript>
+            <div id="notice" role="status" hidden></div>
+            <div class="controls" hidden>
+              <span class="tip" aria-hidden="true">↔ 拖动对比</span>
+              <select disabled id="paper" aria-label="纸纹"></select>
+              <select disabled id="tone" aria-label="色调">
+                <option value="Original">原色</option>
+                <option value="LightWarm">浅暖</option>
+                <option value="WarmPaper">暖纸</option>
+              </select>
+              <div class="strength" title="预览强度 100% 对应 30% 不透明度">
+                <label for="amount">强度</label>
+                <input type="range" value="75" id="amount" disabled aria-describedby="scale" />
+                <output for="amount">75%</output>
+              </div>
+            </div>
+            <small id="scale" hidden>预览强度 100% 对应 30% 不透明度。</small>
+          </figcaption>
+        </figure>
+      </section>
+      <section id="features" class="divider">
+        <div class="sectionhead">
+          <h2>纸纹之下，照常操作</h2>
+          <small class="folio">Windows & macOS</small>
+        </div>
+        <div class="grid">
+          <div class="feature">
+            <svg
+              aria-hidden="true"
+              width="34"
+              height="34"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.55"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5" />
+            </svg>
+            <h3>八种纸纹，三种色调</h3>
+            <p>从细密的哑光到长纤维桑皮纸，搭配原色、浅暖或暖纸，按喜好调节浓淡。</p>
+          </div>
+          <div class="feature">
+            <svg
+              aria-hidden="true"
+              width="34"
+              height="34"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.55"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M9 19H3V4h18v8M3 8h18M12 11l2 11 3-4 4-1z" />
+            </svg>
+            <h3>点击直接穿透</h3>
+            <p>纸层不抢焦点。选中文字、滚动长文，或切到另一个窗口，都沿用原来的操作。</p>
+          </div>
+          <div class="feature">
+            <svg
+              aria-hidden="true"
+              width="34"
+              height="34"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.55"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M2 17h20M5 21h14M6 14a6 6 0 0 1 12 0M12 2v3M3 6l2 2m14 0 2-2" />
+            </svg>
+            <h3>日落开启，修图时暂停</h3>
+            <p>Windows 和 macOS 可按本地时间或日落自动开启。把修图软件加入排除列表，切到前台就暂停。</p>
+          </div>
+        </div>
+      </section>
+      <section class="platform divider" id="start">
+        <div>
+          <h2>从哪里开始？</h2>
+          <p>桌面版为屏幕铺上纸纹。只想在网页上读书，可以单独安装 Chrome 扩展。</p>
+          <small class="fine">这里展示源码功能，发布包可能有差异。</small>
+          <p>
+            <a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md#离线试纸间">
+              在离线试纸间编辑样文 ↗
+            </a>
+          </p>
+        </div>
+        <div>
+          <details open>
+            <summary>
+              Windows
+              <small>x64</small>
+            </summary>
+            <p>
+              解压后运行程序。右键托盘图标，选择纸张、色调或定时规则。
+              <a href="https://github.com/SueBwj/MattePulp/releases">查看发布包 ↗</a>
+            </p>
+          </details>
+          <details>
+            <summary>
+              macOS
+              <small>Apple Silicon · 预发布</small>
+            </summary>
+            <p>
+              打开磁盘映像并启动应用。点击菜单栏的柔纸图标调整纸纹。预发布镜像未经公证。
+              <a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md#下载">查看版本说明 ↗</a>
+            </p>
+          </details>
+          <details>
+            <summary>
+              Chrome
+              <small>独立扩展</small>
+            </summary>
+            <p>
+              解压扩展，在 chrome://extensions
+              开启开发者模式，选择「加载已解压的扩展程序」。在普通网页点击工具栏图标开启纸层。部分版本仅支持经典哑光。
+              <a href="https://github.com/SueBwj/MattePulp/blob/main/extension/README.md">安装步骤 ↗</a>
+            </p>
+          </details>
+          <details>
+            <summary>
+              Linux
+              <small>实验性 · 源码构建</small>
+            </summary>
+            <p>
+              需 GTK 3 和支持透明合成的桌面。最小化配置窗口可保留覆盖，暂不支持定时和应用排除。
+              <a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md#源码构建">构建说明 ↗</a>
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span>MattePulp · 柔纸</span>
+      <div>
+        <a href="https://github.com/SueBwj/MattePulp/blob/main/PRIVACY.md">扩展隐私</a>
+        <a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md">中文文档 ↗</a>
+        <a href="https://github.com/SueBwj/MattePulp/blob/main/README.md">English ↗</a>
+      </div>
+    </footer>
+  </body>
+</html>

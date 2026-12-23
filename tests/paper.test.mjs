@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {inflateSync} from 'node:zlib';
 import {papers, generate} from '../tools/paper.mjs';
-import {TEXTURES} from '../extension/textures.js';
+import {TEXTURE_CATALOG} from '../extension/catalog.js';
+import {TEXTURES, TEXTURE_BY_ID} from '../extension/textures.js';
+
+test('each on-demand homepage texture matches the bundled extension image', async () => {
+  for (const {id, file} of TEXTURE_CATALOG) {
+    const {texturePng} = await import('../extension/' + file);
+    assert.ok(texturePng && texturePng === TEXTURE_BY_ID.get(id).png, id);
+  }
+});
 
 test('the desktop and Chrome catalogs agree', () => {
   const catalog = JSON.parse(readFileSync(new URL('../target/linux/Textures/catalog.json', import.meta.url)));

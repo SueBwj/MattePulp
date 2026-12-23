@@ -1,0 +1,7 @@
+* { box-sizing:border-box }
+:root { --bg:#f3f3ec; --ink:#203a31; --green:#205444; --line:#d4d8ce; --muted:#626e65; color:var(--ink); background:var(--bg); font:15px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif }
+body { max-width:1200px; padding:0 42px 26px; margin:auto }
+header { height:84px; border-bottom:1px solid var(--line); }
+.brand { display:flex; gap:12px; align-items:center; font:bold 24px Georgia,serif }
+button, input, select { color:inherit; font:inherit; cursor:pointer }
+:focus-visible { outline:3px solid #b27948; outline-offset:3px }

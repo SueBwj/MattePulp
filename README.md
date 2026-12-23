@@ -1,55 +1,51 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="showcase/home-en-dark.png">
+  <img width="100%" src="showcase/home-en-light.png" alt="MattePulp · A softer screen for reading. The left side shows the original screen and the right side shows Classic Matte.">
+</picture>
+
+<p align="center">Original (left) · Classic Matte (right)</p>
+
 <div align="center">
 
-<img src="assets/app-icon.png" width="96" alt="MattePulp Icon">
-
-# MattePulp
-
-**Make your screen read like matte paper.**
-
-A lightweight, click-through paper-texture overlay for Windows and macOS, with experimental Linux support.
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#download)
-[![Release](https://img.shields.io/github/v/release/SueBwj/MattePulp?include_prereleases&filter=v*)](https://github.com/SueBwj/MattePulp/releases)
-
-**English** · [简体中文](README.zh-CN.md)
-
-[Features](#features) · [Download](#download) · [Usage](#usage) · [Build](#building-from-source) · [License](#license)
+**[View releases](https://github.com/SueBwj/MattePulp/releases)** · [Choose a platform](#download) · [Offline paper studio](#offline-paper-studio) · [Usage](#usage) · [Build](#building-from-source) · [License](#license) · [简体中文](README.zh-CN.md)
 
 </div>
 
-<br>
+# MattePulp
 
-![Before and after Classic Matte overlay on a reading scene](showcase/reading-comparison.png)
-<p align="center"><sub>Classic Matte texture applied to the right half (Original tone, 15% intensity).</sub></p>
+Add a paper texture to every display on Windows or macOS. Read, write and scroll in your usual apps. For web pages alone, try the standalone [Chrome extension](#chrome-extension). Linux support is experimental.
 
 ## Features
 
-- **Seamless & Click-Through** — Procedurally generated textures tile cleanly across every display. Mouse and keyboard input pass straight through without stealing focus or appearing in window switchers.
-- **Textures & Tones** — Combine 8 paper textures with 3 color tones (*Original*, *Light Warm*, *Warm Paper*) and adjustable intensity (15%–30%).
-- **Smart Automation** — Supports quick snooze, per-app exclusion, launch at login, and automatic **Schedule & Sunset** rules (24-hour local schedule or solar sunset-to-sunrise based on coordinates).
-- **Privacy-First & Native** — Built with native Windows (Rust / Win32) and macOS (AppKit) APIs. No Accessibility or Screen Recording permissions required on macOS.
-- **Bilingual UI** — Follows your system language by default, with manual switching between English and Simplified Chinese.
-- **Optional Chrome Extension** — Switch between 8 paper textures and adjust intensity (15%–30%) on the current page from the toolbar panel without running the desktop app. See the [extension guide](extension/README.md) and [privacy policy](PRIVACY.md).
-
-## Offline paper studio
-
-Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language preview works offline. Edit the sample text, compare the original and paper views with the divider, try dark backgrounds, and adjust all eight textures, three tones and 16 intensity levels. Only the paper selection is remembered by the browser.
-
-To preserve other settings, import this device’s existing `settings.json` before exporting. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions. The Chrome extension has its own controls.
+- **Eight papers, three tones.** Pair the fine grain of Classic Matte or the long fibers of Mulberry with Original, Light Warm or Warm Paper. Current desktop source builds support 15% to 30% opacity. [Compare the textures](#textures).
+- **Click straight through.** The paper tiles seamlessly across displays, stays out of the window switcher and leaves keyboard focus in your app. Select text and switch windows as usual.
+- **Start at sunset, pause for photos.** On Windows and macOS, launch at login and use a local schedule or sunset-to-sunrise rules. Exclude a photo editor to hide the paper while that window is active, or snooze it manually.
+- **Native, bilingual controls.** Windows uses Rust and Win32. The macOS app uses AppKit and needs no Accessibility or Screen Recording permissions. Follow the system language or switch between English and Simplified Chinese.
 
 ## Download
 
 | Platform | Release | Package |
 |---|---|---|
-| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [sue-paper-v0.1.0-windows-x64.zip](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
-| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [Sue-Paper-macOS-arm64-local-d9fb2c7.dmg](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
+| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [Download ZIP](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
+| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [Download DMG](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
 
 > **Note:** Prebuilt packages may lag behind `main` (build from source for the latest features such as tones, scheduling, and the macOS intensity slider). macOS builds are ad-hoc signed and not notarized.
 
+- **Linux (experimental)** requires a composited desktop. Follow the [source build instructions](#building-from-source).
+
 ### Chrome extension
 
+The source build offers eight textures and 15% to 30% intensity on the current page. Version 0.1.3 and the 0.1.4 candidate only toggle Classic Matte. See the [privacy policy](PRIVACY.md).
+
 On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.4` and select `MattePulp-Chrome-v0.1.4.zip` under Assets, not `Source code (zip)`. If that asset is not listed yet, it is not available to download from this page. Extract the ZIP before loading it in Chrome; see the [installation guide](extension/README.md).
+
+## Offline paper studio
+
+Run `python3 -m http.server 8000 --bind 127.0.0.1` at the repository root and open the [local home page](http://127.0.0.1:8000/). Drag the divider or use the arrow keys to compare the original with the paper. The preview scale runs from 0% to 100%, with 100% corresponding to 30% opacity.
+
+Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language preview works offline. Edit the sample text, compare the original and paper views with the divider, try dark backgrounds, and adjust all eight textures, three tones and 16 intensity levels. Only the paper selection is remembered by the browser.
+
+To preserve other settings, import this device’s existing `settings.json` before exporting. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions. The Chrome extension has its own controls.
 
 ## Usage
 
