@@ -8,11 +8,6 @@ import {
   isValidTextureId,
 } from './textures.js';
 
-const NOTICE_UNAVAILABLE = '无法在此网页显示纸层';
-const NOTICE_SAVE_FAILED = '未能保存偏好，已恢复原状态';
-const NOTICE_APPLY_FAILED = '未能更新当前网页纸层';
-const NOTICE_LOAD_FAILED = '未能读取已存偏好，已使用默认设置';
-
 // Match PaperButton's sin² lift over the first 78% of the selection.
 const liftFrames = Array.from({length: 25}, (_, i) => {
   const lift = Math.sin(Math.PI * i / 24) ** 2;
@@ -65,13 +60,18 @@ async function paintSwatches(root) {
 }
 
 export function initPopup(root = document, api = chrome) {
+  const message = key => api.i18n.getMessage(key);
+  root.documentElement.lang = message('documentLanguage');
+  root.getElementById('texture-label').textContent = message('texture');
+  root.getElementById('intensity-label').textContent = message('intensity');
   const statusPill = root.getElementById('status-pill');
   const notice = root.getElementById('notice');
   const noticeText = root.getElementById('notice-text');
   const retryBtn = root.getElementById('retry-btn');
+  retryBtn.textContent = message('retry');
   const grid = root.getElementById('texture-grid');
   if (grid) {
-    grid.replaceChildren(...TEXTURES.map(({id, label}) => {
+    grid.replaceChildren(...TEXTURES.map(({id}) => {
       const button = root.createElement('button');
       button.type = 'button';
       button.className = 'texture-card';
@@ -82,7 +82,7 @@ export function initPopup(root = document, api = chrome) {
       canvas.setAttribute('aria-hidden', 'true');
       const name = root.createElement('span');
       name.className = 'texture-name';
-      name.textContent = label;
+      name.textContent = message(id);
       const check = root.getElementById('texture-check').content.cloneNode(true);
       button.append(canvas, name, check);
       return button;
@@ -119,16 +119,16 @@ export function initPopup(root = document, api = chrome) {
   function render() {
     if (!state.ready) {
       statusPill.dataset.state = 'loading';
-      statusPill.textContent = '读取中';
+      statusPill.textContent = message('loading');
     } else if (!state.supported) {
       statusPill.dataset.state = 'unavailable';
-      statusPill.textContent = '不可用';
+      statusPill.textContent = message('unavailable');
     } else if (state.active) {
       statusPill.dataset.state = 'on';
-      statusPill.textContent = '已开启';
+      statusPill.textContent = message('on');
     } else {
       statusPill.dataset.state = 'off';
-      statusPill.textContent = '未开启';
+      statusPill.textContent = message('off');
     }
 
     const disabled = !state.ready || !state.supported;
@@ -147,7 +147,7 @@ export function initPopup(root = document, api = chrome) {
 
     toggleBtn.disabled = disabled;
     toggleBtn.dataset.state = state.active ? 'on' : 'off';
-    toggleBtn.textContent = state.active ? '关闭纸层' : '开启纸层';
+    toggleBtn.textContent = state.active ? message('disable') : message('enable');
 
     if (state.noticeMessage) {
       notice.hidden = false;
@@ -172,16 +172,16 @@ export function initPopup(root = document, api = chrome) {
     if (response.errorCode === 'page-unavailable' || response.supported === false) {
       state.supported = false;
       state.active = false;
-      state.noticeMessage = NOTICE_UNAVAILABLE;
+      state.noticeMessage = message('blocked');
       state.retry = null;
       return;
     }
     if (response.errorCode === 'storage-save-failed') {
-      state.noticeMessage = NOTICE_SAVE_FAILED;
+      state.noticeMessage = message('saveFailed');
       state.retry = response.retry ?? null;
       return;
     }
-    state.noticeMessage = NOTICE_APPLY_FAILED;
+    state.noticeMessage = message('applyFailed');
     state.retry = response.retry ?? null;
   }
 
@@ -343,7 +343,7 @@ export function initPopup(root = document, api = chrome) {
       if (!Number.isInteger(tabId)) {
         state.ready = true;
         state.supported = false;
-        state.noticeMessage = NOTICE_UNAVAILABLE;
+        state.noticeMessage = message('blocked');
         render();
         return;
       }
@@ -353,19 +353,19 @@ export function initPopup(root = document, api = chrome) {
       if (response?.ok) {
         applyServerState(response);
         if (!response.supported) {
-          state.noticeMessage = NOTICE_UNAVAILABLE;
+          state.noticeMessage = message('blocked');
         } else if (response.storageLoadFailed) {
-          state.noticeMessage = NOTICE_LOAD_FAILED;
+          state.noticeMessage = message('loadFailed');
         }
       } else {
         state.supported = false;
-        state.noticeMessage = NOTICE_UNAVAILABLE;
+        state.noticeMessage = message('blocked');
       }
       render();
     } catch {
       state.ready = true;
       state.supported = false;
-      state.noticeMessage = NOTICE_UNAVAILABLE;
+      state.noticeMessage = message('blocked');
       render();
     }
   })();

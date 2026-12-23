@@ -1,0 +1,80 @@
+{
+  "documentLanguage": {
+    "message": "en"
+  },
+  "name": {
+    "message": "MattePulp Paper Overlay"
+  },
+  "description": {
+    "message": "Toggle the paper overlay on this page and adjust its intensity."
+  },
+  "texture": {
+    "message": "Paper texture"
+  },
+  "intensity": {
+    "message": "Intensity"
+  },
+  "retry": {
+    "message": "Retry"
+  },
+  "loading": {
+    "message": "Loading"
+  },
+  "unavailable": {
+    "message": "Unavailable"
+  },
+  "on": {
+    "message": "On"
+  },
+  "off": {
+    "message": "Off"
+  },
+  "enable": {
+    "message": "Enable paper overlay"
+  },
+  "disable": {
+    "message": "Disable paper overlay"
+  },
+  "blocked": {
+    "message": "Paper overlay unavailable on this page."
+  },
+  "saveFailed": {
+    "message": "Could not save. Previous settings restored."
+  },
+  "applyFailed": {
+    "message": "Could not update the paper overlay."
+  },
+  "loadFailed": {
+    "message": "Could not load preferences. Using defaults."
+  },
+  "shown": {
+    "message": "Paper overlay enabled on this page."
+  },
+  "closed": {
+    "message": "Paper overlay disabled on this page."
+  },
+  "ClassicMatte": {
+    "message": "Classic Matte"
+  },
+  "WhisperWeave": {
+    "message": "Whisper Weave"
+  },
+  "Parchment": {
+    "message": "Sunbaked Parchment"
+  },
+  "VellumMist": {
+    "message": "Vellum Mist"
+  },
+  "RicePaper": {
+    "message": "Rice Paper"
+  },
+  "CottonRag": {
+    "message": "Cotton Rag"
+  },
+  "BambooLaid": {
+    "message": "Bamboo Laid"
+  },
+  "Mulberry": {
+    "message": "Mulberry"
+  }
+}

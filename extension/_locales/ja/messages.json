@@ -1,0 +1,80 @@
+{
+  "documentLanguage": {
+    "message": "ja"
+  },
+  "name": {
+    "message": "MattePulp 紙の質感"
+  },
+  "description": {
+    "message": "現在のページの紙の質感をオン・オフし、強さを調整します。"
+  },
+  "texture": {
+    "message": "紙の質感"
+  },
+  "intensity": {
+    "message": "強さ"
+  },
+  "retry": {
+    "message": "再試行"
+  },
+  "loading": {
+    "message": "読み込み中"
+  },
+  "unavailable": {
+    "message": "利用不可"
+  },
+  "on": {
+    "message": "オン"
+  },
+  "off": {
+    "message": "オフ"
+  },
+  "enable": {
+    "message": "紙の質感をオンにする"
+  },
+  "disable": {
+    "message": "紙の質感をオフにする"
+  },
+  "blocked": {
+    "message": "このページでは紙の質感を利用できません。"
+  },
+  "saveFailed": {
+    "message": "保存できないため、元の設定に戻しました。"
+  },
+  "applyFailed": {
+    "message": "紙の質感を更新できませんでした。"
+  },
+  "loadFailed": {
+    "message": "設定を読み込めないため初期値を使用します。"
+  },
+  "shown": {
+    "message": "このページで紙の質感をオンにしました。"
+  },
+  "closed": {
+    "message": "このページで紙の質感をオフにしました。"
+  },
+  "ClassicMatte": {
+    "message": "マット"
+  },
+  "WhisperWeave": {
+    "message": "織物"
+  },
+  "Parchment": {
+    "message": "羊皮紙"
+  },
+  "VellumMist": {
+    "message": "薄絹"
+  },
+  "RicePaper": {
+    "message": "ライスペーパー"
+  },
+  "CottonRag": {
+    "message": "コットン紙"
+  },
+  "BambooLaid": {
+    "message": "竹簀紙"
+  },
+  "Mulberry": {
+    "message": "桑紙"
+  }
+}

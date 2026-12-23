@@ -55,6 +55,10 @@ def main():
             parser.error(f"manifest.json must declare {ICON} as the 128×128 icon")
         for name in RUNTIME_FILES:
             files[name] = manifest_bytes if name == "manifest.json" else read(f"extension/{name}")
+        if manifest.get("default_locale"):
+            for locale in ("en", "zh_CN", "zh_TW", "ja", "ko", "es", "fr", "de"):
+                name = f"_locales/{locale}/messages.json"
+                files[name] = read(f"extension/{name}")
         # Keep earlier builds reproducible, including the original four-paper popup.
         if b"./catalog.js" in files["textures.js"]:
             files["catalog.js"] = read("extension/catalog.js")

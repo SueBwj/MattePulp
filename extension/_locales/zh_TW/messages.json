@@ -1,0 +1,80 @@
+{
+  "documentLanguage": {
+    "message": "zh-TW"
+  },
+  "name": {
+    "message": "MattePulp 網頁紙層"
+  },
+  "description": {
+    "message": "切換目前網頁的紙紋並調整強度。"
+  },
+  "texture": {
+    "message": "紙張紋理"
+  },
+  "intensity": {
+    "message": "強度"
+  },
+  "retry": {
+    "message": "重試"
+  },
+  "loading": {
+    "message": "讀取中"
+  },
+  "unavailable": {
+    "message": "無法使用"
+  },
+  "on": {
+    "message": "已開啟"
+  },
+  "off": {
+    "message": "未開啟"
+  },
+  "enable": {
+    "message": "開啟紙層"
+  },
+  "disable": {
+    "message": "關閉紙層"
+  },
+  "blocked": {
+    "message": "無法在此網頁顯示紙層"
+  },
+  "saveFailed": {
+    "message": "無法儲存偏好，已還原先前設定"
+  },
+  "applyFailed": {
+    "message": "無法更新目前網頁的紙層"
+  },
+  "loadFailed": {
+    "message": "無法讀取偏好，已使用預設值"
+  },
+  "shown": {
+    "message": "已顯示目前頁面的紙層。"
+  },
+  "closed": {
+    "message": "已關閉目前頁面的紙層。"
+  },
+  "ClassicMatte": {
+    "message": "經典霧面"
+  },
+  "WhisperWeave": {
+    "message": "織物紋理"
+  },
+  "Parchment": {
+    "message": "羊皮紙"
+  },
+  "VellumMist": {
+    "message": "薄紗霧面"
+  },
+  "RicePaper": {
+    "message": "雲纖宣紙"
+  },
+  "CottonRag": {
+    "message": "冷壓棉紙"
+  },
+  "BambooLaid": {
+    "message": "竹簾紋紙"
+  },
+  "Mulberry": {
+    "message": "桑皮紙"
+  }
+}

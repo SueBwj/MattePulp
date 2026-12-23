@@ -355,7 +355,8 @@ async function checkPaperGrid(popup) {
     const {TEXTURES} = await import(chrome.runtime.getURL('textures.js'));
     const cards = [...document.querySelectorAll('.texture-card')];
     return Promise.all(cards.map(async (card, i) => {
-      const {id, label, png} = TEXTURES[i];
+      const {id, png} = TEXTURES[i];
+      const label = chrome.i18n.getMessage(id);
       const sample = card.querySelector('canvas');
       const image = new Image();
       image.src = 'data:image/png;base64,' + png;
@@ -375,26 +376,47 @@ async function checkPaperGrid(popup) {
   assert.deepEqual(matches, Array(8).fill(true), 'All labels and double-painted 30% crops match');
   const layout = await evalIn(popup, `(() => {
     const cards = [...document.querySelectorAll('.texture-card')];
-    const longName = cards[2].querySelector('.texture-name');
-    const original = longName.textContent;
-    const result = [];
-    for (const scale of [1, 1.25, 2]) {
-      document.body.style.zoom = scale;
-      longName.textContent = 'Sunbaked Parchment';
-      result.push(cards.every((card, i) => {
-        const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
-        const box = card.getBoundingClientRect();
-        return Math.abs(box.width / scale - 180) < 1 && Math.abs(sample.width / scale - 44) < 1 &&
-          box.top === cards[i - i % 2].getBoundingClientRect().top &&
-          sample.right < label.left && label.right < check.left && check.right < box.right &&
-          label.bottom < box.bottom && card.scrollWidth <= card.clientWidth;
-      }));
+    const labels = cards.map(card => card.querySelector('.texture-name'));
+    const originals = labels.map(label => label.textContent);
+    const names = ['Transparentpapier', 'ライスペーパー', 'Sunbaked Parchment', 'Baumwollpapier',
+      'Maulbeerpapier', 'Whisper Weave', 'Parchemin', 'Algodón'];
+    const errors = [];
+    for (const width of [320, 400]) {
+      document.body.style.width = width + 'px';
+      for (const scale of [1, 1.25, 2]) {
+        document.body.style.zoom = scale;
+        for (const texts of [originals, names]) {
+          labels.forEach((label, i) => { label.textContent = texts[i]; });
+          cards.forEach((card, i) => {
+            const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
+            const box = card.getBoundingClientRect();
+            const compact = width === 320;
+            const separated = compact
+              ? sample.bottom < label.top && check.bottom < label.top
+              : sample.right < label.left && check.right < label.left;
+            if (Math.abs(box.width / scale - (compact ? 140 : 180)) >= 1 ||
+                Math.abs(sample.width / scale - (compact ? 32 : 44)) >= 1 ||
+                box.top !== cards[i - i % 2].getBoundingClientRect().top ||
+                !separated || check.right >= box.right || label.bottom >= box.bottom ||
+                card.scrollWidth > card.clientWidth || labels[i].scrollWidth > labels[i].clientWidth) {
+              errors.push({width, scale, overflow: texts[i]});
+            }
+            const range = document.createRange();
+            for (const word of texts[i].matchAll(/[^ ]+/g)) {
+              range.setStart(labels[i].firstChild, word.index);
+              range.setEnd(labels[i].firstChild, word.index + word[0].length);
+              if (range.getClientRects().length > 1) errors.push({width, scale, split: word[0]});
+            }
+          });
+        }
+      }
     }
     document.body.style.zoom = '';
-    longName.textContent = original;
-    return result;
+    document.body.style.width = '';
+    labels.forEach((label, i) => { label.textContent = originals[i]; });
+    return errors;
   })()`);
-  assert.deepEqual(layout, [true, true, true], 'Two columns and wrapped names at 100%, 125%, 200% CSS zoom');
+  assert.deepEqual(layout, [], 'Paper names fit without broken words at 320/400px and 100%, 125%, 200% zoom');
   await waitPopupCondition(popup, `Math.abs(innerWidth - document.body.offsetWidth) <= 1 &&
     document.documentElement.scrollHeight <= innerHeight + 1`, 'Popup auto-resize after zoom');
   const size = await evalIn(popup, '({width: innerWidth, height: innerHeight})');
@@ -402,7 +424,7 @@ async function checkPaperGrid(popup) {
   const {nodes} = await popup.call('Accessibility.getFullAXTree');
   const buttons = nodes.filter(node => node.role.value === 'button' && node.properties?.some(p => p.name === 'pressed'));
   assert.deepEqual(buttons.map(node => node.name.value),
-    ['经典哑光', '织物纹理', '羊皮纸', '薄纱雾面', '云纤宣纸', '冷压棉纸', '竹帘纹纸', '桑皮纸']);
+    await evalIn(popup, `[...document.querySelectorAll('.texture-card')].map(card => chrome.i18n.getMessage(card.dataset.texture))`));
   assert.deepEqual(buttons.map(node => node.properties.find(p => p.name === 'pressed').value.value),
     ['true', ...Array(7).fill('false')]);
   console.log('Paper grid pixels and layout passed', size);
@@ -455,14 +477,14 @@ async function checkSelectionMotion(popup) {
   assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Selecting current paper stays still');
 }
 
-async function status(worker, pattern) {
+async function status(worker, ...keys) {
   return within(evalIn(worker, `new Promise((resolve, reject) => {
     const end = Date.now() + 10000;
     const check = async () => {
       try {
         const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
         const title = await chrome.action.getTitle({tabId: tab.id});
-        if (${pattern}.test(title)) return resolve({title, badge: await chrome.action.getBadgeText({tabId: tab.id})});
+        if (${JSON.stringify(keys)}.some(key => chrome.i18n.getMessage(key) === title)) return resolve({title, badge: await chrome.action.getBadgeText({tabId: tab.id})});
         if (Date.now() > end) return reject(Error(title));
         setTimeout(check, 20);
       } catch (error) { reject(error); }
@@ -523,7 +545,7 @@ async function cspFixture(strict, extensionId, worker) {
 
     await clickInPopup(popup, '#toggle-btn');
     await waitOverlayState(page, true);
-    const result = await status(worker, '/已显示|无法/');
+    const result = await status(worker, 'shown', 'blocked');
     const after = await screenshot('after');
     const imageViolations = await evalIn(page, 'imageViolations');
     console.log('Paper on reading page:', JSON.stringify({name, before, after, ...result, imageViolations}));
@@ -550,7 +572,7 @@ async function cspFixture(strict, extensionId, worker) {
 
     await clickInPopup(popup, '#toggle-btn');
     await waitOverlayState(page, false);
-    await status(worker, '/已关闭/');
+    await status(worker, 'closed');
     await closePopup(extensionId, popup);
     const closed = await screenshot('closed');
     assert.equal(closed, before, `${name}: closing must restore the reading pixels`);
@@ -729,6 +751,9 @@ try {
   if (process.argv[4]) await checkStudio(process.argv[4]);
   const extension = await browser.call('Extensions.loadUnpacked', {path: resolve('extension')});
   let worker = await workerFor(extension.id);
+  const messages = await evalIn(worker, `Object.fromEntries(['enable', 'applyFailed', 'saveFailed', 'blocked']
+    .map(key => [key, chrome.i18n.getMessage(key)]))`);
+  assert(Object.values(messages).every(Boolean));
   const permissions = await evalIn(worker, 'chrome.permissions.getAll()');
   assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting', 'storage']);
   assert.deepEqual(permissions.origins, []);
@@ -747,8 +772,10 @@ try {
   let popup = await openPopup(extension.id);
   assert.equal(await evalIn(reader.page, overlay), false, 'Opening popup must leave the reading page unchanged');
   const offUi = await popupState(popup);
+  assert.equal(await evalIn(popup, 'document.documentElement.lang'),
+    await evalIn(worker, "chrome.i18n.getMessage('documentLanguage')"));
   assert.equal(offUi.statusState, 'off');
-  assert.equal(offUi.toggleText, '开启纸层');
+  assert.equal(offUi.toggleText, messages.enable);
   assert.equal(offUi.selectedTexture, 'ClassicMatte');
   assert.equal(offUi.intensity, 15);
   assert.equal(offUi.overflowX, false, 'Popup must have zero horizontal overflow');
@@ -800,7 +827,7 @@ try {
       assert.equal(failureUi.intensity, 15);
       assert.deepEqual(await inFailureWorld(`(() => { const c = globalThis.__mattepulp_overlay_controller__; return c?.layer?.isConnected ? {texture: c.textureId, intensity: c.intensity} : null; })()`), initial === 'off' ? null : {texture: 'ClassicMatte', intensity: 15});
       assert.equal(await evalIn(reader.page, `(${overlayNode} || null) === window.__previousPaper`), true);
-      assert.match(failureUi.noticeText, /未能更新当前网页纸层/);
+      assert.equal(failureUi.noticeText, messages.applyFailed);
       await inFailureWorld(stage === 'decode'
         ? 'globalThis.createImageBitmap = globalThis.__originalFailureHook'
         : 'CanvasRenderingContext2D.prototype.fillRect = globalThis.__originalFailureHook');
@@ -969,7 +996,7 @@ try {
   assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Rollback cancels selection');
   assert.equal(rollbackUi.selectedTexture, 'Parchment', 'Popup must roll back to previous texture on save failure');
   assert.equal(rollbackUi.intensity, showcaseIntensity);
-  assert.match(rollbackUi.noticeText, /未能保存偏好/);
+  assert.equal(rollbackUi.noticeText, messages.saveFailed);
   const liveAfterRollback = readValue(await reader.page.call('Runtime.evaluate', {
     contextId: readerIsolated.id,
     expression: `({textureId: globalThis.__mattepulp_overlay_controller__?.textureId, intensity: globalThis.__mattepulp_overlay_controller__?.intensity})`,
@@ -1255,13 +1282,13 @@ try {
   const restrictedUi = await popupState(popup);
   assert.equal(restrictedUi.statusState, 'unavailable');
   assert.equal(restrictedUi.noticeHidden, false);
-  assert.match(restrictedUi.noticeText, /无法在此网页显示纸层/);
+  assert.equal(restrictedUi.noticeText, messages.blocked);
   assert.equal(restrictedUi.toggleDisabled, true);
   assert.equal(restrictedUi.sliderDisabled, true);
   assert.equal(restrictedUi.allTexturesDisabled, true);
   assert.equal(restrictedUi.overflowX, false);
   await snap(popup, 'after-popup-restricted.png');
-  assert.equal((await status(worker, '/无法/')).badge, '!');
+  assert.equal((await status(worker, 'blocked')).badge, '!');
   await closePopup(extension.id, popup);
   restricted.page.close();
   await browser.call('Target.closeTarget', {targetId: restricted.id});

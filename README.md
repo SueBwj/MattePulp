@@ -20,24 +20,24 @@ Add a paper texture to every display on Windows or macOS. Read, write and scroll
 - **Eight papers, three tones.** Pair the fine grain of Classic Matte or the long fibers of Mulberry with Original, Light Warm or Warm Paper. Current desktop source builds support 15% to 30% opacity. [Compare the textures](#textures).
 - **Click straight through.** The paper tiles seamlessly across displays, stays out of the window switcher and leaves keyboard focus in your app. Select text and switch windows as usual.
 - **Start at sunset, pause for photos.** On Windows and macOS, launch at login and use a local schedule or sunset-to-sunrise rules. Exclude a photo editor to hide the paper while that window is active, or snooze it manually.
-- **Native, bilingual controls.** Windows uses Rust and Win32. The macOS app uses AppKit and needs no Accessibility or Screen Recording permissions. Follow the system language or switch between English and Simplified Chinese.
+- **Native controls.** Windows uses Rust and Win32 and supports English and Simplified Chinese. The macOS app uses AppKit and needs no Accessibility or Screen Recording permissions. On first launch, choose the system language, Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Spanish, French or German.
 
 ## Download
 
+**macOS · Apple Silicon**　[Build locally](#macos-apple-silicon) and launch the app from the build directory. Choose the app language on first launch. The [new download page](https://suebwj.github.io/MattePulp/download.html) follows the browser language and enables downloads only after [signing and notarization](macos/README.md#distribution). The link below is an older public release.
+
 | Platform | Release | Package |
 |---|---|---|
-| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [Download ZIP](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/sue-paper-v0.1.0-windows-x64.zip) |
-| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [Download DMG](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/Sue-Paper-macOS-arm64-local-d9fb2c7.dmg) |
+| Windows (x64) | [v0.1.0](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.0) | [Download ZIP](https://github.com/SueBwj/MattePulp/releases/download/v0.1.0/matte-pulp-v0.1.0-windows-x64.zip) |
+| macOS (Apple Silicon) | [v0.1.1-macos.1](https://github.com/SueBwj/MattePulp/releases/tag/v0.1.1-macos.1) *(prerelease)* | [Download DMG](https://github.com/SueBwj/MattePulp/releases/download/v0.1.1-macos.1/matte-pulp-v0.1.1-macos.1-arm64.dmg) |
 
-> **Note:** Prebuilt packages may lag behind `main` (build from source for the latest features such as tones, scheduling, and the macOS intensity slider). macOS builds are ad-hoc signed and not notarized.
+> **Note:** Prebuilt packages may lag behind `main` (build from source for the latest features such as tones, scheduling, and the macOS intensity slider). The macOS prerelease linked above is ad-hoc signed and not notarized.
 
 - **Linux (experimental)** requires a composited desktop. Follow the [source build instructions](#building-from-source).
 
 ### Chrome extension
 
-The source build offers eight textures and 15% to 30% intensity on the current page. Version 0.1.3 and the 0.1.4 candidate only toggle Classic Matte. See the [privacy policy](PRIVACY.md).
-
-On the [Releases page](https://github.com/SueBwj/MattePulp/releases), find `chrome-extension-v0.1.4` and select `MattePulp-Chrome-v0.1.4.zip` under Assets, not `Source code (zip)`. If that asset is not listed yet, it is not available to download from this page. Extract the ZIP before loading it in Chrome; see the [installation guide](extension/README.md).
+Public preview: [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/releases/download/chrome-extension-v0.1.5/matte-pulp-chrome-v0.1.5.zip). The eight-language 0.1.6 candidate is local only. Run `python3 extension/package_upload.py WORKTREE` at the repository root to create `matte-pulp-chrome-v0.1.6.zip`. Extract either ZIP, enable Developer mode at `chrome://extensions`, choose **Load unpacked** and select the folder containing `manifest.json`. See the [installation guide](extension/README.md). See the [privacy policy](PRIVACY.md).
 
 ## Offline paper studio
 

@@ -1,0 +1,80 @@
+{
+  "documentLanguage": {
+    "message": "zh-CN"
+  },
+  "name": {
+    "message": "MattePulp 网页纸层"
+  },
+  "description": {
+    "message": "打开面板切换当前网页的纸纹并调整强度。"
+  },
+  "texture": {
+    "message": "纸张纹理"
+  },
+  "intensity": {
+    "message": "强度"
+  },
+  "retry": {
+    "message": "重试"
+  },
+  "loading": {
+    "message": "读取中"
+  },
+  "unavailable": {
+    "message": "不可用"
+  },
+  "on": {
+    "message": "已开启"
+  },
+  "off": {
+    "message": "未开启"
+  },
+  "enable": {
+    "message": "开启纸层"
+  },
+  "disable": {
+    "message": "关闭纸层"
+  },
+  "blocked": {
+    "message": "无法在此网页显示纸层"
+  },
+  "saveFailed": {
+    "message": "未能保存偏好，已恢复原状态"
+  },
+  "applyFailed": {
+    "message": "未能更新当前网页纸层"
+  },
+  "loadFailed": {
+    "message": "未能读取已存偏好，已使用默认设置"
+  },
+  "shown": {
+    "message": "已显示当前页纸层。"
+  },
+  "closed": {
+    "message": "已关闭当前页纸层。"
+  },
+  "ClassicMatte": {
+    "message": "经典哑光"
+  },
+  "WhisperWeave": {
+    "message": "织物纹理"
+  },
+  "Parchment": {
+    "message": "羊皮纸"
+  },
+  "VellumMist": {
+    "message": "薄纱雾面"
+  },
+  "RicePaper": {
+    "message": "云纤宣纸"
+  },
+  "CottonRag": {
+    "message": "冷压棉纸"
+  },
+  "BambooLaid": {
+    "message": "竹帘纹纸"
+  },
+  "Mulberry": {
+    "message": "桑皮纸"
+  }
+}

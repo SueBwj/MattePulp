@@ -12,9 +12,9 @@ import {
 } from './overlay.js';
 
 const TITLE_DEFAULT = 'MattePulp';
-const TITLE_SHOWN = '已显示当前页纸层。';
-const TITLE_CLOSED = '已关闭当前页纸层。';
-const TITLE_UNAVAILABLE = '无法在此网页显示纸层。';
+const TITLE_SHOWN = chrome.i18n.getMessage('shown');
+const TITLE_CLOSED = chrome.i18n.getMessage('closed');
+const TITLE_UNAVAILABLE = chrome.i18n.getMessage('blocked');
 
 let nextAction = 0;
 const latest = new Map();

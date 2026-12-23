@@ -1,0 +1,80 @@
+{
+  "documentLanguage": {
+    "message": "fr"
+  },
+  "name": {
+    "message": "MattePulp - Texture papier"
+  },
+  "description": {
+    "message": "Activez ou désactivez la texture du papier sur cette page et réglez son intensité."
+  },
+  "texture": {
+    "message": "Texture du papier"
+  },
+  "intensity": {
+    "message": "Intensité"
+  },
+  "retry": {
+    "message": "Réessayer"
+  },
+  "loading": {
+    "message": "Chargement"
+  },
+  "unavailable": {
+    "message": "Indisponible"
+  },
+  "on": {
+    "message": "Activé"
+  },
+  "off": {
+    "message": "Désactivé"
+  },
+  "enable": {
+    "message": "Activer le filtre papier"
+  },
+  "disable": {
+    "message": "Désactiver le filtre papier"
+  },
+  "blocked": {
+    "message": "Filtre papier indisponible sur cette page."
+  },
+  "saveFailed": {
+    "message": "Échec de l’enregistrement. Réglages précédents restaurés."
+  },
+  "applyFailed": {
+    "message": "Impossible de mettre à jour le filtre papier."
+  },
+  "loadFailed": {
+    "message": "Réglages illisibles. Valeurs par défaut utilisées."
+  },
+  "shown": {
+    "message": "Filtre papier activé sur cette page."
+  },
+  "closed": {
+    "message": "Filtre papier désactivé sur cette page."
+  },
+  "ClassicMatte": {
+    "message": "Mat classique"
+  },
+  "WhisperWeave": {
+    "message": "Tissage"
+  },
+  "Parchment": {
+    "message": "Parchemin"
+  },
+  "VellumMist": {
+    "message": "Vélin"
+  },
+  "RicePaper": {
+    "message": "Papier de riz"
+  },
+  "CottonRag": {
+    "message": "Coton"
+  },
+  "BambooLaid": {
+    "message": "Bambou"
+  },
+  "Mulberry": {
+    "message": "Mûrier"
+  }
+}

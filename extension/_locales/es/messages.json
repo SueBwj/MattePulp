@@ -1,0 +1,80 @@
+{
+  "documentLanguage": {
+    "message": "es"
+  },
+  "name": {
+    "message": "MattePulp - Textura de papel"
+  },
+  "description": {
+    "message": "Activa o desactiva la textura de papel en esta página y ajusta su intensidad."
+  },
+  "texture": {
+    "message": "Textura de papel"
+  },
+  "intensity": {
+    "message": "Intensidad"
+  },
+  "retry": {
+    "message": "Reintentar"
+  },
+  "loading": {
+    "message": "Cargando"
+  },
+  "unavailable": {
+    "message": "No disponible"
+  },
+  "on": {
+    "message": "Activada"
+  },
+  "off": {
+    "message": "Desactivada"
+  },
+  "enable": {
+    "message": "Activar textura de papel"
+  },
+  "disable": {
+    "message": "Desactivar textura de papel"
+  },
+  "blocked": {
+    "message": "La textura de papel no está disponible en esta página."
+  },
+  "saveFailed": {
+    "message": "No se pudo guardar. Se restauraron los ajustes anteriores."
+  },
+  "applyFailed": {
+    "message": "No se pudo actualizar la textura de papel."
+  },
+  "loadFailed": {
+    "message": "No se pudieron cargar los ajustes. Se usarán los valores predeterminados."
+  },
+  "shown": {
+    "message": "Textura de papel activada en esta página."
+  },
+  "closed": {
+    "message": "Textura de papel desactivada en esta página."
+  },
+  "ClassicMatte": {
+    "message": "Mate clásico"
+  },
+  "WhisperWeave": {
+    "message": "Tejido"
+  },
+  "Parchment": {
+    "message": "Pergamino"
+  },
+  "VellumMist": {
+    "message": "Vitela"
+  },
+  "RicePaper": {
+    "message": "Papel de arroz"
+  },
+  "CottonRag": {
+    "message": "Algodón"
+  },
+  "BambooLaid": {
+    "message": "Bambú"
+  },
+  "Mulberry": {
+    "message": "Morera"
+  }
+}

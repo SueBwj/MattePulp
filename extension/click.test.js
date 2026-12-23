@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   applyOverlay,
@@ -14,6 +15,34 @@ import {
   normalizePreferences,
 } from './textures.js';
 import {initPopup} from './popup.js';
+
+function catalog(locale) {
+  return JSON.parse(readFileSync(new URL(`./_locales/${locale}/messages.json`, import.meta.url)));
+}
+const chinese = catalog('zh_CN');
+const i18n = {getMessage: key => key === '@@ui_locale' ? 'zh_CN' : chinese[key].message};
+
+test('All Chrome locales render the popup in the browser language', async () => {
+  for (const locale of ['en', 'zh_CN', 'zh_TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
+    const resolved = locale === 'ru' ? 'en' : locale;
+    const messages = catalog(resolved);
+    const dom = popupDomHarness();
+    const controller = initPopup(dom.root, {
+      i18n: {getMessage: key => key === '@@ui_locale' ? locale : messages[key].message},
+      tabs: {query: async () => []},
+    });
+    assert.equal(dom.statusPill.textContent, messages.loading.message);
+    await controller.ready;
+    assert.equal(dom.root.documentElement.lang, resolved.replace('_', '-'));
+    assert.equal(dom.root.getElementById('texture-label').textContent, messages.texture.message);
+    assert.equal(dom.toggleBtn.textContent, messages.enable.message);
+    assert.equal(dom.noticeText.textContent, messages.blocked.message);
+    assert.deepEqual(Object.keys(messages).sort(), Object.keys(chinese).sort());
+    for (const key of [...Object.keys(messages), ...TEXTURES.map(item => item.id)]) {
+      assert.ok(messages[key].message.trim(), locale + ': ' + key);
+    }
+  }
+});
 
 const classicPng = TEXTURE_BY_ID.get('ClassicMatte').png;
 const weavePng = TEXTURE_BY_ID.get('WhisperWeave').png;
@@ -161,6 +190,8 @@ function popupDomHarness() {
     attrs: {'aria-pressed': 'false'},
   }));
   const byId = new Map([
+    ['texture-label', makeFakeElement('span')],
+    ['intensity-label', makeFakeElement('label')],
     ['status-pill', statusPill],
     ['notice', notice],
     ['notice-text', noticeText],
@@ -170,6 +201,7 @@ function popupDomHarness() {
     ['toggle-btn', toggleBtn],
   ]);
   const root = {
+    documentElement: {},
     getElementById: id => byId.get(id) ?? null,
     querySelectorAll: selector => (selector === '.texture-card' ? textureButtons : []),
     querySelector: () => null,
@@ -189,6 +221,7 @@ function installChromeProxy(t, impl) {
     else globalThis.chrome = saved;
   });
   globalThis.chrome = new Proxy({
+    i18n,
     runtime: {
       onMessage: {
         addListener(fn) { chromeHooks.handler = fn; },
@@ -632,6 +665,7 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
     },
   });
   const fakeChrome = new Proxy({
+    i18n,
     tabs: {
       query: async query => {
         assert.deepEqual(query, {active: true, currentWindow: true});
@@ -706,6 +740,7 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
 test('Approved popup UI: restricted page disables controls and shows honest notice', async t => {
   const dom = popupDomHarness();
   const fakeChrome = {
+    i18n,
     tabs: {query: async () => [{id: 12}]},
     runtime: {
       sendMessage: async () => ({

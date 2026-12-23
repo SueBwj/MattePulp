@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "MattePulp 网页纸层",
-  "version": "0.1.5",
-  "description": "打开面板切换当前网页的纸纹并调整强度。",
+  "name": "__MSG_name__",
+  "version": "0.1.6",
+  "description": "__MSG_description__",
   "icons": {
     "128": "icon-128.png"
   },
@@ -19,5 +19,6 @@
     "default_title": "MattePulp",
     "default_popup": "popup.html"
   },
-  "minimum_chrome_version": "106"
+  "minimum_chrome_version": "106",
+  "default_locale": "en"
 }
