@@ -191,6 +191,35 @@ fn draft_restores_only_this_paper_and_keeps_custom_on_restart() {
 }
 
 #[test]
+fn draft_preserves_unedited_number_tokens_and_unknown_fields() {
+    use finish::Draft;
+    use sue_paper::finish::Appearance;
+
+    // Without arbitrary_precision on non-Windows CI this rounds to 115.0,
+    // which still serializes differently from the slider's integer 115.
+    let mut papers: serde_json::Value = serde_json::from_str(
+        r#"{
+        "ClassicMatte": {"preset":"custom","custom":[115.000000000000000001,90,88,24,30,8]},
+        "RicePaper": {"preset":"future","extra":true}
+    }"#,
+    )
+    .unwrap();
+    let mut expected = papers.clone();
+    let map = papers.as_object_mut().unwrap();
+    let mut draft = Draft::read(map);
+    draft.0[0].appearance = Appearance::Dark;
+    draft.0[4].appearance = Appearance::Light;
+    draft.store(map);
+    expected["ClassicMatte"]["appearance"] = "dark".into();
+    expected["RicePaper"]["appearance"] = "light".into();
+    assert_eq!(serde_json::to_string(&map).unwrap(), expected.to_string());
+    draft.adjust(0, 1, 95);
+    draft.store(map);
+    expected["ClassicMatte"]["custom"][1] = 95.into();
+    assert_eq!(serde_json::to_string(&map).unwrap(), expected.to_string());
+}
+
+#[test]
 fn only_confirmed_custom_controls_survive_reopening_each_paper() {
     use finish::Draft;
     use serde_json::json;

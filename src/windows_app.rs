@@ -110,8 +110,8 @@ fn settings_notice(language: locale::Language, zh: &str, en: &str) {
 
 pub(crate) fn recovery_notice(language: locale::Language, path: &std::path::Path) {
     settings_notice(language,
-        &format!("设置文件发生冲突。请在重启前检查当前设置和保留的原文件。\n{}", path.display()),
-        &format!("Settings conflict. Check the current settings and the preserved original before restarting.\n{}", path.display()));
+        &format!("设置文件发生冲突，无法自动恢复。请在重启前对比当前设置与以下路径中的原文件。\n{}", path.display()),
+        &format!("Settings conflict. Automatic recovery failed. Before restarting, compare your current settings with the original at the following path.\n{}", path.display()));
 }
 
 fn reload_notice(language: locale::Language) {
@@ -802,6 +802,64 @@ pub(crate) fn run() -> windows::core::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_saves_only_edited_finish_values_across_restarts() {
+        use std::fs;
+        use sue_paper::finish::{Appearance, Preset};
+
+        const INITIAL: &str = r#"{"paperFinishes":{
+            "ClassicMatte":{"preset":"custom","custom":[115.000000000000000001,90,88,24,30,8],"future":1.000000000000000001},
+            "RicePaper":{"preset":"fine","future":0.123456789123456789}
+        }}"#;
+        let dir = settings::settings_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, INITIAL).unwrap();
+        let reopen = || {
+            let (settings, repaired) = Settings::load().unwrap();
+            assert!(!repaired);
+            let draft = Paper::from(&settings);
+            APP.with(|app| app.borrow_mut().settings = settings);
+            draft
+        };
+        let save = |draft| {
+            preview_paper(Some(draft));
+            assert!(commit_paper(Some(draft)).unwrap());
+            reopen()
+        };
+        let mut draft = reopen();
+        draft.finishes.adjust(0, 0, 155);
+        preview_paper(Some(draft));
+        assert!(!commit_paper(None).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), INITIAL);
+        draft = reopen();
+        let mut expected = Settings::load().unwrap().0.paper_finishes;
+        for mode in [Appearance::Dark, Appearance::Light] {
+            draft.finishes.0[0].appearance = mode;
+            draft = save(draft);
+            expected["ClassicMatte"]["appearance"] = serde_json::json!(mode);
+            assert_eq!(Settings::load().unwrap().0.paper_finishes, expected);
+        }
+        draft.finishes.adjust(0, 0, 155);
+        draft.finishes.choose(0, Preset::Fine);
+        draft = save(draft);
+        draft.finishes.choose(0, Preset::Custom);
+        assert_eq!(draft.finish().controls()[0], 115);
+        draft.finishes.adjust(0, 1, 95);
+        draft = save(draft);
+        expected["ClassicMatte"]["custom"][1] = 95.into();
+        assert_eq!(Settings::load().unwrap().0.paper_finishes, expected);
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("115.000000000000000001"));
+        draft.finishes.adjust(0, 0, 155);
+        draft = save(draft);
+        expected["ClassicMatte"]["custom"][0] = 155.into();
+        assert_eq!(draft.finish().controls()[0], 155);
+        assert_eq!(Settings::load().unwrap().0.paper_finishes, expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn finish_and_zero_strength_roll_back_together_on_conflict_then_retry() {
