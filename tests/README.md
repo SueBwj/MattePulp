@@ -12,7 +12,7 @@ npm --prefix extension test
 node studio/build.mjs
 ```
 
-The Linux archive contains a Python/GTK launcher and little-endian BGRA assets. The archive test builds on Linux and macOS. It seeds a reused output directory with unrelated files, checks they stay out of the archive, and verifies the launcher, license, icon and all 24 tiles. On Windows replace the Linux archive test with `cargo run --release --locked --bin export_textures -- target/linux/Textures --base-tones`. On non-Windows systems Cargo omits the Win32 backend and process tests. A Windows target check on a Mac does not launch Windows.
+The Linux archive contains a Python/GTK launcher, the native Rust finish library and little-endian BGRA assets. Build on the target Linux architecture. On macOS the archive test produces a Darwin-only test fixture with a dylib. It seeds a reused output directory with unrelated files, checks they stay out of the archive, and checks the native export and verifies the launcher, license, icon and all 24 tiles. On Windows replace the Linux archive test with `cargo run --release --locked --bin export_textures -- target/linux/Textures --base-tones`. On non-Windows systems Cargo omits the Win32 backend and process tests. A Windows target check on a Mac does not launch Windows.
 
 | Surface | Additional verification |
 | --- | --- |

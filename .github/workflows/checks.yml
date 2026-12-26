@@ -37,6 +37,10 @@ jobs:
         run: |
           cargo run --release --locked --bin export_textures -- target/linux/Textures --base-tones
           node --test tests/paper.test.mjs
+          cargo run --release --locked --example finish_tiles
+          node --test tests/finish.test.mjs
+        env:
+          MATTEPULP_NATIVE_TILES: '1'
       - run: npm --prefix extension test
       - run: node studio/build.mjs
       - name: Verify offline studio and packaged extension in isolated Chrome

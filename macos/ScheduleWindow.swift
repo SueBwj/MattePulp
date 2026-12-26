@@ -203,32 +203,9 @@ final class ScheduleWindow: NSWindowController {
 
   func refresh(
     _ result: MatteScheduleEvaluation, settings: ScheduleSettings, now: Date, zone: TimeZone,
-    manual: Bool, snoozed: Bool, excluded: Bool
+    manual: Bool, state: Visibility.State
   ) {
-    let current: String
-    if !manual {
-      current = language.text(
-        "手动关闭", "Manually disabled", hant: "手動關閉", ja: "手動でオフ", ko: "수동으로 끔",
-        es: "Desactivado manualmente", fr: "Désactivation manuelle", de: "Manuell deaktiviert")
-    } else if snoozed {
-      current = language.text(
-        "打盹中", "Snoozed", hant: "暫停中", ja: "一時停止中", ko: "일시 정지됨", es: "En pausa", fr: "En pause",
-        de: "Pausiert")
-    } else if excluded {
-      current = language.text(
-        "前台应用已排除", "Frontmost app is excluded", hant: "已排除前景應用程式", ja: "最前面のアプリは対象外",
-        ko: "현재 앱 제외됨", es: "App activa excluida", fr: "App active exclue",
-        de: "Aktive App ausgeschlossen")
-    } else {
-      current =
-        result.visible != 0
-        ? language.text(
-          "覆盖已开启", "Coverage on", hant: "紙紋已開啟", ja: "有効", ko: "켜짐", es: "Capa activa",
-          fr: "Filtre actif", de: "Filter aktiv")
-        : language.text(
-          "覆盖已关闭", "Coverage off", hant: "紙紋已關閉", ja: "無効", ko: "꺼짐", es: "Capa inactiva",
-          fr: "Filtre inactif", de: "Filter aus")
-    }
+    let current = language.visibilityTitle(state)
     let solar: String
     if result.sunset == MATTE_RULE_UNAVAILABLE {
       if settings.blankLocation {

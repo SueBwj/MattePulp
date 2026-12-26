@@ -76,5 +76,83 @@
   },
   "Mulberry": {
     "message": "桑皮紙"
+  },
+  "tone": {
+    "message": "色調"
+  },
+  "Original": {
+    "message": "原色"
+  },
+  "LightWarm": {
+    "message": "淺暖"
+  },
+  "WarmPaper": {
+    "message": "暖紙"
+  },
+  "finishLabel": {
+    "message": "質感"
+  },
+  "finish_original": {
+    "message": "原版"
+  },
+  "finish_adaptive": {
+    "message": "明暗調適"
+  },
+  "finish_fine": {
+    "message": "細緻低雜訊"
+  },
+  "finish_coarse": {
+    "message": "粗顆粒"
+  },
+  "finish_fiber": {
+    "message": "自然長纖"
+  },
+  "finish_custom": {
+    "message": "自訂"
+  },
+  "advanced": {
+    "message": "進階調整"
+  },
+  "backgroundLabel": {
+    "message": "底色"
+  },
+  "finish_auto": {
+    "message": "自動"
+  },
+  "finish_light": {
+    "message": "淺底"
+  },
+  "finish_dark": {
+    "message": "深底"
+  },
+  "finish_scale": {
+    "message": "紋理比例"
+  },
+  "finish_contrast": {
+    "message": "顆粒對比"
+  },
+  "finish_base": {
+    "message": "紙底濃度"
+  },
+  "finish_fibers": {
+    "message": "纖維密度"
+  },
+  "finish_adapt": {
+    "message": "明暗調適"
+  },
+  "finish_soften": {
+    "message": "顆粒柔化"
+  },
+  "resetFinish": {
+    "message": "還原原版"
+  },
+  "cancelFinish": {
+    "message": "取消"
+  },
+  "saveFinish": {
+    "message": "儲存"
+  },
+  "finishSaved": {
+    "message": "已儲存"
   }
 }

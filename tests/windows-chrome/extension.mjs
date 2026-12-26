@@ -272,6 +272,7 @@ async function popupState(popup) {
   return evalIn(popup, `({
     statusState: document.getElementById('status-pill').dataset.state,
     statusText: document.getElementById('status-pill').textContent,
+    tone: document.querySelector('[data-tone][aria-pressed=true]')?.dataset.tone,
     selectedTexture: document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture ?? null,
     intensity: Number(document.getElementById('intensity-slider').value),
     intensityText: document.getElementById('intensity-value').textContent,
@@ -298,7 +299,7 @@ async function clickInPopup(popup, selector) {
   await popup.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount: 1});
 }
 
-async function dragSlider(popup, fraction) {
+async function dragSlider(popup, fraction, release = true) {
   const rect = await evalIn(popup, `(() => {
     const el = document.getElementById('intensity-slider');
     const r = el.getBoundingClientRect();
@@ -318,14 +319,17 @@ async function dragSlider(popup, fraction) {
     await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y: rect.y, button: 'left', buttons: 1});
     await new Promise(resolveStep => setTimeout(resolveStep, 25));
   }
+  if (!release) return rect;
   await popup.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: rect.endX, y: rect.y, button: 'left', clickCount: 1});
 }
 
 async function waitPopupCondition(popup, predicateExpr, label) {
   return within(evalIn(popup, `new Promise((resolve, reject) => {
     const end = Date.now() + 10000;
-    const check = () => {
-      const val = (${predicateExpr});
+    const check = async () => {
+      let val;
+      try { val = await (${predicateExpr}); }
+      catch (error) { reject(error); return; }
       if (val) return resolve(val);
       if (Date.now() > end) return reject(new Error(${JSON.stringify(label)} + ' failed'));
       setTimeout(check, 25);
@@ -386,7 +390,10 @@ async function checkPaperGrid(popup) {
       for (const scale of [1, 1.25, 2]) {
         document.body.style.zoom = scale;
         for (const texts of [originals, names]) {
-          labels.forEach((label, i) => { label.textContent = texts[i]; });
+          labels.forEach((label, i) => {
+            label.style.fontFamily = texts === names ? 'Verdana, system-ui' : '';
+            label.textContent = texts[i];
+          });
           cards.forEach((card, i) => {
             const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
             const box = card.getBoundingClientRect();
@@ -413,7 +420,7 @@ async function checkPaperGrid(popup) {
     }
     document.body.style.zoom = '';
     document.body.style.width = '';
-    labels.forEach((label, i) => { label.textContent = originals[i]; });
+    labels.forEach((label, i) => { label.style.fontFamily = ''; label.textContent = originals[i]; });
     return errors;
   })()`);
   assert.deepEqual(layout, [], 'Paper names fit without broken words at 320/400px and 100%, 125%, 200% zoom');
@@ -423,10 +430,13 @@ async function checkPaperGrid(popup) {
   assert(Math.abs(size.width - 400) <= 1 && size.height <= 600, JSON.stringify(size));
   const {nodes} = await popup.call('Accessibility.getFullAXTree');
   const buttons = nodes.filter(node => node.role.value === 'button' && node.properties?.some(p => p.name === 'pressed'));
-  assert.deepEqual(buttons.map(node => node.name.value),
-    await evalIn(popup, `[...document.querySelectorAll('.texture-card')].map(card => chrome.i18n.getMessage(card.dataset.texture))`));
-  assert.deepEqual(buttons.map(node => node.properties.find(p => p.name === 'pressed').value.value),
-    ['true', ...Array(7).fill('false')]);
+  // The accessibility tree lists nodes by depth, independent of keyboard order.
+  const accessible = buttons.map(node => [node.name.value, node.properties.find(p => p.name === 'pressed').value.value]);
+  const expected = await evalIn(popup, `[...document.querySelectorAll('.texture-card,[data-tone]')].map(card => {
+    const key = card.dataset.texture || card.dataset.tone;
+    return [chrome.i18n.getMessage(key), String(key === 'ClassicMatte' || key === 'Original')];
+  })`);
+  assert.deepEqual(accessible.sort(), expected.sort());
   console.log('Paper grid pixels and layout passed', size);
 }
 
@@ -584,6 +594,7 @@ async function cspFixture(strict, extensionId, worker) {
   }
 }
 
+let studioPixels;
 async function checkStudioPixels(page) {
   const {strengths, tones, hidden, restored} = await evalIn(page, `(() => {
     const canvas = document.querySelector('#paper');
@@ -608,10 +619,11 @@ async function checkStudioPixels(page) {
     }
     const tones = ['Original', 'LightWarm', 'WarmPaper'].map(value => {
       document.querySelector('#tone [value=' + value + ']').click();
-      return sample();
+      return {...sample(), pixels: [...context.getImageData(0, 0, 64, 64).data]};
     });
     return {strengths, tones, hidden, restored: !canvas.hidden && canvas.style.clipPath === 'none'};
   })()`);
+  studioPixels = tones.map(t => Buffer.from(t.pixels));
   assert(hidden && restored, 'Changing strength must leave original-only mode');
   assert.equal(strengths[0], 0, 'Zero strength must fully clear the paper');
   // Canvas rounds each pixel to an 8-bit alpha channel. One UI step is 0.765 alpha units.
@@ -624,6 +636,17 @@ async function checkStudioPixels(page) {
   assert(tones.every(({alpha}) => alpha === strengths.at(-1)), 'Changing tone must preserve opacity');
   assert(tones[0].warmth < tones[1].warmth && tones[1].warmth < tones[2].warmth,
     'Each warmer tone must increase red relative to blue');
+}
+
+async function readDownload(file) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return JSON.parse(await readFile(file, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT' || attempt >= 200) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
 }
 
 async function checkStudioSettings(page) {
@@ -675,20 +698,11 @@ async function checkStudioSettings(page) {
   await browser.call('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath});
   try {
     await evalIn(page, "document.querySelector('#save').click()");
-    const output = join(downloadPath, 'settings.json');
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const exported = await readFile(output, 'utf8');
-        assert.deepEqual(JSON.parse(exported), {...original, ...edited});
-        await evalIn(page, "document.querySelector('#reset').click()");
-        await load(exported);
-        assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 5, edited]);
-        break;
-      } catch (error) {
-        if (error.code !== 'ENOENT' || attempt >= 200) throw error;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-    }
+    const exported = await readDownload(join(downloadPath, 'settings.json'));
+    assert.deepEqual(exported, {...original, ...edited});
+    await evalIn(page, "document.querySelector('#reset').click()");
+    await load(JSON.stringify(exported));
+    assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 5, edited]);
   } finally {
     await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
   }
@@ -696,7 +710,903 @@ async function checkStudioSettings(page) {
   await evalIn(page, "document.querySelector('#reset').click()");
   assert.deepEqual(await state(), ['ClassicMatte', 'Original', 67,
     {texture:'ClassicMatte', tone:'Original', intensity:20}]);
+  await load(JSON.stringify(other));
+  assert(await evalIn(page, "document.querySelector('#save').disabled"));
+  await load(JSON.stringify(original));
+  assert(await evalIn(page, "!document.querySelector('#save').disabled"));
+  const desktop = {...original, intensity:20, paperFinishes:{
+    RicePaper:{preset:'fiber', appearance:'dark', futureKey:2},
+    FuturePaper:{preset:'future'}, BambooLaid:{preset:'coarse', appearance:'light'},
+  }};
+  await load(JSON.stringify(desktop));
+  assert.equal(await evalIn(page, "document.querySelector('#finish').value"), 'fiber');
+  const edit = async (id, value, event = 'change') => evalIn(page, `(() => {
+    const input = document.getElementById('${id}');
+    input.value = '${value}';
+    input.dispatchEvent(new Event('${event}'));
+    return new Promise(resolve => requestAnimationFrame(() => resolve(true)));
+  })()`);
+  const pixels = () => evalIn(page, "document.querySelector('#paper').getContext('2d').getImageData(0,0,16,16).data.join(',')");
+  const before = await pixels();
+  await edit('finish', 'adaptive');
+  await edit('appearance', 'auto');
+  const light = await pixels();
+  assert.notEqual(light, before);
+  await evalIn(page, "document.querySelector('#dark').click()");
+  assert.notEqual(await pixels(), light);
+  await edit('appearance', 'light');
+  assert.equal(await pixels(), light);
+  await evalIn(page, "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+  assert.equal(await pixels(), before);
+  await evalIn(page, "document.querySelector('#finish-details').open = true");
+  const custom = [123, 130, 74, 40, 25, 55];
+  for (const [i,key] of ['scale','contrast','base','fibers','adapt','soften'].entries()) {
+    await edit('finish-' + key, custom[i], 'input');
+  }
+  await evalIn(page, "document.querySelector('#finish-save').click()");
+  const saved = (await state())[3];
+  assert.deepEqual(saved.paperFinishes.RicePaper, {preset:'custom', appearance:'dark', custom});
+  assert.equal(saved.intensity, 20);
+  await edit('finish', 'fine');
+  await evalIn(page, `Storage.prototype.oldSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw Error('quota'); };
+    document.querySelector('#finish-save').click();
+    Storage.prototype.setItem = Storage.prototype.oldSet;`);
+  assert.equal(await evalIn(page, "document.querySelector('#finish-status').dataset.error"), 'true');
+  assert.deepEqual((await state())[3], saved);
+  await evalIn(page, "document.querySelector('#finish-reset').click(); document.querySelector('#finish-save').click()");
+  const reset = (await state())[3];
+  assert.deepEqual(reset, {...saved, paperFinishes:{...saved.paperFinishes,
+    RicePaper:{preset:'original', appearance:'auto', custom}}});
+  const finishesPath = await mkdtemp(join(profile, 'finishes-'));
+  await browser.call('Browser.setDownloadBehavior', {behavior:'allow', downloadPath:finishesPath});
+  try {
+    await evalIn(page, "document.querySelector('#preset').click()");
+    const preset = await readDownload(join(finishesPath, 'matte-pulp-appearance.json'));
+    assert.deepEqual(preset, reset);
+    await load(JSON.stringify(preset));
+    await evalIn(page, "document.querySelector('#save').click()");
+    const full = await readDownload(join(finishesPath, 'settings.json'));
+    assert.deepEqual(full, {...desktop, tone:'Original', paperFinishes:{...desktop.paperFinishes,
+      RicePaper:{...reset.paperFinishes.RicePaper, futureKey:2}}});
+  } finally {
+    await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
+  }
+  await evalIn(page, "document.querySelector('#finish-details').open = false");
+  await load(JSON.stringify(original));
+  console.log('Studio finish preview, cancellation, precision, failure, reset and both exports passed.');
   console.log('Studio settings import, invalid-file rollback, local storage, download and reset passed.');
+}
+
+async function checkNavigationRaces(extensionId, page, background) {
+  const tabId = await background('chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.id)');
+  const key = 'active-tab-' + tabId;
+  const session = () => background(`chrome.storage.session.get('${key}').then(data => data['${key}'] ?? null)`);
+  const reload = async () => {
+    const loaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(loaded, 'Navigation race reload');
+  };
+  async function delayRestore() {
+    await background(`(() => {
+      const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+      const started = Promise.withResolvers(), release = Promise.withResolvers(), done = Promise.withResolvers();
+      globalThis.restoreGate = {started:started.promise, release:release.resolve, deny:release.reject, done:done.promise};
+      chrome.scripting.executeScript = async request => {
+        if (request.target.tabId !== ${tabId} || request.func.name !== 'applyOverlay') return execute(request);
+        chrome.scripting.executeScript = execute;
+        started.resolve(request.args[0]);
+        await release.promise;
+        const result = await execute(request);
+        done.resolve(result[0]?.result);
+        return result;
+      };
+    })()`);
+    await reload();
+    return within(background('restoreGate.started'), 'Automatic injection');
+  }
+
+  await background("chrome.storage.local.set({texture:'Parchment',intensity:20.2,tone:'Original'})");
+  const popup = await trackedPopup(extensionId);
+  const toggle = async () => {
+    await clickInPopup(popup, '#toggle-btn');
+    assert.equal(await evalIn(popup, 'lastResponse.then(response => response.ok)'), true);
+  };
+  await toggle();
+  await background("chrome.storage.local.set({texture:'ClassicMatte',intensity:15})");
+  assert.equal(await delayRestore(), 'Parchment');
+  await toggle();
+  assert.equal((await popupState(popup)).statusState, 'off');
+  await toggle();
+  const late = await within(background('restoreGate.release(); restoreGate.done'), 'Late injection');
+  assert.equal(late.status, 'cancelled');
+  assert.equal(await evalIn(page, overlay), true);
+  const open = await popupState(popup);
+  await closePopup(extensionId, popup);
+  const reopened = await openPopup(extensionId);
+  const live = await popupState(reopened);
+  await closePopup(extensionId, reopened);
+  const saved = await session();
+  for (const ui of [open, live]) {
+    assert.deepEqual([ui.statusState, ui.selectedTexture, ui.intensity], ['on', 'ClassicMatte', 50]);
+  }
+  assert.deepEqual(saved, {texture:'ClassicMatte', intensity:15, tone:'Original'});
+  assert.deepEqual(await background('chrome.storage.local.get(null)'), saved);
+  console.log('Late restore cancelled. Popup, reopened popup and storage agree:', saved);
+
+  await background(`(() => {
+    const local = chrome.storage.local, get = local.get.bind(local);
+    globalThis.markerRead = new Promise(resolve => {
+      local.get = async key => {
+        if (key !== 'revoked-tab-${tabId}') return get(key);
+        local.get = get;
+        resolve();
+        throw Error('Injected marker read failure');
+      };
+    });
+  })()`);
+  await reload();
+  await within(background('markerRead'), 'Failed marker read');
+  assert.equal(await evalIn(page, overlay), false);
+  await reload();
+  const retained = await session();
+  assert.deepEqual(retained, saved);
+  await waitOverlayState(page, true);
+  console.log('Session after transient marker read failure:', retained);
+
+  assert.equal(await delayRestore(), 'ClassicMatte');
+  await background(`(() => {
+    restoreGate.cleared = new Promise(resolve => {
+      const onChange = changes => {
+        if (!changes['${key}']) return;
+        chrome.storage.session.onChanged.removeListener(onChange);
+        resolve();
+      };
+      chrome.storage.session.onChanged.addListener(onChange);
+    });
+    const listener = (id, change) => {
+      if (id !== ${tabId} || change.status !== 'loading') return;
+      chrome.tabs.onUpdated.removeListener(listener);
+      restoreGate.deny(Error('Injected access denial'));
+    };
+    chrome.tabs.onUpdated.addListener(listener);
+  })()`);
+  await reload();
+  await within(background('restoreGate.cleared'), 'Clear denied session');
+  assert.equal(await session(), null);
+  assert.equal(await evalIn(page, overlay), false);
+  console.log('Denial during loading cleared the old session and left the page off.');
+  await background("chrome.storage.local.set({texture:'ClassicMatte',intensity:20,tone:'LightWarm'})");
+}
+
+async function checkCancellation(extensionId, url, worker) {
+  const {page, id} = await pageFor(url);
+  await browser.call('Target.activateTarget', {targetId:id});
+  // Wait for the worker to handle a message before instrumenting its storage API.
+  await closePopup(extensionId, await openPopup(extensionId));
+  const sw = await extensionWorker(extensionId);
+  const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+  const background = expression => browser.call('Runtime.evaluate',
+    {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+  try {
+    await background(`(async () => {
+      const local = chrome.storage.local;
+      await local.set({texture:'Parchment', intensity:20.2, tone:'WarmPaper', future:{keep:true}});
+      const get = local.get.bind(local);
+      local.get = keys => {
+        local.get = get;
+        return Promise.reject(Error('Injected preference read failure'));
+      };
+    })()`);
+    const recovery = await trackedPopup(extensionId);
+    assert.equal((await popupState(recovery)).noticeHidden, false);
+    await clickInPopup(recovery, '[data-tone=LightWarm]');
+    assert.equal(await evalIn(recovery, 'window.lastResponse.then(response => response.ok)'), true);
+    assert.deepEqual(await readStorage(worker),
+      {texture:'Parchment', intensity:20.2, tone:'LightWarm', future:{keep:true}});
+    assert.equal((await popupState(recovery)).selectedTexture, 'Parchment');
+    await waitOverlayState(page, true);
+    await clickInPopup(recovery, '#toggle-btn');
+    await evalIn(recovery, 'window.lastResponse');
+    await waitOverlayState(page, false);
+    await closePopup(extensionId, recovery);
+    await background("chrome.storage.local.remove(['tone','future'])");
+    await background("chrome.storage.local.set({texture:'ClassicMatte',intensity:20})");
+    console.log('Tone-only edit recovered Parchment at 20.2 after a failed preference read.');
+    const popup = await openPopup(extensionId);
+    await background(`(() => {
+      const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+      const ready = Promise.withResolvers(), release = Promise.withResolvers();
+      globalThis.inspectStarted = ready.promise;
+      globalThis.releaseInspect = release.resolve;
+      chrome.scripting.executeScript = async request => {
+        if (request.func.name !== 'inspectOverlay') return execute(request);
+        chrome.scripting.executeScript = execute;
+        const live = await execute(request);
+        ready.resolve();
+        await release.promise;
+        return live;
+      };
+    })()`);
+    await evalIn(popup, `(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = msg => globalThis[msg.type === 'close' ? 'closeResult' : msg.type] = send(msg);
+      const slider = document.querySelector('#intensity-slider');
+      slider.dispatchEvent(new PointerEvent('pointerdown'));
+      slider.value = 80;
+      slider.dispatchEvent(new Event('input'));
+    })()`);
+    await within(background('inspectStarted'), 'Delayed preview');
+    await evalIn(popup, `document.querySelector('#intensity-slider').dispatchEvent(new PointerEvent('pointercancel'))`);
+    await within(evalIn(popup, "window['cancel-preview']"), 'Cancel before inspection completes');
+    await background('releaseInspect()');
+    await within(evalIn(popup, "Promise.all([window['preview-intensity'],window['cancel-preview']])"), 'Cancelled preview');
+    assert.equal(await evalIn(page, overlay), false);
+    const ui = await popupState(popup);
+    assert.equal(ui.statusState, 'off');
+    assert.equal(ui.intensity, 67);
+    assert.equal(ui.tone, 'Original');
+    await clickInPopup(popup, '[data-tone=LightWarm]');
+    await evalIn(popup, 'window.apply');
+    assert.deepEqual(await readStorage(worker), {texture:'ClassicMatte', intensity:20, tone:'LightWarm'});
+    await waitOverlayState(page, true);
+    await background(`(() => {
+      const remove = chrome.storage.session.remove.bind(chrome.storage.session);
+      const pending = Promise.withResolvers();
+      globalThis.removing = pending.promise;
+      chrome.storage.session.remove = async key => {
+        chrome.storage.session.remove = remove;
+        await new Promise(resolve => {
+          const listener = (tabId, change) => {
+            if (key !== 'active-tab-' + tabId || change.status !== 'complete') return;
+            chrome.tabs.onUpdated.removeListener(listener);
+            resolve();
+          };
+          chrome.tabs.onUpdated.addListener(listener);
+          pending.resolve();
+        });
+        throw Error('Injected remove failure');
+      };
+    })()`);
+    await clickInPopup(popup, '#toggle-btn');
+    await within(background('removing'), 'Session removal started');
+    await page.call('Page.reload');
+    assert.equal(await within(evalIn(popup, 'window.closeResult.then(response => response.ok)'), 'Close during navigation'), true);
+    assert.equal(await evalIn(worker, 'chrome.storage.session.get(null).then(data => Object.values(data).some(Boolean))'), false);
+    await waitOverlayState(page, false);
+    await closePopup(extensionId, popup);
+    const loaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(loaded, 'Reload after close');
+    assert.equal(await evalIn(page, overlay), false);
+    console.log('Manual close won over reload during failed session removal.');
+
+    await checkNavigationRaces(extensionId, page, background);
+    await browser.call('Target.detachFromTarget', {sessionId});
+    const enabled = await openPopup(extensionId);
+    await clickInPopup(enabled, '#toggle-btn');
+    await status(worker, 'shown');
+    await closePopup(extensionId, enabled);
+    for (const marker of ['local', 'IndexedDB', 'none']) {
+      await checkRevocationRestart(extensionId, worker, page, marker);
+    }
+    await evalIn(worker, "chrome.storage.local.remove(['texture', 'intensity', 'tone'])");
+  } finally {
+    await browser.call('Target.detachFromTarget', {sessionId}).catch(() => {});
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+  }
+}
+
+async function trackedPopup(extensionId) {
+  const popup = await openPopup(extensionId);
+  await evalIn(popup, `(() => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = msg => window.lastResponse = send(msg);
+  })()`);
+  return popup;
+}
+
+async function selectFinish(popup, preset, save = false) {
+  await evalIn(popup, `(() => {
+    const select = document.querySelector('#finish');
+    select.value = '${preset}';
+    select.dispatchEvent(new Event('change'));
+    if (${save}) document.querySelector('#finish-save').click();
+  })()`);
+  if (!save) await evalIn(popup, 'new Promise(resolve => requestAnimationFrame(() => resolve()))');
+}
+
+async function checkFinishDrag(extensionId, url, worker) {
+  await evalIn(worker, "chrome.storage.local.set({texture:'ClassicMatte', intensity:20.2, tone:'LightWarm'})");
+  const {page, id} = await pageFor(url);
+  let popup = await trackedPopup(extensionId);
+  const tabId = await evalIn(worker, 'chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.id)');
+  const live = () => evalIn(worker, `chrome.runtime.sendMessage({type:'get-state',tabId:${tabId}})`);
+  const session = () => evalIn(worker, `chrome.storage.session.get('active-tab-${tabId}')`);
+  try {
+    await clickInPopup(popup, '#toggle-btn');
+    assert.equal((await evalIn(popup, 'lastResponse')).ok, true);
+    for (const method of ['pointercancel', 'Escape', 'disconnect', 'saved', 'restart']) {
+      if (method === 'saved') {
+        await selectFinish(popup, 'fiber', true);
+        assert.equal((await evalIn(popup, 'lastResponse')).ok, true);
+      }
+      const expected = ['saved', 'restart'].includes(method) ? 'fiber' : 'original';
+      const before = await session();
+      await selectFinish(popup, 'coarse');
+      assert.equal((await evalIn(popup, 'lastResponse')).ok, true);
+      assert.equal((await live()).finish.preset, 'coarse');
+      const rect = await dragSlider(popup, 0.25, false);
+      const preview = await evalIn(popup, 'lastResponse');
+      assert.ok(preview.ok && preview.intensity < 10);
+      if (method === 'disconnect' || method === 'restart') {
+        if (method === 'restart') {
+          await stopWorker(extensionId, await extensionWorker(extensionId));
+        } else {
+          await closePopup(extensionId, popup);
+          popup = null;
+        }
+        await waitPopupCondition(worker, `chrome.runtime.sendMessage({type:'get-state',tabId:${tabId}}).then(s => s.intensity === 20.2)`, 'Disconnect drag rollback');
+        if (!popup) popup = await trackedPopup(extensionId);
+      } else {
+        if (method === 'Escape') await sendKey(popup, 'Escape', 'Escape', 27);
+        else await evalIn(popup, "document.querySelector('#intensity-slider').dispatchEvent(new PointerEvent('pointercancel'))");
+        await evalIn(popup, 'lastResponse');
+      }
+      if (method !== 'disconnect') {
+        await popup.call('Input.dispatchMouseEvent', {type:'mouseReleased', x:rect.endX, y:rect.y, button:'left', clickCount:1});
+        await evalIn(popup, 'lastResponse');
+      }
+      const state = await live();
+      const ui = await evalIn(popup, "[document.querySelector('#finish').value, document.querySelector('#intensity-slider').value]");
+      console.log('Drag cancellation', method, state.finish?.preset ?? 'original', state.intensity, ui);
+      assert.deepEqual(await session(), before);
+      assert.deepEqual([state.finish?.preset ?? 'original', state.intensity, ...ui], [expected, 20.2, expected, '67']);
+      const local = await readStorage(worker);
+      assert.equal(local.intensity, 20.2);
+      assert.equal(local.paperFinishes?.ClassicMatte?.preset ?? 'original', expected);
+    }
+  } finally {
+    if (popup) await closePopup(extensionId, popup);
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+    await evalIn(worker, 'chrome.storage.local.clear()');
+  }
+}
+
+async function extensionWorker(extensionId) {
+  const {targetInfos} = await browser.call('Target.getTargets');
+  return targetInfos.find(t => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
+}
+
+async function stopWorker(extensionId, sw) {
+  await browser.call('Target.closeTarget', {targetId:sw.targetId});
+  await waitForWorker(extensionId, workers => !workers.some(w => w.targetId === sw.targetId), 'Stop extension worker');
+}
+
+// Only intercept the worker's storage calls. The extension page used for
+// observation still sees native Chrome storage, even while a save is paused.
+function injectFinishFault(key, fault) {
+  const {session, local} = chrome.storage;
+  const reached = Promise.withResolvers();
+  globalThis.faultReached = reached.promise;
+  const trace = globalThis.finishTrace = [];
+  const get = session.get.bind(session);
+  const stage = session.set.bind(session);
+  const commit = local.set.bind(local);
+  if (['Escape', 'cancel', 'disconnect', 'save'].includes(fault)) {
+    session.get = async () => {
+      session.get = get;
+      trace.push('get rejected');
+      reached.resolve();
+      throw Error('Injected session read failure');
+    };
+    return;
+  }
+  session.set = async data => {
+    if (!data[key]) return stage(data);
+    if (fault === 'stage' || trace.length) {
+      trace.push('session rejected');
+      throw Error('Injected session write failure');
+    }
+    await stage(data);
+    trace.push('session written');
+  };
+  local.set = async data => {
+    if (!data.paperFinishes) return commit(data);
+    if (fault === 'rollback') {
+      trace.push('local rejected');
+      throw Error('Injected local write failure');
+    }
+    if (['cleanup','committed'].includes(fault)) {
+      await commit(data);
+      trace.push('local written');
+      if (fault === 'cleanup') return;
+    }
+    trace.push('paused');
+    reached.resolve();
+    await new Promise(() => {});
+  };
+}
+
+async function checkFinishFaults(extensionId, url, worker) {
+  const failures = [];
+  for (const fault of ['Escape','cancel','disconnect','save','stage','rollback','interrupted','reopen','committed','cleanup']) {
+    const storage = {texture:'ClassicMatte', intensity:20.2, tone:'LightWarm',
+      paperFinishes:{ClassicMatte:{preset:'original', appearance:'auto'}, RicePaper:{preset:'fiber'}}};
+    await evalIn(worker, `chrome.storage.local.set(${JSON.stringify(storage)})`);
+    const {page, id} = await pageFor(url);
+    let popup = await trackedPopup(extensionId);
+    await clickInPopup(popup, '#toggle-btn');
+    assert.ok((await evalIn(popup, 'lastResponse')).ok);
+    const tabId = await evalIn(worker, 'chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.id)');
+    const key = 'active-tab-' + tabId;
+    const live = async () => {
+      const state = await evalIn(worker, `chrome.runtime.sendMessage({type:'get-state',tabId:${tabId}})`);
+      assert.equal(state.intensity, 20.2);
+      assert.equal(state.tone, 'LightWarm');
+      return state.finish.preset;
+    };
+    const session = () => evalIn(worker, `chrome.storage.session.get('${key}').then(s => s['${key}'])`);
+    assert.equal(await live(), 'original');
+    await selectFinish(popup, 'coarse');
+    assert.ok((await evalIn(popup, 'lastResponse')).ok);
+    assert.equal(await live(), 'coarse');
+    const sw = await extensionWorker(extensionId);
+    const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+    const background = expression => browser.call('Runtime.evaluate',
+      {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+    await background(`(${injectFinishFault})('${key}', '${fault}')`);
+    const interrupted = ['interrupted','reopen','committed'].includes(fault);
+    if (fault === 'Escape') await sendKey(popup, 'Escape', 'Escape', 27);
+    else if (fault === 'disconnect') {
+      await closePopup(extensionId, popup);
+      popup = null;
+    } else await clickInPopup(popup, fault === 'cancel' ? '#finish-cancel' : '#finish-save');
+    if (interrupted || !popup) await within(background('faultReached'), fault);
+    else {
+      const response = await within(evalIn(popup, 'lastResponse'), fault);
+      if (!['Escape','cancel'].includes(fault)) {
+        assert.equal(response.ok, fault === 'cleanup');
+        assert.equal(await evalIn(popup, "document.querySelector('#finish-status').dataset.error"), String(!response.ok));
+      }
+    }
+    const trace = await background('finishTrace');
+    const expectedTrace = {
+      stage:['session rejected'],
+      rollback:['session written','local rejected','session rejected'],
+      cleanup:['session written','local written','session rejected'],
+      interrupted:['session written','paused'],
+      reopen:['session written','paused'],
+      committed:['session written','local written','paused'],
+    };
+    assert.deepEqual(trace, expectedTrace[fault] ?? ['get rejected']);
+    if (!popup) {
+      // Disconnect has no response. Wait for the asynchronous page injection.
+      const end = Date.now() + 2000;
+      while (await live() !== 'original' && Date.now() < end) await new Promise(r => setTimeout(r, 30));
+    }
+    const before = await live();
+    const raw = await session();
+    const local = await readStorage(worker);
+    assert.deepEqual(local.paperFinishes.RicePaper, storage.paperFinishes.RicePaper);
+    const expected = ['committed', 'cleanup'].includes(fault) ? 'coarse' : 'original';
+    assert.equal(local.paperFinishes.ClassicMatte.preset, expected);
+    if (popup) await closePopup(extensionId, popup);
+    await browser.call('Target.detachFromTarget', {sessionId});
+    const reload = async () => {
+      const loaded = page.event('Page.loadEventFired');
+      await page.call('Page.reload');
+      await within(loaded, 'Reload after ' + fault);
+      await waitOverlayState(page, true);
+      return live();
+    };
+    if (!interrupted && await reload() !== expected) failures.push(fault + ' reload');
+    await stopWorker(extensionId, sw);
+    if (fault === 'reopen') {
+      const reopened = await trackedPopup(extensionId);
+      const choice = await evalIn(reopened, "document.querySelector('#finish').value");
+      console.log('Popup on interrupted document', choice);
+      assert.equal(choice, 'original');
+      await closePopup(extensionId, reopened);
+    }
+    if (fault === 'cleanup' || fault === 'rollback') {
+      // A different tab can commit the same paper while this one still has
+      // a pending record. Its preference must neither confirm nor erase ours.
+      const other = await pageFor(url);
+      const second = await trackedPopup(extensionId);
+      await clickInPopup(second, '#toggle-btn');
+      assert.ok((await evalIn(second, 'lastResponse')).ok);
+      await selectFinish(second, fault === 'cleanup' ? 'fiber' : 'coarse', true);
+      assert.ok((await evalIn(second, 'lastResponse')).ok);
+      await closePopup(extensionId, second);
+      other.page.close();
+      await browser.call('Target.closeTarget', {targetId:other.id});
+      await browser.call('Target.activateTarget', {targetId:id});
+    }
+    const after = await reload();
+    assert.notEqual((await extensionWorker(extensionId)).targetId, sw.targetId);
+    console.log('Finish fault', fault, JSON.stringify({trace, before, session:raw.finish.preset,
+      local:local.paperFinishes.ClassicMatte.preset, after}));
+    if ((!interrupted && before !== expected) || after !== expected) failures.push(fault);
+    popup = await trackedPopup(extensionId);
+    assert.equal(await evalIn(popup, "document.querySelector('#finish').value"), after);
+    await selectFinish(popup, 'fine', true);
+    assert.ok((await evalIn(popup, 'lastResponse')).ok);
+    assert.equal(await live(), 'fine');
+    assert.equal((await readStorage(worker)).paperFinishes.ClassicMatte.preset, 'fine');
+    await closePopup(extensionId, popup);
+    await stopWorker(extensionId, await extensionWorker(extensionId));
+    assert.equal(await reload(), 'fine');
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+    await evalIn(worker, 'chrome.storage.local.clear()');
+  }
+  assert.deepEqual(failures, [], 'Finish must match the last committed choice');
+}
+
+// Runs in the service worker. Gate the actual mutation by default. In the
+// reopen case hold only its result, after the native call has finished.
+function delayFinish(tabId, phase, action) {
+  let paused = false;
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), done = Promise.withResolvers();
+  const observed = Promise.withResolvers();
+  globalThis.gate = {started:started.promise, release:release.resolve, done:done.promise, observed:observed.promise};
+  const key = 'active-tab-' + tabId;
+  if (action === 'tab') chrome.tabs.onRemoved.addListener(id => { if (id === tabId) observed.resolve(); });
+  else if (action === 'denied' || action === 'reload') chrome.tabs.onUpdated.addListener((id, info) => {
+    if (id === tabId && info.status === 'complete') observed.resolve();
+  });
+  else chrome.runtime.onMessage.addListener(msg => {
+    const next = {close:'close', paper:'apply', finish:'save-finish', reopen:'apply'};
+    if (paused && msg.tabId === tabId && msg.type === next[action]) observed.resolve();
+  });
+  const {session, local} = chrome.storage;
+  gate.removed = new Promise(resolve => session.onChanged.addListener(changes => {
+    if (changes[key] && !changes[key].newValue) resolve();
+  }));
+  if (phase === 'rollback') {
+    const set = local.set.bind(local);
+    local.set = async data => {
+      if (!data.paperFinishes) return set(data);
+      local.set = set;
+      throw Error('Injected finish preference failure');
+    };
+  }
+  const cancel = phase === 'cancel' || phase === 'cancel-read-failure';
+  if (phase === 'cancel-read-failure') {
+    const get = session.get.bind(session);
+    session.get = async () => {
+      session.get = get;
+      throw Error('Injected cancellation read failure');
+    };
+  }
+  const api = cancel ? chrome.scripting : session;
+  const method = cancel ? 'executeScript' : 'set';
+  const original = api[method].bind(api);
+  api[method] = async data => {
+    const matches = cancel ? data.target.tabId === tabId && data.func.name === 'setOverlayIntensity'
+      : data[key] && Boolean(data[key].pending) === (phase === 'save');
+    if (!matches) return original(data);
+    api[method] = original;
+    const callbackOnly = action === 'reopen';
+    const result = callbackOnly ? await original(data) : undefined;
+    paused = true;
+    started.resolve();
+    await release.promise;
+    try {
+      return callbackOnly ? result : await original(data);
+    } finally {
+      done.resolve();
+    }
+  };
+}
+
+async function checkFinishRaces(extensionId, url, worker) {
+  for (const phase of ['save','rollback','cancel','cancel-read-failure']) {
+    const cancel = phase.startsWith('cancel');
+    for (const action of ['close','denied','tab','paper','finish','disconnect','reload','reopen']) {
+      await evalIn(worker, "chrome.storage.local.set({texture:'ClassicMatte', intensity:20.2, tone:'LightWarm'})");
+      const {page, id} = await pageFor(url);
+      let popup = await trackedPopup(extensionId);
+      await clickInPopup(popup, '#toggle-btn');
+      assert.equal((await evalIn(popup, 'lastResponse')).ok, true);
+      const tabId = await evalIn(worker, 'chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.id)');
+      const key = 'active-tab-' + tabId;
+      const session = () => evalIn(worker, `chrome.storage.session.get('${key}').then(s => s['${key}'])`);
+      const sw = await extensionWorker(extensionId);
+      const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+      const background = expression => browser.call('Runtime.evaluate',
+        {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+      if (cancel) {
+        await selectFinish(popup, 'coarse');
+        assert.equal((await evalIn(popup, 'lastResponse')).ok, true);
+      }
+      await background(`(${delayFinish})(${tabId}, '${phase}', '${action}')`);
+      if (!cancel) {
+        await selectFinish(popup, 'coarse', true);
+        await within(background('gate.started'), phase);
+      }
+      await closePopup(extensionId, popup);
+      if (cancel) await within(background('gate.started'), 'Port disconnect cancellation');
+      popup = null;
+      if (action === 'tab') {
+        await browser.call('Target.closeTarget', {targetId:id});
+      } else if (action === 'reload') {
+        await page.call('Page.reload');
+      } else if (action === 'denied') {
+        // Crossing origins revokes activeTab. The next toolbar click grants it again.
+        await page.call('Page.navigate', {url:url.replace('127.0.0.1', 'localhost')});
+      } else if (action !== 'disconnect') {
+        popup = await trackedPopup(extensionId);
+        if (action === 'finish') {
+          await selectFinish(popup, 'fine', true);
+        } else {
+          if (action === 'reopen') await clickInPopup(popup, '#toggle-btn');
+          await clickInPopup(popup, action === 'close' ? '#toggle-btn' : '[data-texture=Parchment]');
+        }
+      }
+      if (action !== 'disconnect') {
+        await within(background('gate.observed'), 'New action ' + action);
+        // A queued save blocks competing session writes. A delayed page injection
+        // does not, so finish the newer action before releasing that injection.
+        if (cancel && popup) await within(evalIn(popup, 'lastResponse'), action);
+        else await new Promise(resolve => setTimeout(resolve, 180));
+      }
+      await within(background('gate.release(); gate.done'), phase + ' released');
+      if (popup) {
+        assert.equal((await evalIn(popup, 'lastResponse')).ok, true);
+        await closePopup(extensionId, popup);
+      }
+      if (action === 'denied') await status(worker, 'blocked');
+      if (action === 'tab') await within(background('gate.removed'), 'Tab removal');
+      if (action === 'disconnect' && phase === 'save') {
+        await waitPopupCondition(worker, "chrome.storage.local.get('paperFinishes').then(s => !!s.paperFinishes)", 'Save survived popup close');
+      }
+      if (action === 'reload') await waitOverlayState(page, true);
+      if (action === 'disconnect' && phase === 'rollback') {
+        await waitPopupCondition(worker, `chrome.runtime.sendMessage({type:'get-state',tabId:${tabId}}).then(s => s.active && !s.finish)`, 'Rollback survived popup close');
+      }
+      const enabled = ['paper','finish','disconnect','reload','reopen'].includes(action);
+      const texture = ['paper','reopen'].includes(action) ? 'Parchment' : 'ClassicMatte';
+      const preset = action === 'finish' ? 'fine' : action === 'disconnect' && phase === 'save' ? 'coarse' : 'original';
+      const saved = await session();
+      const local = await readStorage(worker);
+      assert.equal(local.texture, texture);
+      assert.equal(local.paperFinishes?.ClassicMatte?.preset ?? 'original', preset);
+      const state = async () => {
+        const live = await evalIn(worker, `chrome.runtime.sendMessage({type:'get-state',tabId:${tabId}})`);
+        return live.active ? [live.texture, live.finish?.preset ?? 'original', live.intensity] : null;
+      };
+      const before = action !== 'tab' && action !== 'denied' ? await state() : null;
+      if (action === 'denied') assert.equal(await evalIn(page, overlay), false);
+      await browser.call('Target.detachFromTarget', {sessionId});
+      await stopWorker(extensionId, sw);
+      let after = null;
+      if (action === 'tab') {
+        assert.equal(await session(), undefined);
+      } else {
+        const reopened = await openPopup(extensionId);
+        assert.equal((await popupState(reopened)).statusState, enabled ? 'on' : 'off');
+        assert.equal(await evalIn(reopened, "document.querySelector('#finish').value"), preset);
+        await closePopup(extensionId, reopened);
+        const loaded = page.event('Page.loadEventFired');
+        await page.call('Page.reload');
+        await within(loaded, 'Reload after finish race');
+        await waitOverlayState(page, enabled);
+        after = await state();
+        await browser.call('Target.closeTarget', {targetId:id});
+      }
+      page.close();
+      await evalIn(worker, 'chrome.storage.local.clear()');
+      const expected = enabled ? [texture, preset, 20.2] : null;
+      const stored = saved ? [saved.texture, saved.finish?.preset ?? 'original', saved.intensity] : null;
+      assert.deepEqual([stored, before, after], [expected, expected, expected], phase + ' / ' + action);
+      console.log('Finish race passed', phase, action, stored);
+    }
+  }
+}
+
+async function checkFinishLocales(popup) {
+  for (const locale of ['en','zh_CN','zh_TW','ja','ko','es','fr','de']) {
+    const catalog = JSON.parse(await readFile(resolve('extension/_locales', locale, 'messages.json')));
+    const errors = await evalIn(popup, `(async () => {
+      const {initPopup} = await import('./popup.js');
+      const catalog = ${JSON.stringify(catalog)};
+      const panel = document.createElement('div');
+      panel.append(document.querySelector('.panel').cloneNode(true), document.querySelector('template').cloneNode(true));
+      panel.querySelector('#finish-editor').replaceChildren();
+      panel.style.cssText = 'position:absolute;top:0;left:0;visibility:hidden';
+      document.body.append(panel);
+      try {
+        const root = {
+          documentElement: panel, createElement: name => document.createElement(name),
+          getElementById: id => panel.querySelector('#' + id),
+          querySelector: sel => panel.querySelector(sel), querySelectorAll: sel => panel.querySelectorAll(sel),
+        };
+        const controller = initPopup(root, {
+          i18n:{getMessage:key => catalog[key].message},
+          tabs:{query:async () => [{id:0}]},
+          runtime:{sendMessage:async () => ({ok:true, supported:true, active:true})},
+        });
+        await Promise.all([controller.ready, controller.swatchesDone]);
+        const editor = panel.querySelector('#finish-editor');
+        editor.querySelector('details').open = true;
+        editor.querySelector('#finish-reset').click();
+        const errors = [];
+        for (const width of [320,400]) {
+          panel.style.width = width + 'px';
+          for (const el of editor.querySelectorAll('label, button, span, summary')) {
+            if (el.scrollWidth > el.clientWidth + 1) errors.push([width,el.textContent]);
+          }
+          if (panel.scrollWidth > width) errors.push(width);
+        }
+        editor.querySelector('#finish-cancel').click();
+        return errors;
+      } finally {
+        panel.remove();
+      }
+    })()`);
+    assert.deepEqual(errors, [], locale);
+  }
+  console.log('All eight packaged locale catalogs fit the expanded editor at 320px and 400px.');
+}
+
+async function checkFinishes(extensionId, url, worker) {
+  const storage = {texture:'ClassicMatte', intensity:20, tone:'LightWarm',
+    paperFinishes:{RicePaper:{preset:'coarse', appearance:'dark', future:4}}};
+  await evalIn(worker, `chrome.storage.local.set(${JSON.stringify(storage)})`);
+  const {page, id} = await pageFor(url);
+  await browser.call('Target.activateTarget', {targetId:id});
+  await page.call('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'light'}]});
+  let popup = await openPopup(extensionId);
+  const choose = (value, key = 'finish') => evalIn(popup, `(() => {
+    const el = document.getElementById('${key}');
+    el.value = '${value}';
+    el.dispatchEvent(new Event(el.type === 'range' ? 'input' : 'change'));
+  })()`);
+  const click = key => evalIn(popup, `document.getElementById('${key}').click()`);
+  const save = async () => {
+    await click('finish-save');
+    await waitPopupCondition(popup,
+      "document.querySelector('#finish-status').dataset.error === 'false' && !document.querySelector('#finish-status').hidden",
+      'Save current finish');
+  };
+  // Canvas readback can switch from GPU to CPU after repeated samples. Compare
+  // premultiplied bytes within one rounding step instead of straight alpha RGB.
+  const pixel = `(() => {
+    const bytes = (${overlayNode}).getContext('2d').getImageData(0,0,8,8).data;
+    return Array.from(bytes, (v,i) => i % 4 === 3 ? v : Math.round(v * bytes[i | 3] / 255));
+  })()`;
+  const similar = expected => `((ref) => ${pixel}.every((v,i) => Math.abs(v - ref[i]) <= 1))(${JSON.stringify(expected)})`;
+  const prefs = () => evalIn(worker, "chrome.storage.local.get(['texture','tone','intensity','paperFinishes'])");
+  try {
+    assert.equal(await evalIn(popup, "document.querySelector('#finish').disabled"), true);
+    await click('toggle-btn');
+    await waitOverlayState(page, true);
+    await waitPopupCondition(popup, "!document.querySelector('#finish').disabled", 'Finish editor enabled');
+    assert.equal((await popupState(popup)).intensity, 67);
+    const original = await evalIn(page, pixel);
+    await checkFinishLocales(popup);
+    await choose('adaptive');
+    await waitPopupCondition(page, '!' + similar(original), 'Adaptive texture preview');
+    const adaptive = await evalIn(page, pixel);
+    await page.call('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'dark'}]});
+    await waitPopupCondition(page, '!' + similar(adaptive), 'System appearance redraw');
+    await choose('light', 'appearance');
+    await waitPopupCondition(page, similar(adaptive), 'Manual appearance');
+    await click('finish-cancel');
+    await waitPopupCondition(page, similar(original), 'Cancel preview');
+    await choose('coarse');
+    await waitPopupCondition(page, '!' + similar(original), 'Coarse texture preview');
+    if (popup) await closePopup(extensionId, popup);
+    popup = null;
+    await waitPopupCondition(page, similar(original), 'Close reverts preview');
+    assert.deepEqual(await prefs(), storage);
+    popup = await openPopup(extensionId);
+    await choose('fiber');
+    await evalIn(popup, "document.querySelector('#finish-details').open = true");
+    await choose(166, 'finish-scale');
+    await waitPopupCondition(popup, "document.querySelector('#finish-details').open", 'Expanded popup');
+    await evalIn(popup, "document.querySelector('#toggle-btn').scrollIntoView({block:'end'})");
+    await snap(popup, 'finish-advanced.png');
+    await save();
+    const custom = [166,125,92,65,10,0];
+    const entry = {preset:'custom', appearance:'auto', custom};
+    assert.deepEqual(await prefs(), {...storage, paperFinishes:{...storage.paperFinishes, ClassicMatte:entry}});
+    const savedPixels = await evalIn(page, pixel);
+    await choose('fine');
+    await save();
+    assert.deepEqual((await prefs()).paperFinishes.ClassicMatte, {...entry,preset:'fine'});
+    await choose('custom');
+    await save();
+    if (popup) await closePopup(extensionId, popup);
+    popup = null;
+    const loaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(loaded, 'Reload saved finish');
+    await waitOverlayState(page, true);
+    assert(await evalIn(page, similar(savedPixels)));
+    popup = await openPopup(extensionId);
+    assert.equal(await evalIn(popup, "document.querySelector('#finish').value"), 'custom');
+    for (const [id, preset] of [['RicePaper','coarse'], ['ClassicMatte','custom']]) {
+      await evalIn(popup, `document.querySelector('[data-texture="${id}"]').click()`);
+      await waitPopupCondition(popup, `document.querySelector('#finish').value === '${preset}' &&
+        !document.querySelector('#finish').disabled`, 'Remember finish for ' + id);
+    }
+    await evalIn(popup, "document.querySelector('#finish-details').open = true");
+    await click('finish-reset');
+    await save();
+    assert.deepEqual(await prefs(), {...storage, paperFinishes:{...storage.paperFinishes,
+      ClassicMatte:{...entry,preset:'original'}}});
+    assert(await evalIn(page, similar(original)));
+    await click('toggle-btn');
+    await waitOverlayState(page, false);
+    console.log('Chrome finish preview, cancel, close, appearance, custom memory, reload and reset passed.');
+  } finally {
+    if (popup) await closePopup(extensionId, popup);
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+    await evalIn(worker, 'chrome.storage.local.clear()');
+  }
+}
+
+async function checkRevocationRestart(extensionId, worker, page, marker) {
+  const sw = await extensionWorker(extensionId);
+  const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+  const background = expression => browser.call('Runtime.evaluate',
+    {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+  const tabId = await background(`(async () => {
+    const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+    chrome.scripting.executeScript = async () => { throw Error('Injected access denial'); };
+    chrome.storage.session.remove = chrome.storage.session.set = async () => { throw Error('Session read only'); };
+    if ('${marker}' !== 'local') chrome.storage.local.set = async () => { throw Error('Local marker write failed'); };
+    if ('${marker}' === 'none') IDBObjectStore.prototype.put = () => { throw Error('IndexedDB write failed'); };
+    return tab.id;
+  })()`);
+  await page.call('Page.reload');
+  assert.equal((await status(worker, 'blocked')).badge, '!');
+  assert.ok(await background(`chrome.storage.session.get('active-tab-${tabId}').then(s => s['active-tab-${tabId}'])`));
+  assert.equal(Boolean((await readStorage(worker))['revoked-tab-' + tabId]), marker === 'local');
+  if (marker === 'IndexedDB') {
+    assert.equal(await background(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('mattepulp-revocations');
+      open.onsuccess = () => {
+        const get = open.result.transaction('tabs').objectStore('tabs').get(${tabId});
+        get.onsuccess = () => resolve(get.result);
+        get.onerror = () => reject(get.error);
+        open.result.close();
+      };
+      open.onerror = () => reject(open.error);
+    })`), true);
+  }
+  await browser.call('Target.detachFromTarget', {sessionId});
+  await stopWorker(extensionId, sw);
+
+  // Opening the popup grants access again but does not explicitly enable the tab.
+  await closePopup(extensionId, await openPopup(extensionId));
+  const reloaded = page.event('Page.loadEventFired');
+  await page.call('Page.reload');
+  await within(reloaded, 'Reload with stale session after worker restart');
+  if (marker === 'none') {
+    // No durable evidence of denial survived. Document the actual limit.
+    await waitOverlayState(page, true);
+    console.log('All writes failed: stale session restored after worker restart and renewed access.');
+    return;
+  }
+  const manual = await openPopup(extensionId);
+  assert.equal((await popupState(manual)).statusState, 'off');
+  assert.equal(await evalIn(page, overlay), false);
+  await clickInPopup(manual, '#toggle-btn');
+  await status(worker, 'shown');
+  await closePopup(extensionId, manual);
+  const restored = page.event('Page.loadEventFired');
+  await page.call('Page.reload');
+  await within(restored, 'Reload after manual enable');
+  await waitOverlayState(page, true);
+  assert.deepEqual(await readStorage(worker), {texture:'ClassicMatte', intensity:20, tone:'LightWarm'});
+  console.log(marker, 'blocked stale session after worker restart until manual enable.');
 }
 
 async function checkStudio(path) {
@@ -729,8 +1639,28 @@ async function checkStudio(path) {
       ['Mulberry', 'LightWarm', '17']);
     await checkStudioPixels(page);
     await checkStudioSettings(page);
-    await page.call('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 2, mobile: true});
-    assert(await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
+    const refreshed = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(refreshed, 'Forget the imported desktop settings');
+    assert(await evalIn(page, "document.querySelector('#save').disabled"));
+    const downloadPath = await mkdtemp(join(profile, 'preset-'));
+    await browser.call('Browser.setDownloadBehavior', {behavior:'allow', downloadPath});
+    try {
+      await evalIn(page, "document.querySelector('#preset').click()");
+      const file = join(downloadPath, 'matte-pulp-appearance.json');
+      assert.deepEqual(await readDownload(file), {texture:'RicePaper', tone:'Original', intensity:15});
+      assert.match(await evalIn(page, "document.querySelector('#note').textContent"), /请勿.*覆盖/);
+      console.log('Reload exports only the appearance preset, without desktop fields.');
+    } finally {
+      await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
+    }
+    await evalIn(page, "document.querySelector('#finish-details').open = true");
+    for (const width of [320,375]) {
+      await page.call('Emulation.setDeviceMetricsOverride', {width, height:812, deviceScaleFactor:2, mobile:true});
+      assert(await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
+    }
+    await evalIn(page, "document.querySelector('#finish-editor').scrollIntoView()");
+    await snap(page, 'studio-mobile.png');
   } finally {
     page.close();
     await browser.call('Target.closeTarget', {targetId:id});
@@ -769,6 +1699,11 @@ try {
   assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting', 'storage']);
   assert.deepEqual(permissions.origins, []);
 
+  await checkFinishFaults(extension.id, readingUrl, worker);
+  await checkFinishes(extension.id, readingUrl, worker);
+  await checkFinishDrag(extension.id, readingUrl, worker);
+  await checkFinishRaces(extension.id, readingUrl, worker);
+  await checkCancellation(extension.id, readingUrl, worker);
   const normal = await cspFixture(false, extension.id, worker);
   assert.equal(await cspFixture(true, extension.id, worker), normal, 'The image policy must not change the rendered paper');
 
@@ -883,9 +1818,9 @@ try {
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
 
   const focusedIds = [];
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 13; i++) {
     await sendKey(popup, 'Tab', 'Tab', 9);
-    const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.tagName`);
+    const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.dataset?.tone || document.activeElement?.tagName`);
     focusedIds.push(active);
     if (i === 0) {
       assert(await evalIn(popup, `document.activeElement.matches(':focus-visible') &&
@@ -897,7 +1832,7 @@ try {
       await snap(popup, 'after-popup-slider-focus.png');
     }
   }
-  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'toggle-btn']);
+  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'Original', 'LightWarm', 'WarmPaper', 'toggle-btn']);
 
   await sendKey(popup, 'Enter', 'Enter', 13, '\r');
   await waitOverlayState(reader.page, true);
@@ -972,6 +1907,31 @@ try {
   }
   assert.equal(new Set(textureHashes).size, 8, 'All eight textures must render distinct pixels');
 
+  await dragSlider(popup, 1);
+  await waitPopupCondition(popup, "chrome.storage.local.get('intensity').then(s => s.intensity === 30)", 'Commit Mulberry intensity');
+  for (const [i, tone] of ['Original', 'LightWarm', 'WarmPaper'].entries()) {
+    await clickInPopup(popup, `[data-tone="${tone}"]`);
+    await waitPopupCondition(popup, `(async () => {
+      const prefs = await chrome.storage.local.get(null);
+      return prefs.tone === '${tone}' && prefs.intensity === 30;
+    })()`, 'Persist Mulberry ' + tone);
+    assert.equal((await popupState(popup)).tone, tone);
+    const pixels = await evalIn(reader.page, `[...${overlayNode}.getContext('2d').getImageData(0,0,64,64).data]`);
+    if (studioPixels) {
+      const expected = studioPixels[i];
+      let maxError = 0;
+      for (let j = 0; j < pixels.length; j += 4) {
+        assert.equal(pixels[j+3], expected[j+3]);
+        for (let c = 0; c < 3; c++) {
+          maxError = Math.max(maxError, Math.abs(pixels[j+c] - expected[j+c]) * pixels[j+3] / 255);
+        }
+      }
+      console.log(tone, 'maximum premultiplied RGB difference', maxError);
+      assert(maxError <= 1, tone + ' premultiplied RGB error ' + maxError);
+    }
+  }
+  console.log('Mulberry tones verified', {studioComparison: Boolean(studioPixels)});
+  await dragSlider(popup, 0.2);
   await clickInPopup(popup, '.texture-card[data-texture="Parchment"]');
   await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'Parchment'`, 'Select Parchment');
   await dragSlider(popup, 1.0);
@@ -1009,6 +1969,18 @@ try {
       chrome.storage.local.set = () => Promise.reject(new Error('Simulated quota error'));
     })()`,
   }, swSession));
+  const previousSession = await evalIn(worker, 'chrome.storage.session.get(null)');
+  await evalIn(popup, `(() => {
+    const select = document.querySelector('#finish');
+    select.value = 'fiber';
+    select.dispatchEvent(new Event('change'));
+    document.querySelector('#finish-save').click();
+  })()`);
+  await waitPopupCondition(popup, "document.querySelector('#finish-status').dataset.error === 'true'", 'Failed finish save');
+  assert.deepEqual(await evalIn(worker, 'chrome.storage.session.get(null)'), previousSession);
+  assert.equal(await evalIn(popup, "document.querySelector('#finish').value"), 'original');
+  assert.equal(await evalIn(worker, "chrome.storage.local.get('paperFinishes').then(v => !!v.paperFinishes)"), false);
+  console.log('Failed finish save rolled back the tab session and kept local preferences.');
   await clickInPopup(popup, '.texture-card[data-texture="VellumMist"]');
   await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, 'Save error rollback notice');
   const rollbackUi = await popupState(popup);
@@ -1035,7 +2007,7 @@ try {
   await waitPopupCondition(popup, `document.getElementById('notice').hidden && document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'VellumMist'`, 'Retry recovery');
   await browser.call('Target.detachFromTarget', {sessionId: swSession});
   debugSession = undefined;
-  assert.deepEqual(await readStorage(worker), {texture: 'VellumMist', intensity: showcaseIntensity});
+  assert.deepEqual(await readStorage(worker), {texture: 'VellumMist', intensity: showcaseIntensity, tone:'WarmPaper'});
   await closePopup(extension.id, popup);
 
   await evalIn(reader.page, `(() => {
@@ -1111,6 +2083,7 @@ try {
   assert.deepEqual(await observeVisiblePaper(reader.page), {visible: true, painted: true, changesPixels: true}, 'Stopping the worker must not hide or erase the paper');
   popup = await openPopup(extension.id);
   const restartedUi = await popupState(popup);
+  assert.equal(restartedUi.tone, 'WarmPaper');
   assert.equal(restartedUi.statusState, 'on');
   assert.equal(restartedUi.selectedTexture, 'VellumMist');
   assert.equal(restartedUi.intensity, showcasePercent);
@@ -1118,11 +2091,19 @@ try {
   assert.deepEqual(await observeVisiblePaper(reader.page), {visible: true, painted: true, changesPixels: true}, 'Restarting the worker must not hide or erase the paper');
   await closePopup(extension.id, popup);
 
+  // Re-enable after DOM removal before another tab changes the default tone.
+  await evalIn(reader.page, `${overlayNode}.remove()`);
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
+
   const second = await pageFor(readingUrl);
   await browser.call('Target.activateTarget', {targetId: second.id});
   assert.equal(await evalIn(second.page, overlay), false, 'New tab must not auto-apply paper');
   popup = await openPopup(extension.id);
   const secondUi = await popupState(popup);
+  assert.equal(secondUi.tone, 'WarmPaper');
   assert.equal(secondUi.statusState, 'off');
   assert.equal(secondUi.selectedTexture, 'VellumMist', 'New tab popup must reuse locally saved texture');
   assert.equal(secondUi.intensity, showcasePercent, 'New tab popup must reuse locally saved intensity');
@@ -1145,8 +2126,9 @@ try {
   assert.equal(await evalIn(second.page, 'location.pathname'), '/next');
   assert.equal(await evalIn(second.page, overlay), false);
   popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
+  await clickInPopup(popup, '[data-tone=LightWarm]');
   await waitOverlayState(second.page, true);
+  assert.equal((await popupState(popup)).tone, 'LightWarm');
   await clickInPopup(popup, '#toggle-btn');
   await waitOverlayState(second.page, false);
   await closePopup(extension.id, popup);
@@ -1168,12 +2150,6 @@ try {
   assert.equal(await evalIn(reader.page, 'location.href'), beforeCancelled);
   assert.equal(await evalIn(reader.page, overlay), true, 'A cancelled navigation must leave the paper visible');
 
-  await evalIn(reader.page, `${overlayNode}.remove()`);
-  popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
-  await waitOverlayState(reader.page, true);
-  await closePopup(extension.id, popup);
-
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1});
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1});
   assert.equal(await evalIn(reader.page, overlay), true, 'Following a same-document link must retain paper');
@@ -1188,6 +2164,9 @@ try {
   await within(loaded, 'Reload');
   assert.equal(await waitOverlayState(reader.page, true), true, 'An authorized reload must restore paper');
 
+  popup = await openPopup(extension.id);
+  assert.equal((await popupState(popup)).tone, 'WarmPaper', 'Reload must preserve this tab’s tone');
+  await closePopup(extension.id, popup);
   await evalIn(reader.page, `window.addEventListener('pageshow', event => { window.__mattepulpRestored = event.persisted; }); window.__mattepulpRestored = undefined;`);
   const navHistory = await reader.page.call('Page.getNavigationHistory');
   const previousEntry = navHistory.entries[navHistory.currentIndex].id;
@@ -1304,6 +2283,7 @@ try {
   assert.equal(restrictedUi.noticeText, messages.blocked);
   assert.equal(restrictedUi.toggleDisabled, true);
   assert.equal(restrictedUi.sliderDisabled, true);
+  assert(await evalIn(popup, "[...document.querySelectorAll('[data-tone]')].every(b => b.disabled)"));
   assert.equal(restrictedUi.allTexturesDisabled, true);
   assert.equal(restrictedUi.overflowX, false);
   await snap(popup, 'after-popup-restricted.png');
@@ -1355,6 +2335,7 @@ try {
   const restartUi = await popupState(popup);
   assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Restore without animation');
   assert.equal(restartUi.statusState, 'off');
+  assert.equal(restartUi.tone, 'LightWarm');
   assert.equal(restartUi.selectedTexture, 'VellumMist', 'Local texture preference must survive browser restart');
   assert.equal(restartUi.intensity, showcasePercent, 'Local intensity preference must survive browser restart');
   await closePopup(extension.id, popup);

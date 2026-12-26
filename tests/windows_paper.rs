@@ -92,13 +92,13 @@ fn selected_border_lift_and_two_strokes_at_desktop_scales() {
 
 #[test]
 fn layout_fits_short_work_areas_and_follows_larger_system_text() {
-    assert_eq!(paper::layout_dpi(96, 13, 1904, 1000), 96);
-    assert_eq!(paper::layout_dpi(120, 15, 1200, 900), 120);
-    assert_eq!(paper::layout_dpi(96, 20, 1904, 1000), 147);
+    assert_eq!(paper::layout_dpi(96, 13, 1904, 1000, false), 96);
+    assert_eq!(paper::layout_dpi(120, 15, 1200, 900, false), 120);
+    assert_eq!(paper::layout_dpi(96, 20, 1904, 1000, false), 147);
     // 1280x720 at 200%, excluding the taskbar and window frame.
-    let dpi = paper::layout_dpi(192, 26, 1248, 562);
+    let dpi = paper::layout_dpi(192, 26, 1248, 562, false);
     assert!(dpi < 192);
-    assert!((336 * dpi + 48) / 96 <= 562);
+    assert!((paper::HEIGHT * dpi + 48) / 96 <= 562);
     assert!((400 * dpi + 48) / 96 <= 1248);
 }
 
@@ -118,4 +118,226 @@ fn early_enter_waits_and_reselection_cancels_pending_save() {
     assert!(choice.request_confirm(now));
     choice.select(3, true, now);
     assert!(choice.request_confirm(now + Duration::from_millis(340)));
+}
+
+#[test]
+fn legacy_opacity_rounds_for_display_and_each_slider_step_round_trips() {
+    assert_eq!([150, 200, 300].map(paper::percent), [50, 67, 100]);
+    for step in 0..=100 {
+        assert_eq!(paper::percent(step * 3), step);
+    }
+}
+
+#[test]
+fn unchanged_slider_events_keep_every_legacy_tenth() {
+    for saved in 0..=300 {
+        let mut value = saved;
+        let position = paper::percent(saved);
+        assert!(!paper::move_slider(&mut value, position));
+        assert_eq!(value, saved);
+        let next = if position < 100 { position + 1 } else { 99 };
+        assert!(paper::move_slider(&mut value, next));
+        assert_eq!(value, next * 3);
+    }
+}
+
+#[path = "../src/windows_app/finish.rs"]
+mod finish;
+
+#[test]
+fn draft_restores_only_this_paper_and_keeps_custom_on_restart() {
+    use finish::{Draft, BACKGROUNDS, LIMITS, PRESETS};
+    use serde_json::json;
+    use sue_paper::finish::{Appearance, Preset, ORIGINAL};
+    let mut papers = json!({"ClassicMatte":{"future":true}, "RicePaper":{"preset":"coarse"},
+        "WhisperWeave":{"preset":"custom","custom":[0]}, "NewPaper":{"version":3}});
+    let map = papers.as_object_mut().unwrap();
+    let saved = Draft::read(map);
+    assert_eq!(saved.0[1].controls(), ORIGINAL);
+    let mut draft = saved;
+    draft.choose(0, Preset::Fine);
+    draft.choose(0, Preset::Custom);
+    assert_eq!(draft.0[0].controls(), [85, 80, 80, 0, 18, 78]);
+    for (k, (lo, hi)) in LIMITS.into_iter().enumerate() {
+        draft.adjust(0, k, 0);
+        assert_eq!(draft.0[0].controls()[k], lo);
+        draft.adjust(0, k, 255);
+        assert_eq!(draft.0[0].controls()[k], hi);
+    }
+    let custom = draft.0[0].controls();
+    draft.store(map); // Confirm Custom before exercising the other presets.
+    for mode in BACKGROUNDS {
+        draft.0[0].appearance = mode;
+        for preset in PRESETS {
+            draft.choose(0, preset);
+            draft.store(map);
+            let restarted =
+                Draft::read(&serde_json::from_slice(&serde_json::to_vec(map).unwrap()).unwrap());
+            assert_eq!(draft, restarted);
+            assert_eq!(restarted.0[0].custom, Some(custom));
+            assert_eq!(map["ClassicMatte"]["future"], true);
+        }
+    }
+    draft.restore(0);
+    draft.store(map);
+    assert_eq!(draft.0[0].appearance, Appearance::Auto);
+    assert_eq!(draft.0[0].controls(), ORIGINAL);
+    assert_eq!(map["RicePaper"], json!({"preset":"coarse"}));
+    assert_eq!(map["WhisperWeave"], json!({"preset":"custom","custom":[0]}));
+    assert_eq!(map["NewPaper"], json!({"version":3}));
+    let mut reopened = Draft::read(map);
+    reopened.choose(0, Preset::Custom);
+    assert_eq!(reopened.0[0].controls(), custom);
+}
+
+#[test]
+fn draft_preserves_unedited_number_tokens_and_unknown_fields() {
+    use finish::Draft;
+    use sue_paper::finish::Appearance;
+
+    // Without arbitrary_precision on non-Windows CI this rounds to 115.0,
+    // which still serializes differently from the slider's integer 115.
+    let mut papers: serde_json::Value = serde_json::from_str(
+        r#"{
+        "ClassicMatte": {"preset":"custom","custom":[115.000000000000000001,90,88,24,30,8]},
+        "RicePaper": {"preset":"future","extra":true}
+    }"#,
+    )
+    .unwrap();
+    let mut expected = papers.clone();
+    let map = papers.as_object_mut().unwrap();
+    let mut draft = Draft::read(map);
+    draft.0[0].appearance = Appearance::Dark;
+    draft.0[4].appearance = Appearance::Light;
+    draft.store(map);
+    expected["ClassicMatte"]["appearance"] = "dark".into();
+    expected["RicePaper"]["appearance"] = "light".into();
+    assert_eq!(serde_json::to_string(&map).unwrap(), expected.to_string());
+    draft.adjust(0, 1, 95);
+    draft.store(map);
+    expected["ClassicMatte"]["custom"][1] = 95.into();
+    assert_eq!(serde_json::to_string(&map).unwrap(), expected.to_string());
+}
+
+#[test]
+fn only_confirmed_custom_controls_survive_reopening_each_paper() {
+    use finish::Draft;
+    use serde_json::json;
+    use sue_paper::finish::{Appearance, Preset};
+
+    let original = json!({
+        "ClassicMatte": {"preset":"custom", "appearance":"dark",
+            "custom":[115,90,88,24,30,8], "future":true},
+        "RicePaper": {"preset":"custom", "custom":[130,125,92,65,10,0]}
+    });
+    for preset in [Preset::Fine, Preset::Original, Preset::Custom] {
+        let mut papers = original.clone();
+        let map = papers.as_object_mut().unwrap();
+        let saved = Draft::read(map);
+        let mut draft = saved;
+        draft.adjust(0, 0, 155);
+        draft.adjust(4, 1, 140);
+        draft.choose(4, Preset::Fiber);
+        if preset == Preset::Original {
+            draft.restore(0);
+        } else {
+            draft.choose(0, preset);
+        }
+        assert_eq!(Draft::read(map), saved);
+        draft.store(map);
+        let mut reopened =
+            Draft::read(&serde_json::from_slice(&serde_json::to_vec(map).unwrap()).unwrap());
+        assert_eq!(reopened.0[0].preset, preset);
+        if preset == Preset::Original {
+            assert_eq!(reopened.0[0].appearance, Appearance::Auto);
+        }
+        assert_eq!(map["ClassicMatte"]["future"], true);
+        reopened.choose(0, Preset::Custom);
+        reopened.choose(4, Preset::Custom);
+        let scale = if preset == Preset::Custom { 155 } else { 115 };
+        assert_eq!(reopened.0[0].controls(), [scale, 90, 88, 24, 30, 8]);
+        assert_eq!(reopened.0[4].controls(), [130, 125, 92, 65, 10, 0]);
+    }
+}
+
+#[test]
+fn windows_compositor_is_exact_at_native_scale_and_wraps_both_axes() {
+    use sue_paper::{
+        finish::{Appearance, Finish, Preset},
+        tone::Tone,
+    };
+    let mut renderer = finish::Renderer::default();
+    for (i, kind) in KINDS.into_iter().enumerate() {
+        for tone in Tone::ALL {
+            let mut expected = paper::neutral(i).to_vec();
+            tone.apply(&mut expected);
+            renderer
+                .render(kind, tone, Finish::default(), true)
+                .unwrap();
+            assert_eq!(renderer.period, TILE);
+            assert!(renderer.pixels == expected);
+            assert_eq!(renderer.sample, paper::swatch(&expected, TILE));
+        }
+    }
+    let mut f = Finish {
+        preset: Preset::Adaptive,
+        ..Finish::default()
+    };
+    renderer
+        .render(RicePaper, Tone::WarmPaper, f, true)
+        .unwrap();
+    let dark = renderer.pixels.clone();
+    renderer
+        .render(RicePaper, Tone::WarmPaper, f, false)
+        .unwrap();
+    assert!(renderer.pixels != dark);
+    f.appearance = Appearance::Dark;
+    renderer
+        .render(RicePaper, Tone::WarmPaper, f, false)
+        .unwrap();
+    assert!(renderer.pixels == dark);
+    f.preset = Preset::Custom;
+    for (scale, period) in [
+        (50, 256),
+        (85, 435),
+        (130, 666),
+        (175, 896),
+        (200, 1024),
+        (250, 1280),
+    ] {
+        f.custom = Some([scale, 100, 100, 0, 0, 0]);
+        renderer
+            .render(ClassicMatte, Tone::Original, f, false)
+            .unwrap();
+        assert_eq!(renderer.period, period);
+        assert_eq!(renderer.pixels.len(), period * period * 4);
+        if scale == 200 {
+            let tile = paper::neutral(0).as_chunks::<4>().0;
+            for c in 0..4 {
+                let sum = |i: usize| u32::from(tile[i][c]);
+                let expected = (sum(0) * 9
+                    + sum(TILE - 1) * 3
+                    + sum(TILE * (TILE - 1)) * 3
+                    + sum(TILE * TILE - 1)
+                    + 8)
+                    / 16;
+                assert_eq!(renderer.pixels[c], expected as u8);
+            }
+        }
+    }
+}
+
+#[test]
+fn expanded_layout_fits_short_and_portrait_work_areas() {
+    for (dpi, w, h) in [
+        (96, 1200, 800),
+        (144, 1340, 700),
+        (192, 1248, 562),
+        (288, 970, 1710),
+    ] {
+        let scale = paper::layout_dpi(dpi, 13 * dpi / 96, w, h, true);
+        assert!(((paper::WIDTH + paper::EXTRA) * scale + 48) / 96 <= w);
+        assert!((paper::HEIGHT * scale + 48) / 96 <= h);
+        assert!(scale >= 96);
+    }
 }

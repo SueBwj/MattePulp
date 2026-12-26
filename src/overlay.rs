@@ -82,14 +82,15 @@ pub unsafe fn spawn_all(hinst: HINSTANCE) -> windows::core::Result<Vec<Overlay>>
     Ok(out)
 }
 
-/// 把 512x512 纹理平铺块铺满整个窗口，通过 UpdateLayeredWindow 一次性上屏。
+/// 把已缩放的纹理平铺块铺满整个窗口，通过 UpdateLayeredWindow 一次性上屏。
 /// 静态纹理只调用一次，之后 0% CPU。
 pub unsafe fn apply_texture(
     overlay: &Overlay,
     tile: &[u8],
+    period: usize,
     alpha: u8,
 ) -> windows::core::Result<()> {
-    if tile.len() != TILE * TILE * 4 {
+    if !(TILE / 2..=TILE * 5 / 2).contains(&period) || tile.len() != period * period * 4 {
         return Err(windows::core::Error::new(
             E_INVALIDARG,
             "texture tile has an invalid size",
@@ -145,7 +146,7 @@ pub unsafe fn apply_texture(
     // 平铺填充
     let (wu, hu) = (w as usize, h as usize);
     let dst = std::slice::from_raw_parts_mut(bits as *mut u8, wu * hu * 4);
-    tile_surface(dst, wu, tile);
+    tile_surface(dst, wu, tile, period);
 
     let old = SelectObject(hdc_mem, hbmp);
     if old.0.is_null() || old.0 as isize == -1 {
@@ -186,10 +187,10 @@ pub unsafe fn apply_texture(
     updated
 }
 
-fn tile_surface(dst: &mut [u8], width: usize, tile: &[u8]) {
+fn tile_surface(dst: &mut [u8], width: usize, tile: &[u8], period: usize) {
     for (y, dst_row) in dst.chunks_exact_mut(width * 4).enumerate() {
-        let start = (y % TILE) * TILE * 4;
-        let src_row = &tile[start..start + TILE * 4];
+        let start = (y % period) * period * 4;
+        let src_row = &tile[start..start + period * 4];
         for chunk in dst_row.chunks_mut(src_row.len()) {
             chunk.copy_from_slice(&src_row[..chunk.len()]);
         }
@@ -229,7 +230,7 @@ mod tests {
             hwnd: HWND::default(),
             rect: RECT::default(),
         };
-        assert!(unsafe { apply_texture(&overlay, &[], 255) }.is_err());
+        assert!(unsafe { apply_texture(&overlay, &[], TILE, 255) }.is_err());
     }
 
     #[test]
@@ -243,7 +244,7 @@ mod tests {
         for tone in Tone::ALL {
             let mut tile = base.clone();
             tone.apply(&mut tile);
-            tile_surface(&mut surface, width, &tile);
+            tile_surface(&mut surface, width, &tile, TILE);
             for y in 0..height {
                 for x in 0..width {
                     let dst = (y * width + x) * 4;

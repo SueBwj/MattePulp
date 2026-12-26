@@ -1,0 +1,30 @@
+#finish-editor { min-width: 0; font-size: 13px; overflow-wrap: anywhere }
+#finish-editor label, #finish-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  font: inherit;
+}
+#finish-editor select, #finish-actions button {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  white-space: normal;
+  cursor: pointer;
+}
+#finish-editor select { width: 61%; min-width: 0 }
+#finish-editor :disabled, #finish-details[inert] summary { opacity: .65; cursor: default }
+#finish-details summary { cursor: pointer; color: var(--accent); padding: 6px 0 }
+#finish-details label { margin: 5px 0 }
+#finish-details label:has(input) { display: grid; grid-template-columns: minmax(0, 1fr) 38% 5ch }
+#finish-details input { accent-color: var(--accent); width: 100%; min-width: 0; margin: 0; height: 26px }
+#finish-details span { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums }
+#finish-actions { flex-wrap: wrap }
+#finish-actions button:enabled:hover { border-color: var(--accent) }
+#finish-actions #finish-save { background: var(--accent-fill); color: white }
+#finish-status { flex: 1; color: var(--accent); text-align: right }
+#finish-status[data-error=true] { color: var(--danger-fg) }

@@ -9,7 +9,13 @@ final class IntensityPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
 
-  init(view: IntensitySliderView, title: String = "Intensity") {
+  let editor: IntensitySliderView
+  private let scroll = NSScrollView()
+  private let visibleFrame: NSRect
+
+  init(view: IntensitySliderView, title: String = "Intensity", visibleFrame: NSRect = .infinite) {
+    editor = view
+    self.visibleFrame = visibleFrame
     super.init(
       contentRect: view.bounds,
       styleMask: [.titled, .closable, .nonactivatingPanel],
@@ -20,9 +26,44 @@ final class IntensityPanel: NSPanel {
     isExcludedFromWindowsMenu = true
     level = .statusBar
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-    contentView = view
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.documentView = view
+    contentView = scroll
+    fit(expanded: false)
+    view.finishEditor.onExpand = { [weak self] delta in
+      guard let self else { return }
+      editor.setFrameSize(NSSize(width: editor.frame.width, height: editor.frame.height + delta))
+      fit(expanded: delta > 0)
+    }
     standardWindowButton(.miniaturizeButton)?.isHidden = true
     standardWindowButton(.zoomButton)?.isHidden = true
+  }
+
+  private func fit(expanded: Bool) {
+    let chrome = frame.height - contentRect(forFrameRect: frame).height
+    let height = min(editor.frame.height + chrome, visibleFrame.height - 16)
+    let extra =
+      height < editor.frame.height + chrome && scroll.scrollerStyle == .legacy
+      ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    var next = frame
+    next.size = NSSize(width: editor.frame.width + extra, height: height)
+    next.origin.y = max(visibleFrame.minY + 8, frame.maxY - height)
+    setFrame(next, display: true)
+    scroll.layoutSubtreeIfNeeded()
+    editor.scroll(
+      NSPoint(x: 0, y: expanded ? 0 : max(0, editor.frame.height - scroll.contentSize.height)))
+    recalculateKeyViewLoop()
+  }
+
+  @discardableResult
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    let result = super.makeFirstResponder(responder)
+    if result, let view = responder as? NSView, view.isDescendant(of: editor) {
+      view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -6))
+    }
+    return result
   }
 
   override func cancelOperation(_ sender: Any?) { performClose(sender) }
@@ -60,7 +101,7 @@ final class TrackingSliderCell: NSSliderCell {
 
 // Without native ticks, AppKit defaults to five-percent keyboard increments.
 @MainActor
-private final class PercentSlider: NSSlider {
+final class PercentSlider: NSSlider {
   private func step(_ delta: Double) -> Bool {
     guard isEnabled else { return false }
     let next = min(maxValue, max(minValue, doubleValue.rounded() + delta))
@@ -81,7 +122,7 @@ private final class PercentSlider: NSSlider {
   override func accessibilityPerformDecrement() -> Bool { step(-1) }
 }
 
-private let paperInk = NSColor(name: nil) { appearance in
+let paperInk = NSColor(name: nil) { appearance in
   if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
     return NSColor(srgbRed: 0.61, green: 0.86, blue: 0.75, alpha: 1)
   }
@@ -204,6 +245,7 @@ final class PaperButton: NSButton {
 @MainActor
 final class IntensitySliderView: NSView {
   private(set) var paperButtons: [PaperButton] = []
+  let finishEditor: FinishEditor
   let tonePicker: NSSegmentedControl
   private var selectedTexture: String?
   var onPaperChange: ((String, PaperTone) -> Void)?
@@ -216,6 +258,7 @@ final class IntensitySliderView: NSView {
   var onCancel: (() -> Void)?
 
   init(intensity: Int, swatches: [String: CGImage], text: MenuText = .make(.en)) {
+    finishEditor = FinishEditor(language: text.language)
     let titleText = text.intensityMenu
     let width: CGFloat = 400
     let contentWidth = width - 32
@@ -293,6 +336,9 @@ final class IntensitySliderView: NSView {
     addSubview(percentLabel)
     addSubview(slider)
     percentLabel.frame = NSRect(x: width - 102, y: 140, width: 86, height: 18)
+    for view in subviews { view.autoresizingMask = .minYMargin }
+    setFrameSize(NSSize(width: width, height: frame.height + finishEditor.frame.height))
+    addSubview(finishEditor)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
@@ -321,6 +367,7 @@ final class IntensitySliderView: NSView {
         button.animateSelection()
       }
     }
+    if selectedTexture != settings.texture { finishEditor.load(settings.finish) }
     selectedTexture = settings.texture
     tonePicker.selectedSegment = PaperTone.allCases.firstIndex(of: settings.tone)!
   }
