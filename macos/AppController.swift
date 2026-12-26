@@ -7,6 +7,11 @@ enum StartupError: Error { case alreadyRunning, lockUnavailable }
 final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   let settingsURL: URL
   let textures: TextureStore
+  private lazy var renderer = TileRenderer(textures)
+  private var appearanceObservation: NSKeyValueObservation?
+  private var previewFinish: PaperFinish?
+  private var displayedKey: TileKey?
+  private var textureScale: CGFloat = 1
   private lazy var swatches = textures.swatches()
   private let loginItem: LoginItem
   private var loginItemChangeFailed = false
@@ -83,8 +88,12 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     } catch {
       record(error, notice: .loadFailed)
     }
-    paperImage = try textures.image(texture: settings.texture, tone: settings.tone)
+    let key = tileKey(settings)
+    display(try renderer.image(key), key: key, scale: settings.finish.scale)
     guard presentUI else { return }
+    appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+      Task { @MainActor in self?.refreshFinish() }
+    }
     try rebuildOverlays()
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     statusItem?.button?.title = "S"
@@ -109,7 +118,10 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       NSWorkspace.didWakeNotification,
       NSWorkspace.screensDidWakeNotification,
     ] {
-      observe(workspace, name) { controller, _ in controller.applyVisibility() }
+      observe(workspace, name) { controller, _ in
+        controller.refreshFinish()
+        controller.applyVisibility()
+      }
     }
     for name in [NSNotification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
       observe(.default, name) { controller, _ in controller.applyVisibility() }
@@ -164,7 +176,9 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
         userInfo: [NSLocalizedDescriptionKey: "No paper texture loaded"])
     }
     let replacements = screensProvider().map {
-      Overlay(screen: $0, image: image, strength: strength)
+      let overlay = Overlay(screen: $0, image: image, strength: strength)
+      (overlay.contentView as? TextureView)?.textureScale = textureScale
+      return overlay
     }
     let previous = overlays
     overlays = replacements
@@ -244,32 +258,85 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     statusItem?.menu?.title = text.product
   }
 
+  private func tileKey(_ value: Settings, finish: PaperFinish? = nil) -> TileKey {
+    TileKey(
+      texture: value.texture, tone: value.tone, finish: finish ?? value.finish,
+      systemDark: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+  }
+
+  private func display(_ image: CGImage, key: TileKey, scale: CGFloat) {
+    displayedKey = key
+    paperImage = image
+    textureScale = scale
+    for overlay in overlays {
+      guard let view = overlay.contentView as? TextureView else { continue }
+      if view.image !== image { view.image = image }
+      view.textureScale = scale
+    }
+  }
+
+  private func refreshFinish() {
+    let key = tileKey(settings, finish: previewFinish)
+    if displayedKey == key, let image = paperImage {
+      renderer.cancel()
+      display(image, key: key, scale: (previewFinish ?? settings.finish).scale)
+      return
+    }
+    renderer.preview(key) { [weak self] renderedKey, result in
+      guard let self else { return }
+      switch result {
+      case .success(let image):
+        let finish = self.previewFinish ?? self.settings.finish
+        guard renderedKey == self.tileKey(self.settings, finish: finish) else {
+          self.refreshFinish()
+          return
+        }
+        self.display(image, key: renderedKey, scale: finish.scale)
+      case .failure(let error):
+        self.record(error, notice: .displaysFailed)
+        self.intensityPanel?.editor.finishEditor.showFailure()
+      }
+    }
+  }
+
+  private func cancelFinish() {
+    previewFinish = nil
+    renderer.cancel()
+    let key = tileKey(settings)
+    do {
+      display(try renderer.image(key), key: key, scale: settings.finish.scale)
+    } catch {
+      record(error, notice: .displaysFailed)
+    }
+  }
+
   @discardableResult
-  private func change(_ updated: Settings) -> Bool {
-    defer { (intensityPanel?.contentView as? IntensitySliderView)?.syncPaper(settings) }
+  private func change(_ updated: Settings, savingFinish: Bool = false) -> Bool {
+    let editor = intensityPanel?.editor
+    defer { editor?.syncPaper(settings) }
     guard settingsFile != nil else {
       lastError = .loadFailed
+      editor?.finishEditor.showFailure()
       return false
     }
     do {
-      var image = paperImage
-      if updated.texture != settings.texture || updated.tone != settings.tone {
-        image = try textures.image(texture: updated.texture, tone: updated.tone)
-      }
+      let draft = savingFinish || updated.texture != settings.texture ? nil : previewFinish
+      let key = tileKey(updated, finish: draft)
+      let image = try renderer.image(key)
       try settingsFile?.save(updated)
-      paperImage = image
+      renderer.cancel()
+      previewFinish = draft
+      display(image, key: key, scale: (draft ?? updated.finish).scale)
       previewIntensity = nil
-      if let image {
-        for overlay in overlays { (overlay.contentView as? TextureView)?.image = image }
-      }
       updateStrength()
-      (intensityPanel?.contentView as? IntensitySliderView)?.percent = settings.intensity
+      editor?.percent = settings.intensity
       lastError = nil
       refreshChrome(MenuText.resolved(saved: settings.language))
       applyVisibility()
       return true
     } catch {
       record(error, notice: .saveFailed)
+      editor?.finishEditor.showFailure()
       return false
     }
   }
@@ -310,23 +377,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     let screen =
       NSScreen.screens.first { $0.frame.intersects(buttonRect) } ?? NSScreen.screens.first
     guard let screen else { return }
-    let text = MenuText.resolved(saved: settings.language)
-    let view = IntensitySliderView(
-      intensity: previewIntensity ?? settings.intensity, swatches: swatches, text: text)
-    view.syncPaper(settings)
-    view.onPaperChange = { [weak self] texture, tone in
-      guard let self else { return }
-      var updated = self.settings
-      updated.texture = texture
-      updated.tone = tone
-      self.change(updated)
-    }
-    view.onPreview = { [weak self] value in self?.previewIntensity(value) }
-    view.onCommit = { [weak self] in self?.commitIntensity() }
-    view.onCancel = { [weak self] in self?.cancelIntensityPreview() }
-    let panel = IntensityPanel(view: view, title: text.paperSettings)
-    intensityPanel = panel
-    panel.delegate = self
+    let panel = makeIntensityPanel(visibleFrame: screen.visibleFrame)
     let size = panel.frame.size
     let visible = screen.visibleFrame
     var origin = NSPoint(x: buttonRect.minX, y: buttonRect.minY - size.height - 8)
@@ -340,7 +391,42 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       panel.setFrameOrigin(origin)
       panel.makeKeyAndOrderFront(nil)
     }
-    panel.makeFirstResponder(view.slider)
+    panel.makeFirstResponder(panel.editor.slider)
+  }
+
+  func makeIntensityPanel(visibleFrame: NSRect) -> IntensityPanel {
+    let text = MenuText.resolved(saved: settings.language)
+    let view = IntensitySliderView(
+      intensity: previewIntensity ?? settings.intensity, swatches: swatches, text: text)
+    view.syncPaper(settings)
+    view.finishEditor.onPreview = { [weak self] draft in
+      self?.previewFinish = draft
+      self?.refreshFinish()
+    }
+    view.finishEditor.onCancel = { [weak self] in self?.cancelFinish() }
+    view.finishEditor.onSave = { [weak self] finish in
+      guard let self else { return false }
+      var updated = self.settings
+      updated.finish = finish
+      if self.change(updated, savingFinish: true) { return true }
+      self.cancelFinish()
+      return false
+    }
+    view.onPaperChange = { [weak self] texture, tone in
+      guard let self else { return }
+      var updated = self.settings
+      updated.texture = texture
+      updated.tone = tone
+      self.change(updated)
+    }
+    view.onPreview = { [weak self] value in self?.previewIntensity(value) }
+    view.onCommit = { [weak self] in self?.commitIntensity() }
+    view.onCancel = { [weak self] in self?.cancelIntensityPreview() }
+    let panel = IntensityPanel(
+      view: view, title: text.paperSettings, visibleFrame: visibleFrame)
+    intensityPanel = panel
+    panel.delegate = self
+    return panel
   }
 
   /// Live preview from the slider: adjust the alpha of the loaded paper.
@@ -377,7 +463,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private func restorePersistedIntensity() {
     previewIntensity = nil
     updateStrength()
-    (intensityPanel?.contentView as? IntensitySliderView)?.percent = settings.intensity
+    intensityPanel?.editor.percent = settings.intensity
     applyVisibility()
   }
 
@@ -588,11 +674,16 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {
     // Discard any uncommitted preview so cancelling never writes unsaved values.
     cancelIntensityPreview()
-    if intensityPanel === notification.object as? NSPanel { intensityPanel = nil }
+    if intensityPanel === notification.object as? NSPanel {
+      if previewFinish != nil { cancelFinish() }
+      intensityPanel = nil
+    }
   }
 
   func shutdown() {
+    appearanceObservation = nil
     intensityPanel?.close()
+    renderer.cancel()
     intensityPanel = nil
     languagePicker?.close()
     languagePicker = nil

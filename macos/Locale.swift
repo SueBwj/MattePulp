@@ -425,3 +425,107 @@ struct MenuText {
       fr: "app active", de: "aktive App")
   }
 }
+
+extension AppLanguage {
+  var finishTitle: String {
+    text(
+      "质感", "Finish", hant: "質感", ja: "質感", ko: "질감", es: "Acabado", fr: "Finition", de: "Struktur")
+  }
+  var finishAdvanced: String {
+    text(
+      "高级调节", "Advanced", hant: "進階調整", ja: "詳細設定", ko: "고급 조절", es: "Ajustes avanzados",
+      fr: "Réglages avancés", de: "Feineinstellungen")
+  }
+  var finishReset: String {
+    text(
+      "恢复原版", "Restore original", hant: "還原原版", ja: "元に戻す", ko: "원본 복원", es: "Restaurar",
+      fr: "Rétablir l’original", de: "Original herstellen")
+  }
+  var finishCancel: String {
+    text(
+      "取消", "Cancel", hant: "取消", ja: "キャンセル", ko: "취소", es: "Cancelar", fr: "Annuler",
+      de: "Abbrechen")
+  }
+  var finishSave: String {
+    text(
+      "保存质感", "Save finish", hant: "儲存質感", ja: "質感を保存", ko: "질감 저장", es: "Guardar",
+      fr: "Enregistrer", de: "Speichern")
+  }
+  var finishSaved: String {
+    text(
+      "已保存质感", "Finish saved", hant: "已儲存質感", ja: "質感を保存しました", ko: "질감 저장됨", es: "Acabado guardado",
+      fr: "Finition enregistrée", de: "Struktur gespeichert")
+  }
+  var finishFailed: String {
+    text(
+      "未保存，请检查设置文件", "Not saved. Check the settings file.", hant: "未儲存，請檢查設定檔",
+      ja: "保存できません。設定ファイルを確認してください", ko: "저장 실패. 설정 파일을 확인하세요.",
+      es: "Error al guardar. Revisa la configuración.",
+      fr: "Échec de l’enregistrement. Vérifiez les réglages.",
+      de: "Nicht gespeichert. Einstellungsdatei prüfen.")
+  }
+  var finishPreview: String {
+    text(
+      "正在预览，尚未保存", "Preview · Unsaved", hant: "正在預覽，尚未儲存", ja: "プレビュー（未保存）", ko: "미리 보기 · 저장 안 됨",
+      es: "Vista previa sin guardar", fr: "Aperçu non enregistré", de: "Vorschau · Ungespeichert")
+  }
+  var finishBackground: String {
+    text(
+      "适配底色", "Background", hant: "適配底色", ja: "背景", ko: "배경", es: "Fondo", fr: "Arrière-plan",
+      de: "Hintergrund")
+  }
+  var presetLabels: [String] {
+    [
+      text(
+        "原版", "Original", hant: "原版", ja: "オリジナル", ko: "원본", es: "Original", fr: "Original",
+        de: "Original"),
+      text(
+        "明暗适配", "Adaptive", hant: "明暗適配", ja: "明暗に合わせる", ko: "밝기 맞춤", es: "Adaptativo",
+        fr: "Adaptatif", de: "Adaptiv"),
+      text(
+        "细腻低噪", "Fine grain", hant: "細緻低噪", ja: "きめ細かい", ko: "고운 입자", es: "Grano fino",
+        fr: "Grain fin", de: "Feine Körnung"),
+      text(
+        "粗颗粒", "Coarse grain", hant: "粗顆粒", ja: "粗い粒子", ko: "거친 입자", es: "Grano grueso",
+        fr: "Gros grain", de: "Grobe Körnung"),
+      text(
+        "自然长纤", "Natural long fibers", hant: "自然長纖", ja: "自然な長繊維", ko: "천연 장섬유",
+        es: "Fibras largas naturales", fr: "Fibres longues naturelles", de: "Natürliche Langfasern"),
+      text(
+        "自定义", "Custom", hant: "自訂", ja: "カスタム", ko: "사용자 설정", es: "Personalizado",
+        fr: "Personnalisé", de: "Benutzerdefiniert"),
+    ]
+  }
+  var modeLabels: [String] {
+    [
+      text(
+        "跟随系统", "Follow system", hant: "跟隨系統", ja: "システムに合わせる", ko: "시스템 설정",
+        es: "Seguir el sistema", fr: "Selon le système", de: "Systemeinstellung"),
+      text("浅底", "Light", hant: "淺底", ja: "明るい背景", ko: "밝게", es: "Claro", fr: "Clair", de: "Hell"),
+      text(
+        "深底", "Dark", hant: "深底", ja: "暗い背景", ko: "어둡게", es: "Oscuro", fr: "Sombre", de: "Dunkel"),
+    ]
+  }
+  var knobLabels: [String] {
+    [
+      text(
+        "纹理尺度", "Texture scale", hant: "紋理尺度", ja: "テクスチャ倍率", ko: "무늬 크기", es: "Escala de textura",
+        fr: "Échelle du motif", de: "Strukturgröße"),
+      text(
+        "颗粒反差", "Grain contrast", hant: "顆粒反差", ja: "粒子のコントラスト", ko: "입자 대비",
+        es: "Contraste de grano", fr: "Contraste du grain", de: "Kornkontrast"),
+      text(
+        "纸底浓度", "Paper density", hant: "紙底濃度", ja: "紙の濃度", ko: "종이 농도", es: "Densidad del papel",
+        fr: "Densité du papier", de: "Papierdichte"),
+      text(
+        "纤维密度", "Fiber density", hant: "纖維密度", ja: "繊維密度", ko: "섬유 밀도", es: "Densidad de fibras",
+        fr: "Densité des fibres", de: "Faserdichte"),
+      text(
+        "明暗适配", "Adaptation", hant: "明暗適配", ja: "明暗調整", ko: "밝기 적응", es: "Adaptación",
+        fr: "Adaptation", de: "Anpassung"),
+      text(
+        "颗粒柔化", "Grain softening", hant: "顆粒柔化", ja: "粒子のぼかし", ko: "입자 부드럽게",
+        es: "Suavizado de grano", fr: "Lissage du grain", de: "Kornglättung"),
+    ]
+  }
+}

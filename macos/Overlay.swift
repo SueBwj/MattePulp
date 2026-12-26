@@ -21,28 +21,25 @@ struct TextureStore {
     }
   }
 
-  func image(texture: String, tone: PaperTone) throws -> CGImage {
+  func neutral(_ texture: String) throws -> Data {
     guard Settings.textures.contains(texture) else {
       throw NSError(domain: "SuePaper", code: 2)
     }
-    var data = try Data(
+    let data = try Data(
       contentsOf: directory.appendingPathComponent("\(texture)-30.bgra"))
     guard data.count == 512 * 512 * 4 else {
       throw NSError(
         domain: "SuePaper", code: 3,
         userInfo: [NSLocalizedDescriptionKey: "Invalid texture pixels"])
     }
-    let code =
-      switch tone {
-      case .original: MATTE_TONE_ORIGINAL
-      case .lightWarm: MATTE_TONE_LIGHT_WARM
-      case .warmPaper: MATTE_TONE_WARM_PAPER
-      }
-    if code != MATTE_TONE_ORIGINAL {
-      data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-        matte_apply_tone(bytes.bindMemory(to: UInt8.self).baseAddress!, bytes.count, UInt8(code))
-      }
-    }
+    return data
+  }
+
+  func image(texture: String, tone: PaperTone) throws -> CGImage {
+    try TileKey(texture: texture, tone: tone).render(neutral(texture))
+  }
+
+  static func makeImage(_ data: Data) throws -> CGImage {
     guard let provider = CGDataProvider(data: data as CFData),
       let image = CGImage(
         width: 512, height: 512, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -82,11 +79,119 @@ struct TextureStore {
   }
 }
 
+// Scale and common strength are applied only when compositing the tile.
+struct TileKey: Equatable, Sendable {
+  let texture: String
+  let tone: PaperTone
+  private let knobs: [UInt8]
+  private let dark: Bool
+
+  init(
+    texture: String, tone: PaperTone, finish: PaperFinish = PaperFinish(), systemDark: Bool = false
+  ) {
+    self.texture = texture
+    self.tone = tone
+    var values = finish.controls.map(UInt8.init)
+    values[0] = 100
+    knobs = values
+    dark = values[4] > 0 && (finish.appearance == .auto ? systemDark : finish.appearance == .dark)
+  }
+
+  func render(_ neutral: Data) throws -> CGImage {
+    var data = neutral
+    let code =
+      switch tone {
+      case .original: MATTE_TONE_ORIGINAL
+      case .lightWarm: MATTE_TONE_LIGHT_WARM
+      case .warmPaper: MATTE_TONE_WARM_PAPER
+      }
+    if knobs != PaperFinish().controls.map(UInt8.init) {
+      let ok = data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+        matte_apply_finish(
+          bytes.bindMemory(to: UInt8.self).baseAddress!, bytes.count,
+          UInt8(code), knobs, dark)
+      }
+      guard ok else { throw NSError(domain: "SuePaper", code: 3) }
+    } else if code != MATTE_TONE_ORIGINAL {
+      data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+        matte_apply_tone(bytes.bindMemory(to: UInt8.self).baseAddress!, bytes.count, UInt8(code))
+      }
+    }
+    return try TextureStore.makeImage(data)
+  }
+}
+
+@MainActor
+final class TileRenderer {
+  private let store: TextureStore
+  private var neutral: (texture: String, data: Data)?
+  private var recent: [(TileKey, CGImage)] = []
+  private var requested: TileKey?
+  private var running = false
+
+  init(_ store: TextureStore) { self.store = store }
+
+  private func source(_ texture: String) throws -> Data {
+    if let neutral, neutral.texture == texture { return neutral.data }
+    let data = try store.neutral(texture)
+    neutral = (texture, data)
+    return data
+  }
+
+  private func remember(_ key: TileKey, _ image: CGImage) {
+    recent.insert((key, image), at: 0)
+    if recent.count > 6 { recent.removeLast() }
+  }
+
+  func image(_ key: TileKey) throws -> CGImage {
+    if let cached = recent.first(where: { $0.0 == key }) { return cached.1 }
+    let image = try key.render(source(key.texture))
+    remember(key, image)
+    return image
+  }
+
+  func cancel() { requested = nil }
+
+  // One background render at a time. Slider events replace the pending key.
+  func preview(
+    _ key: TileKey, completion: @escaping @MainActor (TileKey, Result<CGImage, Error>) -> Void
+  ) {
+    requested = key
+    if let cached = recent.first(where: { $0.0 == key }) {
+      requested = nil
+      completion(key, .success(cached.1))
+      return
+    }
+    guard !running else { return }
+    running = true
+    Task {
+      defer { running = false }
+      while let next = requested {
+        do {
+          let data = try source(next.texture)
+          let image = try await Task.detached(priority: .userInitiated) {
+            try next.render(data)
+          }.value
+          guard requested == next else { continue }
+          requested = nil
+          remember(next, image)
+          completion(next, .success(image))
+        } catch {
+          guard requested == next else { continue }
+          requested = nil
+          completion(next, .failure(error))
+        }
+      }
+    }
+  }
+}
+
 @MainActor
 final class TextureView: NSView {
   var image: CGImage { didSet { needsDisplay = true } }
 
-  var strength: Double { didSet { needsDisplay = true } }
+  var textureScale: CGFloat = 1 { didSet { if textureScale != oldValue { needsDisplay = true } } }
+  var strength: Double { didSet { if strength != oldValue { needsDisplay = true } } }
 
   init(frame: NSRect, image: CGImage, strength: Double) {
     self.strength = strength
@@ -102,18 +207,21 @@ final class TextureView: NSView {
   override func draw(_ dirtyRect: NSRect) {
     guard let context = NSGraphicsContext.current?.cgContext else { return }
     let scale = convertToBacking(NSRect(x: 0, y: 0, width: 1, height: 1)).width
-    Self.draw(image, in: context, bounds: bounds, scale: scale, strength: strength)
+    Self.draw(
+      image, in: context, bounds: bounds, scale: scale, strength: strength,
+      textureScale: textureScale)
   }
 
   static func draw(
-    _ image: CGImage, in context: CGContext, bounds: CGRect, scale: CGFloat, strength: Double
+    _ image: CGImage, in context: CGContext, bounds: CGRect, scale: CGFloat, strength: Double,
+    textureScale: CGFloat = 1
   ) {
     context.saveGState()
     context.clear(bounds)
     context.setAlpha(strength)
     context.interpolationQuality = .none
-    // A source pixel stays one backing pixel on Retina and mixed-DPI displays.
-    let side = CGFloat(image.width) / max(scale, 1)
+    // At original scale a source pixel stays one backing pixel on Retina and mixed-DPI displays.
+    let side = (CGFloat(image.width) * textureScale).rounded() / max(scale, 1)
     context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side), byTiling: true)
     context.restoreGState()
   }

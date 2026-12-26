@@ -1273,7 +1273,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       panel!.styleMask.contains(.nonactivatingPanel) && panel!.canBecomeKey
         && !panel!.canBecomeMain,
       "intensity panel is focusable without activating the app")
-    let view = panel!.contentView as! IntensitySliderView
+    let view = panel!.editor
     let slider = view.slider
     require(slider.window === panel, "slider lives in the native panel window")
     require(view.paperButtons[2].state == .on, "panel reflects menu texture")
@@ -1300,21 +1300,66 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       view.percent == 67 && view.percentLabel.stringValue == "67%"
         && slider.accessibilityValueDescription() == "67%" && currentOverlayIntensity() == 67,
       "slider starts synchronized with the persisted intensity")
+    let finish = view.finishEditor
+    let before = controller.paperImage
+    finish.presets.selectItem(at: 4)
+    _ = finish.presets.sendAction(finish.presets.action, to: finish.presets.target)
     let frontmostBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-      require(panel!.firstResponder === slider, "panel routes keyboard responder to the slider")
-      if !self.skipForegroundTests {
-        require(panel!.isKeyWindow, "panel takes keyboard focus on the slider")
-        require(
-          NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostBefore,
-          "opening the panel does not change the frontmost application")
+    waitForFinishChange(from: before) {
+      let preview = self.controller.paperImage
+      require(
+        preview !== before && self.controller.settings.finish.preset == .original,
+        "live finish preview")
+      let workspace = NSWorkspace.shared.notificationCenter
+      for name in [
+        NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+        NSWorkspace.screensDidWakeNotification,
+      ] {
+        workspace.post(name: name, object: nil)
       }
-      self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 68) {
-        self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 69) {
-          self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 68) {
-            self.exerciseAccessibility(view)
+      require(
+        self.controller.overlays.allSatisfy {
+          let tile = $0.contentView as? TextureView
+          return tile?.image === preview && tile?.textureScale == 1.3 && $0.isVisible
+        }, "wake keeps finish and scale")
+      let appearance = NSApp.appearance
+      let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      NSApp.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+      self.waitForFinishChange(from: preview) {
+        require(
+          self.controller.settings.finish.preset == .original, "appearance preview never writes")
+        NSApp.appearance = appearance
+        finish.cancel.performClick(nil)
+        require(self.controller.paperImage === before, "native cancel restores original")
+        print(
+          "PASS: live finish preview, app appearance switch, synthetic sleep/wake notifications and rollback"
+        )
+        require(panel!.firstResponder === slider, "panel routes keyboard responder to the slider")
+        if !self.skipForegroundTests {
+          require(panel!.isKeyWindow, "panel takes keyboard focus on the slider")
+          require(
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostBefore,
+            "opening the panel does not change the frontmost application")
+        }
+        self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 68) {
+          self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 69) {
+            self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 68) {
+              self.exerciseAccessibility(view)
+            }
           }
         }
+      }
+    }
+
+  }
+
+  func waitForFinishChange(from image: CGImage?, attempts: Int = 100, done: @escaping () -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+      if self.controller.paperImage !== image {
+        done()
+      } else {
+        require(attempts > 0, "finish preview did not update after a preset or appearance change")
+        self.waitForFinishChange(from: image, attempts: attempts - 1, done: done)
       }
     }
   }
@@ -1578,7 +1623,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let menu = controller.statusItem!.menu!
     controller.menuNeedsUpdate(menu)
     menu.performActionForItem(at: 2)
-    let view = controller.intensityPanel!.contentView as! IntensitySliderView
+    let view = controller.intensityPanel!.editor
     let url = controller.settingsURL
     let backup = url.deletingLastPathComponent().appendingPathComponent("settings-backup.json")
     do {
@@ -1642,8 +1687,15 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let menu = controller.statusItem!.menu!
     controller.menuNeedsUpdate(menu)
     menu.performActionForItem(at: 2)
-    let view = controller.intensityPanel!.contentView as! IntensitySliderView
+    let view = controller.intensityPanel!.editor
+    let finish = view.finishEditor
+    finish.presets.selectItem(at: 1)
+    _ = finish.presets.sendAction(finish.presets.action, to: finish.presets.target)
+    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+      require(
+        self.controller.overlays.allSatisfy { !$0.isVisible },
+        "adaptive wake preview respects snooze")
       self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 18) {
         require(
           self.controller.overlays.allSatisfy { !$0.isVisible },
@@ -1659,7 +1711,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           menu.performActionForItem(at: 0)  // disable
           self.controller.menuNeedsUpdate(menu)
           menu.performActionForItem(at: 2)
-          let disabledView = self.controller.intensityPanel!.contentView as! IntensitySliderView
+          let disabledView = self.controller.intensityPanel!.editor
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             self.sliderStep(disabledView, keyCode: 123, characters: "\u{F702}", target: 17) {
               require(
@@ -1848,7 +1900,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           menu.item(at: 2)!.title == "纸纹设置 - 17%…",
           "restart recovers menu intensity readout")
         menu.performActionForItem(at: 2)
-        let excludedView = controller.intensityPanel!.contentView as! IntensitySliderView
+        let excludedView = controller.intensityPanel!.editor
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
           self.sliderStep(excludedView, keyCode: 124, characters: "\u{F703}", target: 18) {
             require(
@@ -1956,7 +2008,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       panel != nil && panel!.isVisible
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == fixturePID,
       "panel opens without stealing frontmost from the excluded application")
-    let excludedView = panel!.contentView as! IntensitySliderView
+    let excludedView = panel!.editor
     // The WindowServer can deliver key status after the menu action returns.
     func awaitFocus(_ attempts: Int) {
       guard panel!.isKeyWindow && panel!.firstResponder === excludedView.slider else {
@@ -2057,12 +2109,207 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   }
 }
 
+@MainActor
+func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) throws {
+  struct Vectors: Decodable {
+    struct Sample: Decodable {
+      let entry: FinishValue
+      let controls: [Int]
+      let tone: PaperTone?
+      let bgra: [String]
+    }
+    let paper: String
+    let points: [[Int]]
+    let cases: [Sample]
+    let fallbacks: [FinishValue]
+  }
+  let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: fixture))
+  let store = try TextureStore(directory: resources.appendingPathComponent("Textures"))
+  let neutral = try store.neutral(vectors.paper)
+  for entry in vectors.fallbacks {
+    require(PaperFinish(entry: entry).preset == .original, "invalid finish falls back locally")
+  }
+  for sample in vectors.cases {
+    let finish = PaperFinish(entry: sample.entry)
+    require(finish.controls == sample.controls, "Swift controls match the lab")
+    for (index, dark) in [false, true].enumerated() {
+      let key = TileKey(
+        texture: vectors.paper, tone: sample.tone ?? .original, finish: finish, systemDark: dark)
+      let image = try key.render(neutral)
+      let pixels = image.dataProvider!.data! as Data
+      let hex = vectors.points.map { point in
+        let offset = 4 * (point[0] + 512 * point[1])
+        return pixels[offset..<(offset + 4)].map { String(format: "%02x", $0) }.joined()
+      }.joined()
+      require(hex == sample.bgra[index], "native finish matches \(finish.preset) dark=\(dark)")
+      if finish.preset == .original { require(pixels == neutral, "original exact bytes") }
+    }
+  }
+  print("PASS: shared finish vectors for both appearances, overrides, tones and damaged entries")
+
+  for language in AppLanguage.allCases {
+    let view = IntensitySliderView(intensity: 67, swatches: store.swatches(), text: .make(language))
+    view.syncPaper(Settings())
+    let small = NSRect(x: 0, y: 0, width: 800, height: 480)
+    let panel = IntensityPanel(view: view, visibleFrame: small)
+    let editor = view.finishEditor
+    require(
+      editor.disclosure.state == .off && editor.sliders.count == 6, "advanced initially closed")
+    require(editor.reset.frame.maxX < editor.cancel.frame.minX, "localized actions fit \(language)")
+    editor.disclosure.performClick(nil)
+    require(
+      panel.frame.height <= small.height - 16 && view.frame.height > 800, "small panel scrolls")
+    panel.makeFirstResponder(editor.sliders.last)
+    require(editor.sliders.last!.visibleRect.height > 0, "last knob reachable")
+    panel.makeFirstResponder(view.paperButtons[0])
+    require(view.paperButtons[0].visibleRect.height > 0, "scroll back to papers")
+    editor.disclosure.performClick(nil)
+    require(view.frame.height == 620, "collapse restores height")
+  }
+
+  let directory = scratch.appendingPathComponent("finish")
+  let app = try AppController(settingsDirectory: directory, resources: resources)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  let source = Data(
+    """
+    {"enabled":false,"intensity":20,"tone":"LightWarm","language":"zh-Hans",
+     "schedule":{"timed":true,"start":"20:30"},"exclusions":["synthetic"],
+     "paperFinishes":{"ClassicMatte":{"future":[true,null]},"RicePaper":{"preset":"coarse"}}}
+    """.utf8)
+  try source.write(to: app.settingsURL)
+  app.foregroundIdentityProvider = { "synthetic" }
+  try app.start(presentUI: false)
+  defer { app.shutdown() }
+  let baseline = app.settings
+  let original = app.paperImage
+  app.snooze(for: 300)
+  let snooze = app.visibility.snoozeUntil
+  let panel = app.makeIntensityPanel(visibleFrame: NSRect(x: 0, y: 0, width: 1200, height: 1000))
+  let view = panel.editor
+  let editor = view.finishEditor
+  func snapshot(_ name: String, _ appearance: NSAppearance.Name) throws {
+    panel.appearance = NSAppearance(named: appearance)
+    view.wantsLayer = true
+    view.effectiveAppearance.performAsCurrentDrawingAppearance {
+      view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
+    view.layoutSubtreeIfNeeded()
+    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: rep)
+    try rep.representation(using: .png, properties: [:])!.write(
+      to: evidence.appendingPathComponent(name + ".png"))
+  }
+  func select(_ popup: NSPopUpButton, _ index: Int) {
+    popup.selectItem(at: index)
+    _ = popup.sendAction(popup.action, to: popup.target)
+  }
+  select(editor.presets, 4)
+  editor.disclosure.performClick(nil)
+  select(editor.backgrounds, 2)
+  let start = Date()
+  for n in 1...100 {
+    let slider = editor.sliders[3]
+    slider.doubleValue = Double(n)
+    _ = slider.sendAction(slider.action, to: slider.target)
+  }
+  let elapsed = Date().timeIntervalSince(start)
+  let deadline = Date().addingTimeInterval(3)
+  while app.paperImage === original && Date() < deadline {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  let settled = Date().timeIntervalSince(start)
+  let expected = try TileKey(texture: baseline.texture, tone: baseline.tone, finish: editor.draft)
+    .render(neutral)
+  require(
+    app.paperImage!.dataProvider!.data! as Data == expected.dataProvider!.data! as Data,
+    "latest preview wins")
+  require(
+    app.settings == baseline && (try? Data(contentsOf: app.settingsURL)) == source,
+    "preview never writes")
+  let preview = app.paperImage
+  require(editor.sliders[0].accessibilityPerformIncrement(), "accessible one-point scale")
+  require(app.paperImage === preview && editor.draft.controls[0] == 131, "scale reuses the tile")
+  print(
+    "PASS: 100 continuous slider actions in \(elapsed * 1000) ms, settled in \(settled * 1000) ms, final pixels and scale reuse"
+  )
+  try snapshot("finish-preview-dark", .darkAqua)
+  editor.cancel.performClick(nil)
+  require(app.paperImage === original && editor.draft == baseline.finish, "cancel restores pixels")
+  select(editor.presets, 4)
+  select(editor.backgrounds, 1)
+  require(editor.sliders[2].accessibilityPerformDecrement(), "density adjusts")
+  let custom = editor.draft
+  editor.save.performClick(nil)
+  require(
+    app.settings.finish == custom && app.settings.opacity == 20 && view.percent == 67,
+    "save preserves precision")
+  require(editor.status.stringValue == AppLanguage.zhHans.finishSaved, "success is visible")
+  try snapshot("finish-saved-light", .aqua)
+  require(editor.sliders[2].accessibilityPerformDecrement(), "try a different custom value")
+  select(editor.presets, 1)
+  editor.save.performClick(nil)
+  view.paperButtons[4].performClick(nil)
+  require(
+    editor.draft.preset == .coarse && editor.draft.custom == nil, "other paper has its own settings"
+  )
+  view.paperButtons[0].performClick(nil)
+  require(
+    editor.draft.preset == .adaptive && editor.draft.custom == custom.custom,
+    "preset retains custom")
+  select(editor.presets, 5)
+  require(editor.draft == custom, "custom selectable again")
+  editor.reset.performClick(nil)
+  editor.save.performClick(nil)
+  var restored = baseline
+  var finish = PaperFinish()
+  finish.custom = custom.custom
+  restored.finish = finish
+  require(
+    app.settings == restored && app.visibility.snoozeUntil == snooze && app.paperImage === original,
+    "restore is local")
+  let persisted = try Data(contentsOf: app.settingsURL)
+  require(String(decoding: persisted, as: UTF8.self).contains("future"), "unknown fields retained")
+  try source.write(to: app.settingsURL)
+  select(editor.presets, 3)
+  editor.save.performClick(nil)
+  require(
+    app.settings == restored && app.paperImage === original
+      && editor.status.stringValue == AppLanguage.zhHans.finishFailed, "save conflict rolls back")
+  try snapshot("finish-failure", .aqua)
+  try persisted.write(to: app.settingsURL)
+  select(editor.presets, 5)
+  require(
+    editor.draft.appearance == .auto && editor.draft.custom == custom.custom,
+    "reset preserves knobs and clears override")
+  select(editor.backgrounds, 1)
+  editor.save.performClick(nil)
+  require(app.settings.finish == custom, "retry saved custom")
+  panel.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+  panel.orderBack(nil)
+  select(editor.presets, 3)
+  panel.close()
+  RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+  require(
+    app.intensityPanel == nil && app.settings.finish == custom, "closing cancels late preview")
+  let pixels = app.paperImage!.dataProvider!.data! as Data
+  app.shutdown()
+  let reopened = try AppController(settingsDirectory: directory, resources: resources)
+  try reopened.start(presentUI: false)
+  defer { reopened.shutdown() }
+  require(
+    reopened.settings.finish == custom
+      && reopened.paperImage!.dataProvider!.data! as Data == pixels, "restart restores exact tile")
+  print(
+    "PASS: eight localizations, scrolling, per-paper drafts, cancel, reset, save failure, retry and restart"
+  )
+}
+
 @main
 struct Tests {
   @MainActor static func main() throws {
     require(
-      CommandLine.arguments.count == 5 || CommandLine.arguments.last == "--fixtures-only",
-      "tests RESOURCES SCRATCH EVIDENCE ZONE_FIXTURE [--fixtures-only]")
+      CommandLine.arguments.count == 6 || CommandLine.arguments.last == "--fixtures-only",
+      "tests RESOURCES SCRATCH EVIDENCE ZONE_FIXTURE FINISH_FIXTURE [--fixtures-only]")
     let resources = URL(fileURLWithPath: CommandLine.arguments[1])
     let scratch = URL(fileURLWithPath: CommandLine.arguments[2])
     let evidence = URL(fileURLWithPath: CommandLine.arguments[3])
@@ -2079,6 +2326,9 @@ struct Tests {
     try settingsTests(scratch)
     try scheduleTests(fixture: URL(fileURLWithPath: CommandLine.arguments[4]), scratch: scratch)
     try textureTests(resources: resources, evidence: evidence)
+    try finishTests(
+      resources: resources, scratch: scratch, evidence: evidence,
+      fixture: URL(fileURLWithPath: CommandLine.arguments[5]))
     try toneTextureTests(resources: resources, evidence: evidence)
     try visibilityMenuTests(resources: resources, scratch: scratch)
     try recoveryTests(resources: resources, scratch: scratch)

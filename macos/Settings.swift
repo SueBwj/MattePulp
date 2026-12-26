@@ -16,7 +16,7 @@ struct Settings: Codable, Equatable {
   static let defaultOpacity = 20.0
   // Keep the original opacity on disk, including values between slider stops.
   private enum CodingKeys: String, CodingKey {
-    case enabled, texture, tone, exclusions, language, schedule
+    case enabled, texture, tone, exclusions, language, schedule, paperFinishes
     case opacity = "intensity"
   }
   var enabled = true
@@ -25,6 +25,15 @@ struct Settings: Codable, Equatable {
   var intensity: Int {
     get { Int((opacity * 100 / Self.baseOpacity).rounded()) }
     set { opacity = Double(newValue) * Self.baseOpacity / 100 }
+  }
+  private var paperFinishes: [String: FinishValue]?
+  var finish: PaperFinish {
+    get { PaperFinish(entry: paperFinishes?[texture]) }
+    set {
+      let entry = newValue.merging(into: paperFinishes?[texture])
+      if paperFinishes == nil { paperFinishes = [:] }
+      paperFinishes?[texture] = entry
+    }
   }
   var tone = PaperTone.original
   // Bundle identifiers, or executable URLs for apps without a bundle identifier.
@@ -53,6 +62,7 @@ struct Settings: Codable, Equatable {
       (try? values.decode([Exclusion].self, forKey: .exclusions))?.compactMap(\.identity) ?? []
     language = try? values.decode(String.self, forKey: .language)
     schedule = (try? values.decode(ScheduleSettings.self, forKey: .schedule)) ?? ScheduleSettings()
+    paperFinishes = try? values.decode([String: FinishValue].self, forKey: .paperFinishes)
     normalize()
   }
 
