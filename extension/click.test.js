@@ -1076,3 +1076,29 @@ test('Navigation recovery: denied access clears the tab state rather than retryi
   assert.equal(attempts, 1);
   assert.deepEqual(session, {});
 });
+
+test('Closing stays retryable if both session removal and overwrite fail', async t => {
+  let blocked = true;
+  let closed = false;
+  installChromeProxy(t, {
+    session: {
+      remove: async () => { if (blocked) throw Error('remove failed'); },
+      set: async () => { throw Error('set failed'); },
+    },
+    executeScript: async ({func}) => {
+      if (func === inspectOverlay) return [{result: {active:true, textureId:'Parchment', intensity:20}}];
+      if (func === closeOverlay) closed = true;
+      return [{result: {status:'closed'}}];
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const close = () => handleMessage({type:'close', tabId:903});
+  const failed = await close();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.supported, true);
+  assert.equal(failed.active, true);
+  assert.equal(closed, false);
+  blocked = false;
+  assert.equal((await close()).ok, true);
+  assert.equal(closed, true);
+});

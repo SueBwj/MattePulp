@@ -251,7 +251,7 @@ export function initPopup(root = document, api = chrome) {
   slider.addEventListener('pointerdown', () => {
     if (!state.ready || !state.supported) return;
     pointerDragging = true;
-    dragStartValue = sliderIntensity(slider);
+    dragStartValue = state.intensity;
     dragStartActive = state.active;
     dragPreviewed = false;
   });
@@ -276,37 +276,39 @@ export function initPopup(root = document, api = chrome) {
   slider.addEventListener('pointerup', () => {
     if (!pointerDragging) return;
     const wasPreviewed = dragPreviewed;
-    const startValue = dragStartValue;
+    const startValue = Math.round(dragStartValue * 100 / MAX_INTENSITY);
     const startActive = dragStartActive;
     queueMicrotask(() => {
       if (!pointerDragging) return;
       pointerDragging = false;
       dragPreviewed = false;
       const current = sliderIntensity(slider);
-      if (!wasPreviewed || !isValidIntensity(current) || current !== startValue) return;
+      if (!wasPreviewed || !isValidIntensity(current) || Number(slider.value) !== startValue) return;
       if (!startActive) {
-        void commitApply(state.texture, current, true);
+        void commitApply(state.texture, dragStartValue, true);
       } else {
-        void send({type: 'cancel-preview'}).then(response => {
-          if (response?.ok && typeof response.active === 'boolean') {
-            applyServerState(response);
-            render();
-          }
-        });
+        void cancelPreview();
       }
     });
   });
 
+  async function cancelPreview() {
+    const seq = ++uiSeq;
+    state.active = dragStartActive;
+    state.intensity = dragStartValue;
+    render();
+    const response = await send({type: 'cancel-preview'});
+    if (seq !== uiSeq || response?.cancelled) return;
+    applyServerState(response ?? {});
+    if (!response?.ok) applyErrorNotice(response ?? {});
+    render();
+  }
+
   slider.addEventListener('pointercancel', () => {
     if (!pointerDragging) return;
     pointerDragging = false;
+    if (dragPreviewed) void cancelPreview();
     dragPreviewed = false;
-    const seq = ++uiSeq;
-    void send({type: 'cancel-preview'}).then(response => {
-      if (seq !== uiSeq || !response?.ok) return;
-      applyServerState(response);
-      render();
-    });
   });
 
   toggleBtn.addEventListener('click', () => {

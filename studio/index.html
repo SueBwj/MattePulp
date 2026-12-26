@@ -41,10 +41,11 @@
     <div class="group" id="tone"><button value="Original">原色</button><button value="LightWarm">浅暖</button><button value="WarmPaper">暖纸</button></div>
     <div class="files">
       <input hidden id="file" type="file" accept=".json,application/json">
-      <button id="load">导入设置</button>
-      <button id="save">导出 settings.json</button>
+      <button id="load">导入 JSON</button>
+      <button id="preset">导出外观预设</button>
+      <button id="save" disabled>导出完整配置</button>
     </div>
-    <p id="note" role="status">仅在样张内预览。先导入已有设置，导出时可保留定时、排除列表等选项。</p>
+    <p id="note" role="status">外观预设仅含纸纹、色调和强度，请勿覆盖 settings.json。要导出完整配置，请先导入桌面端原文件。</p>
   </aside>
 </main>
 <script>

@@ -18,6 +18,7 @@ const TITLE_UNAVAILABLE = chrome.i18n.getMessage('blocked');
 
 let nextAction = 0;
 const latest = new Map();
+const previews = new Map();
 const baselines = new Map();
 const renderedTexture = new Map();
 const sessionWrites = new Map();
@@ -31,7 +32,8 @@ function writeSession(tabId, value) {
   const previous = sessionWrites.get(tabId) ?? Promise.resolve();
   const write = previous.catch(() => {}).then(() => value
     ? chrome.storage.session.set({[key]: value})
-    : chrome.storage.session.remove(key));
+    // If removal fails, overwrite the stale restore record in the same write queue.
+    : chrome.storage.session.remove(key).catch(() => chrome.storage.session.set({[key]: null})));
   sessionWrites.set(tabId, write);
   return write.finally(() => {
     if (sessionWrites.get(tabId) === write) sessionWrites.delete(tabId);
@@ -80,9 +82,10 @@ async function inspectTab(tabId) {
   return {active: false};
 }
 
-async function renderToTab(tabId, texture, intensity, tryFastPath) {
+async function renderToTab(tabId, texture, intensity, tryFastPath, token) {
   if (tryFastPath) {
     const fast = await runInTopFrame(tabId, setOverlayIntensity, [texture, intensity]);
+    if (token !== undefined && latest.get(tabId) !== token) return {status: 'cancelled'};
     if (fast?.status === 'shown') {
       renderedTexture.set(tabId, texture);
       return fast;
@@ -157,6 +160,7 @@ async function handlePreview(tabId, texture, intensity) {
   }
   const token = ++nextAction;
   latest.set(tabId, token);
+  previews.set(tabId, token);
   try {
     if (!baselines.has(tabId)) {
       const baseline = await inspectTab(tabId);
@@ -166,17 +170,18 @@ async function handlePreview(tabId, texture, intensity) {
       else renderedTexture.delete(tabId);
     }
     const tryFast = renderedTexture.get(tabId) === texture;
-    const result = await renderToTab(tabId, texture, intensity, tryFast);
+    const result = await renderToTab(tabId, texture, intensity, tryFast, token);
     if (latest.get(tabId) !== token || result?.status === 'cancelled') {
       return {ok: false, cancelled: true};
     }
     if (result?.status !== 'shown') throw new Error('Paper unavailable');
-    await setActionIndicator(tabId, '', TITLE_SHOWN);
+    if (!await setActionIndicator(tabId, '', TITLE_SHOWN, token)) return {ok: false, cancelled: true};
     return {ok: true, supported: true, active: true, texture, intensity};
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     return await handleApplyFailure(tabId, token);
   } finally {
+    if (previews.get(tabId) === token) previews.delete(tabId);
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
 }
@@ -197,7 +202,7 @@ async function handleApply(tabId, texture, intensity, persist) {
       else renderedTexture.delete(tabId);
     }
     const tryFast = renderedTexture.get(tabId) === texture;
-    const result = await renderToTab(tabId, texture, intensity, tryFast);
+    const result = await renderToTab(tabId, texture, intensity, tryFast, token);
     if (latest.get(tabId) !== token || result?.status === 'cancelled') {
       return {ok: false, cancelled: true};
     }
@@ -303,7 +308,11 @@ async function handleApplyFailure(tabId, token, retry) {
 
 async function handleCancelPreview(tabId) {
   const baseline = baselines.get(tabId);
-  if (!baseline) return {ok: true, cancelled: false};
+  if (!baseline) {
+    // The first preview may still be waiting for inspectTab. Leave newer actions alone.
+    if (previews.has(tabId) && previews.get(tabId) === latest.get(tabId)) latest.delete(tabId);
+    return {ok: true, cancelled: false};
+  }
   const token = ++nextAction;
   latest.set(tabId, token);
   baselines.delete(tabId);
@@ -335,8 +344,12 @@ async function handleClose(tabId) {
   try {
     const cleared = await writeSession(tabId, null).then(() => true, () => false);
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
+    if (!cleared) {
+      // Keep the live state consistent with storage and let the user try closing again.
+      const live = await handleGetState(tabId);
+      return {...live, ok: false, errorCode: 'apply-failed'};
+    }
     await runInTopFrame(tabId, closeOverlay);
-    if (!cleared) throw new Error('Unable to clear session state');
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     await setActionIndicator(tabId, '', TITLE_CLOSED);
     const {prefs} = await readPreferences();

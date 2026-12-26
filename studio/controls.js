@@ -14,7 +14,7 @@ const descriptions = {
 };
 const defaults = {texture:'ClassicMatte', intensity:20, tone:'Original'};
 const storageKey = 'MattePulp.paper';
-let settings = {...defaults}, original = {}, mode = 'full';
+let settings = {...defaults}, original = null, mode = 'full';
 const drawPaper = paperRenderer(sheet, canvas);
 const images = new Map();
 
@@ -97,6 +97,9 @@ slider.oninput = () => change({intensity:Number(slider.value) * baseIntensity / 
 byId('split').oninput = showSplit;
 byId('dark').onclick = event => event.currentTarget.setAttribute('aria-pressed',sheet.classList.toggle('dark'));
 byId('reset').onclick = () => {
+  original = null;
+  byId('save').disabled = true;
+  byId('note').textContent = '已恢复默认外观。如需导出完整配置，请重新导入桌面端原文件。';
   mode = 'full';
   byId('split').value = 50;
   sheet.classList.remove('dark');
@@ -111,20 +114,33 @@ byId('file').onchange = async event => {
     if (file.size > 1024*1024) throw Error('oversize');
     const data = JSON.parse(await file.text());
     const values = validate(data);
-    original = data;
+    // Only the appearance goes into local storage. A preset can also edit a loaded file.
+    const preset = Object.keys(data).every(key => Object.hasOwn(defaults, key));
+    if (!preset) original = data;
+    byId('save').disabled = !original;
+    byId('note').textContent = original
+      ? '已载入桌面配置。导出完整配置时仅更新外观，保留定时、排除列表等字段。刷新后需重新导入原文件。'
+      : '已载入外观预设。请勿用预设覆盖桌面配置。';
     change(values);
-    byId('note').textContent = '已载入设置。导出时只更新纸纹、色调和强度，其他字段保持原样。';
   } catch {
     byId('note').textContent = '导入失败，请检查文件格式和强度范围。当前设置未改变。';
   } finally { event.target.value = ''; }
 };
-byId('save').onclick = () => {
+function download(name, data) {
   const link = document.createElement('a');
-  link.download = 'settings.json';
-  link.href = URL.createObjectURL(new Blob([JSON.stringify({...original,...settings},null,2)], {type:'application/json'}));
+  link.download = name;
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)], {type:'application/json'}));
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  byId('note').textContent = '退出桌面端，备份原设置后再放入下载的文件，重新启动即可应用。';
+}
+byId('preset').onclick = () => {
+  download('matte-pulp-appearance.json', settings);
+  byId('note').textContent = '外观预设可在试纸间导入。请勿用它覆盖桌面端 settings.json。';
+};
+byId('save').onclick = () => {
+  if (!original) return;
+  download('settings.json', {...original,...settings});
+  byId('note').textContent = '完整配置含原文件的私密信息，请妥善保管。退出桌面端并备份原文件后再替换。';
 };
 new ResizeObserver(paint).observe(sheet);
 render();

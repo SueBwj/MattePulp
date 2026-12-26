@@ -248,7 +248,9 @@ body {
 .texture-name {
   grid-area: 1 / 2;
   word-break: keep-all;
-  hyphens: auto;
+  /* Reserve room for long German names with wider system fonts. */
+  font-size: 12px;
+  letter-spacing: -0.01em;
 }
 
 .texture-check {

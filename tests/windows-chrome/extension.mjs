@@ -386,7 +386,10 @@ async function checkPaperGrid(popup) {
       for (const scale of [1, 1.25, 2]) {
         document.body.style.zoom = scale;
         for (const texts of [originals, names]) {
-          labels.forEach((label, i) => { label.textContent = texts[i]; });
+          labels.forEach((label, i) => {
+            label.style.fontFamily = texts === names ? 'Verdana, system-ui' : '';
+            label.textContent = texts[i];
+          });
           cards.forEach((card, i) => {
             const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
             const box = card.getBoundingClientRect();
@@ -413,7 +416,7 @@ async function checkPaperGrid(popup) {
     }
     document.body.style.zoom = '';
     document.body.style.width = '';
-    labels.forEach((label, i) => { label.textContent = originals[i]; });
+    labels.forEach((label, i) => { label.style.fontFamily = ''; label.textContent = originals[i]; });
     return errors;
   })()`);
   assert.deepEqual(layout, [], 'Paper names fit without broken words at 320/400px and 100%, 125%, 200% zoom');
@@ -626,6 +629,17 @@ async function checkStudioPixels(page) {
     'Each warmer tone must increase red relative to blue');
 }
 
+async function readDownload(file) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return JSON.parse(await readFile(file, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT' || attempt >= 200) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+}
+
 async function checkStudioSettings(page) {
   const {root} = await page.call('DOM.getDocument');
   const {nodeId} = await page.call('DOM.querySelector', {nodeId: root.nodeId, selector: '#file'});
@@ -675,20 +689,11 @@ async function checkStudioSettings(page) {
   await browser.call('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath});
   try {
     await evalIn(page, "document.querySelector('#save').click()");
-    const output = join(downloadPath, 'settings.json');
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const exported = await readFile(output, 'utf8');
-        assert.deepEqual(JSON.parse(exported), {...original, ...edited});
-        await evalIn(page, "document.querySelector('#reset').click()");
-        await load(exported);
-        assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 5, edited]);
-        break;
-      } catch (error) {
-        if (error.code !== 'ENOENT' || attempt >= 200) throw error;
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-    }
+    const exported = await readDownload(join(downloadPath, 'settings.json'));
+    assert.deepEqual(exported, {...original, ...edited});
+    await evalIn(page, "document.querySelector('#reset').click()");
+    await load(JSON.stringify(exported));
+    assert.deepEqual(await state(), ['BambooLaid', 'WarmPaper', 5, edited]);
   } finally {
     await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
   }
@@ -696,7 +701,79 @@ async function checkStudioSettings(page) {
   await evalIn(page, "document.querySelector('#reset').click()");
   assert.deepEqual(await state(), ['ClassicMatte', 'Original', 67,
     {texture:'ClassicMatte', tone:'Original', intensity:20}]);
+  await load(JSON.stringify(other));
+  assert(await evalIn(page, "document.querySelector('#save').disabled"));
+  await load(JSON.stringify(original));
+  assert(await evalIn(page, "!document.querySelector('#save').disabled"));
   console.log('Studio settings import, invalid-file rollback, local storage, download and reset passed.');
+}
+
+async function checkCancellation(extensionId, url, worker) {
+  const {page, id} = await pageFor(url);
+  await browser.call('Target.activateTarget', {targetId:id});
+  const popup = await openPopup(extensionId);
+  const {targetInfos} = await browser.call('Target.getTargets');
+  const sw = targetInfos.find(t => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
+  const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+  const background = expression => browser.call('Runtime.evaluate',
+    {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+  try {
+    await background(`(() => {
+      const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+      const ready = Promise.withResolvers(), release = Promise.withResolvers();
+      globalThis.inspectStarted = ready.promise;
+      globalThis.releaseInspect = release.resolve;
+      chrome.scripting.executeScript = async request => {
+        if (request.func.name !== 'inspectOverlay') return execute(request);
+        chrome.scripting.executeScript = execute;
+        const live = await execute(request);
+        ready.resolve();
+        await release.promise;
+        return live;
+      };
+    })()`);
+    await evalIn(popup, `(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = msg => globalThis[msg.type === 'close' ? 'closeResult' : msg.type] = send(msg);
+      const slider = document.querySelector('#intensity-slider');
+      slider.dispatchEvent(new PointerEvent('pointerdown'));
+      slider.value = 80;
+      slider.dispatchEvent(new Event('input'));
+    })()`);
+    await within(background('inspectStarted'), 'Delayed preview');
+    await evalIn(popup, `document.querySelector('#intensity-slider').dispatchEvent(new PointerEvent('pointercancel'))`);
+    await within(evalIn(popup, "window['cancel-preview']"), 'Cancel before inspection completes');
+    await background('releaseInspect()');
+    await within(evalIn(popup, "Promise.all([window['preview-intensity'],window['cancel-preview']])"), 'Cancelled preview');
+    assert.equal(await evalIn(page, overlay), false);
+    const ui = await popupState(popup);
+    assert.equal(ui.statusState, 'off');
+    assert.equal(ui.intensity, 50);
+    await clickInPopup(popup, '#toggle-btn');
+    await evalIn(popup, 'window.apply');
+    await waitOverlayState(page, true);
+    await background(`(() => {
+      const remove = chrome.storage.session.remove.bind(chrome.storage.session);
+      chrome.storage.session.remove = () => {
+        chrome.storage.session.remove = remove;
+        return Promise.reject(Error('Injected remove failure'));
+      };
+    })()`);
+    await clickInPopup(popup, '#toggle-btn');
+    assert.equal(await evalIn(popup, 'window.closeResult.then(response => response.ok)'), true);
+    assert.equal(await evalIn(worker, 'chrome.storage.session.get(null).then(data => Object.values(data).some(Boolean))'), false);
+    await waitOverlayState(page, false);
+    await closePopup(extensionId, popup);
+    const loaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(loaded, 'Reload after close');
+    assert.equal(await evalIn(page, overlay), false);
+    console.log('Delayed preview cancelled and failed session removal survived reload.');
+  } finally {
+    await browser.call('Target.detachFromTarget', {sessionId});
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+  }
 }
 
 async function checkStudio(path) {
@@ -729,6 +806,21 @@ async function checkStudio(path) {
       ['Mulberry', 'LightWarm', '17']);
     await checkStudioPixels(page);
     await checkStudioSettings(page);
+    const refreshed = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(refreshed, 'Forget the imported desktop settings');
+    assert(await evalIn(page, "document.querySelector('#save').disabled"));
+    const downloadPath = await mkdtemp(join(profile, 'preset-'));
+    await browser.call('Browser.setDownloadBehavior', {behavior:'allow', downloadPath});
+    try {
+      await evalIn(page, "document.querySelector('#preset').click()");
+      const file = join(downloadPath, 'matte-pulp-appearance.json');
+      assert.deepEqual(await readDownload(file), {texture:'RicePaper', tone:'Original', intensity:15});
+      assert.match(await evalIn(page, "document.querySelector('#note').textContent"), /请勿.*覆盖/);
+      console.log('Reload exports only the appearance preset, without desktop fields.');
+    } finally {
+      await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
+    }
     await page.call('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 2, mobile: true});
     assert(await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
   } finally {
@@ -769,6 +861,7 @@ try {
   assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting', 'storage']);
   assert.deepEqual(permissions.origins, []);
 
+  await checkCancellation(extension.id, readingUrl, worker);
   const normal = await cspFixture(false, extension.id, worker);
   assert.equal(await cspFixture(true, extension.id, worker), normal, 'The image policy must not change the rendered paper');
 
