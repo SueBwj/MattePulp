@@ -379,7 +379,7 @@ body {
 
 .action-btn[aria-checked="true"] { background: var(--accent-fill) }
 .action-btn[aria-checked="true"]::before { transform: translateX(18px) }
-.action-btn:enabled:hover { outline: 1px solid var(--fg-muted); outline-offset: 2px }
+.action-btn:enabled:hover:not(:focus-visible) { outline: 1px solid var(--fg-muted); outline-offset: 2px }
 
 .action-btn:disabled {
   opacity: 0.5;

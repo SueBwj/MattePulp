@@ -288,13 +288,17 @@ async function popupState(popup) {
   })`);
 }
 
-async function clickInPopup(popup, selector) {
-  const rect = await evalIn(popup, `(() => {
+async function popupCenter(popup, selector) {
+  return evalIn(popup, `(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) throw new Error('Missing element ' + ${JSON.stringify(selector)});
     const r = el.getBoundingClientRect();
     return {x: r.left + r.width / 2, y: r.top + r.height / 2};
   })()`);
+}
+
+async function clickInPopup(popup, selector) {
+  const rect = await popupCenter(popup, selector);
   await popup.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount: 1});
   await popup.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount: 1});
 }
@@ -1953,11 +1957,32 @@ try {
   assert(reducedDuration.split(',').every(part => part.trim() === '0s'), `prefers-reduced-motion must disable transitions (got ${reducedDuration})`);
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
 
+  const switchOutline = async state => {
+    const outline = await evalIn(popup, `(() => {
+      const button = document.querySelector('#toggle-btn:enabled${state}');
+      if (!button) return null;
+      const style = getComputedStyle(button);
+      return {width: style.outlineWidth, color: style.outlineColor, style: style.outlineStyle, offset: style.outlineOffset};
+    })()`);
+    assert(outline, `Expected enabled switch matching ${state}`);
+    assert.equal(outline.style, 'solid');
+    assert.equal(outline.offset, '2px');
+    return outline;
+  };
+  await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', ...await popupCenter(popup, '#toggle-btn')});
+  assert.equal((await switchOutline(':hover:not(:focus-visible)')).width, '1px');
+
   const focusedIds = [];
   for (let i = 0; i < 13; i++) {
     await sendKey(popup, 'Tab', 'Tab', 9);
     const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.dataset?.tone || document.activeElement?.tagName`);
     focusedIds.push(active);
+    if (i === 0) {
+      const both = await switchOutline(':hover:focus-visible');
+      await popup.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 1, y: 1});
+      const focus = await switchOutline(':focus-visible:not(:hover)');
+      assert.deepEqual(both, focus, 'Hover must preserve the keyboard focus ring');
+    }
     if (i <= 1) {
       assert(await evalIn(popup, `document.activeElement.matches(':focus-visible') &&
         getComputedStyle(document.activeElement).outlineWidth === '2px'`));
