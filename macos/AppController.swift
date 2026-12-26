@@ -10,7 +10,9 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private lazy var swatches = textures.swatches()
   private let loginItem: LoginItem
   private var loginItemChangeFailed = false
-  private(set) var settings = Settings()
+  private var settingsFile: SettingsFile?
+  private let defaults = Settings()
+  var settings: Settings { settingsFile?.settings ?? defaults }
   private(set) var visibility = Visibility()
   private(set) var overlays: [Overlay] = []
   private(set) var statusItem: NSStatusItem?
@@ -72,10 +74,12 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       lock = -1
       throw error == EWOULDBLOCK ? StartupError.alreadyRunning : StartupError.lockUnavailable
     }
-    // Checked before loading: a settings file that exists in any form (with or without a
-    // language field, even if unreadable) marks an existing user who never sees the entry.
-    firstLaunch = !FileManager.default.fileExists(atPath: settingsURL.path)
-    do { settings = try Settings.load(from: settingsURL) } catch {
+    do {
+      let file = try SettingsFile(url: settingsURL)
+      settingsFile = file
+      firstLaunch = file.firstLaunch
+      if file.needsBackup { lastError = .partialSettings }
+    } catch {
       record(error, notice: .loadFailed)
     }
     paperImage = try textures.image(texture: settings.texture, tone: settings.tone)
@@ -236,13 +240,16 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   @discardableResult
   private func change(_ updated: Settings) -> Bool {
     defer { (intensityPanel?.contentView as? IntensitySliderView)?.syncPaper(settings) }
+    guard settingsFile != nil else {
+      lastError = .loadFailed
+      return false
+    }
     do {
       var image = paperImage
       if updated.texture != settings.texture || updated.tone != settings.tone {
         image = try textures.image(texture: updated.texture, tone: updated.tone)
       }
-      try updated.save(to: settingsURL)
-      settings = updated
+      try settingsFile?.save(updated)
       paperImage = image
       previewIntensity = nil
       if let image {
@@ -350,16 +357,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     }
     var updated = settings
     updated.intensity = value
-    do {
-      try updated.save(to: settingsURL)
-      settings = updated
-      lastError = nil
-      updateStrength()
-      applyVisibility()
-    } catch {
-      record(error, notice: .saveFailed)
-      restorePersistedIntensity()
-    }
+    if !change(updated) { restorePersistedIntensity() }
   }
 
   /// Discards an uncommitted preview without touching storage and restores overlays
@@ -440,6 +438,10 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       }
     }
     applyVisibility()
+  }
+
+  @objc func showSettingsFolder() {
+    NSWorkspace.shared.open(settingsURL.deletingLastPathComponent())
   }
 
   @objc func quit() { NSApp.terminate(nil) }
@@ -559,7 +561,12 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
         text.exclusionTitle(name: name, excluded: excluded),
         #selector(toggleExclusion), checked: excluded)
     }
-    if let lastError { item(text.notice(lastError), nil) }
+    if let lastError {
+      item(text.notice(lastError), nil)
+      if lastError != .displaysFailed {
+        item(text.showSettingsFolder, #selector(showSettingsFolder))
+      }
+    }
     menu.addItem(.separator())
     appendLoginItemMenu(to: menu, text: text)
     menu.addItem(.separator())

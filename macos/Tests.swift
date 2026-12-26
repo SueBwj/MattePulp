@@ -137,6 +137,23 @@ func settingsTests(_ scratch: URL) throws {
     let decoded = try JSONDecoder().decode(Settings.self, from: data)
     require(decoded == oldTone, "invalid tone preserves every other field")
   }
+  for (key, bad) in [
+    ("enabled", "1"), ("texture", "[]"), ("language", "{}"), ("exclusions", "false"),
+    ("intensity", "-1"), ("tone", "0"), ("schedule", "null"),
+  ] {
+    var expected = Settings()
+    let intact: String
+    if key == "enabled" {
+      intact = #""texture":"RicePaper""#
+      expected.texture = "RicePaper"
+    } else {
+      intact = #""enabled":false"#
+      expected.enabled = false
+    }
+    let data = Data("{\"\(key)\":\(bad),\(intact)}".utf8)
+    let decoded = try JSONDecoder().decode(Settings.self, from: data)
+    require(decoded == expected, "bad \(key) falls back independently")
+  }
   let unknown = try JSONDecoder().decode(
     Settings.self,
     from: Data("{\"enabled\":false,\"intensity\":15,\"language\":\"xx\"}".utf8))
@@ -539,6 +556,98 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     require(view.percentLabel.stringValue == "\(percent)%", "one-percent slider steps")
   }
   print("PASS: approved reduction native menus and slider")
+}
+
+@MainActor
+func recoveryTests(resources: URL, scratch: URL) throws {
+  let fm = FileManager.default
+  for scenario in ["mixed", "corrupt", "read", "write"] {
+    let directory = scratch.appendingPathComponent("recovery-\(scenario)")
+    let app = try AppController(settingsDirectory: directory, resources: resources)
+    defer { app.shutdown() }
+    app.foregroundIdentityProvider = { nil }
+    let url = app.settingsURL
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let mixed = """
+      {"enabled":false,"language":"en","texture":"RicePaper","intensity":15,
+       "exclusions":["fixture",5,null,{},["bad"]],"schedule":{"timed":true}}
+      """
+    let source = Data((scenario == "corrupt" ? "{" : mixed).utf8)
+    if scenario == "read" {
+      try fm.createDirectory(at: url, withIntermediateDirectories: false)
+    } else if scenario == "write" {
+      try Settings().save(to: url)
+    } else {
+      try source.write(to: url)
+    }
+    try app.start(presentUI: false)
+    let menu = NSMenu()
+    app.populateMenu(menu, foreground: nil)
+    let before = app.settings
+    if scenario == "write" {
+      try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+    } else if scenario == "read" {
+      try fm.removeItem(at: url)
+      try source.write(to: url)
+    }
+    let text = MenuText.resolved(saved: before.language)
+    menu.item(withTitle: text.toneMenu)!.submenu!.performActionForItem(at: 1)
+    require(!app.firstLaunch, "existing settings never trigger language entry")
+    if scenario == "mixed" {
+      require(
+        !before.enabled && before.opacity == 15 && before.texture == "RicePaper"
+          && before.language == "en" && before.exclusions == ["fixture"] && before.schedule.timed,
+        "valid fields and entries survive a mixed exclusion list")
+      require(
+        menu.item(withTitle: text.notice(.partialSettings)) != nil
+          && app.settings.tone == .lightWarm,
+        "partial recovery warns before the first edit")
+      app.toggle()
+      let files = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+      let originals = files.filter { $0.lastPathComponent.hasPrefix("settings-original-") }
+      require(
+        originals.count == 1 && (try? Data(contentsOf: originals[0])) == source,
+        "first save preserves a byte-exact original once")
+      require((try? Settings.load(from: url)) == app.settings, "recovered settings reopen")
+    } else {
+      app.previewIntensity(12)
+      app.commitIntensity()
+      app.populateMenu(menu, foreground: nil)
+      let notice: MenuNotice = scenario == "write" ? .saveFailed : .loadFailed
+      require(
+        app.settings == before && app.previewIntensity == nil && app.lastError == notice
+          && menu.item(withTitle: text.notice(notice)) != nil
+          && menu.item(withTitle: text.showSettingsFolder)?.action
+            == #selector(AppController.showSettingsFolder),
+        "storage failure rolls back both editing paths and offers recovery")
+      if scenario == "write" {
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        require((try? Settings.load(from: url)) == before, "failed atomic write keeps original")
+        app.toggle()
+        require(app.lastError == nil && !app.settings.enabled, "retry after restoring write access")
+        try source.write(to: url)
+        app.toggle()
+        require(app.lastError == .saveFailed, "external edits require a reload")
+      }
+      require((try? Data(contentsOf: url)) == source, "never overwrite a recovered original")
+    }
+  }
+  for (value, percent) in [(15.0, 50), (20.0, 67), (30.0, 100), (20.2, 67)] {
+    let directory = scratch.appendingPathComponent("opacity-\(value)")
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let app = try AppController(settingsDirectory: directory, resources: resources)
+    defer { app.shutdown() }
+    app.foregroundIdentityProvider = { nil }
+    try Data("{\"intensity\":\(value),\"language\":\"en\"}".utf8).write(to: app.settingsURL)
+    try app.start(presentUI: false)
+    let menu = NSMenu()
+    app.populateMenu(menu, foreground: nil)
+    require(app.settings.intensity == percent && app.lastError == nil, "legacy file loads cleanly")
+    menu.item(withTitle: "Tone")!.submenu!.performActionForItem(at: 2)
+    let saved = try Settings.load(from: app.settingsURL)
+    require(saved.opacity == value && saved.tone == .warmPaper, "tone preserves legacy precision")
+  }
+  print("PASS: partial recovery, original backup, read/write failures and tone-only opacity")
 }
 
 @MainActor
@@ -1895,6 +2004,7 @@ struct Tests {
     try scheduleTests(fixture: URL(fileURLWithPath: CommandLine.arguments[4]), scratch: scratch)
     try textureTests(resources: resources, evidence: evidence)
     try toneTextureTests(resources: resources, evidence: evidence)
+    try recoveryTests(resources: resources, scratch: scratch)
     try toneMenuTests(resources: resources, scratch: scratch)
     try nativeMenuTests(resources: resources, scratch: scratch)
     try renderSyntheticLanguagePickerSnapshots(to: evidence)

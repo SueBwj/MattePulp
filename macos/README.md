@@ -18,7 +18,9 @@ Run `./build-macos.sh target/distribution --distribute` from the repository root
 
 Before publishing, serve that directory locally and use the download button in a browser. Keep quarantine intact. On a clean Mac user account with default security settings, mount the downloaded image, drag the app to Applications and launch it from Finder. Preview another language, confirm, then relaunch and check the menu language.
 
-Settings are atomically written. If they cannot be loaded, defaults are used with a menu error. A failed save leaves the current settings in effect and reports the failure in the menu. A file lock prevents two instances sharing the same settings directory. Snooze is intentionally session-only.
+The source build reads each setting and exclusion independently. Missing fields use defaults. If saving would discard values, the menu warns you and the first edit saves an exact copy as `settings-original-<UUID>.json` next to `settings.json`. Startup alone never rewrites the file.
+
+If the file is unreadable or the JSON is damaged, the app uses read-only defaults. Choose Open Settings Folder, fix permissions or repair or move `settings.json`, then relaunch. A failed atomic save keeps the active settings. Retry after restoring write access. If another editor changed the file, relaunch to load its changes. A file lock prevents two instances sharing the same settings directory. Snooze is intentionally session-only.
 
 For a short launch/exit check without writing normal user settings:
 
