@@ -1,0 +1,1115 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>MattePulp · 纸纹实验室</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      --bg: #f2f3ec;
+      --ink: #203a31;
+      --sub: #58695f;
+      --accent: #205444;
+      --line: #cdd5ca;
+      --box: #e4e9df;
+      --page: #fffefa;
+      --on: #fff;
+      --rust: #aa4a24;
+      --text: #293832;
+      --art: #275044;
+      --sun: #d87747;
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        14px/1.5 system-ui,
+        'PingFang SC',
+        'Microsoft YaHei',
+        sans-serif;
+    }
+    body.night {
+      --bg: #151c1a;
+      --ink: #e4ece5;
+      --text: #eeeae3;
+      --sub: #adbbb1;
+      --line: #41504a;
+      --box: #26332e;
+      --page: #131619;
+      --accent: #a0d9ba;
+      --on: #11271d;
+      --rust: #ffab81;
+      --art: #94b5ac;
+      --sun: #edaa87;
+      color-scheme: dark;
+    }
+    button,
+    select,
+    input {
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      accent-color: var(--accent);
+    }
+    button,
+    select {
+      background: transparent;
+      border: 1px solid transparent;
+      padding: 7px 10px;
+      border-radius: 7px;
+      white-space: nowrap;
+    }
+    select {
+      border-color: var(--line);
+      max-width: 100%;
+    }
+    button:hover {
+      background: var(--box);
+      color: var(--accent);
+    }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    [contenteditable]:focus-visible {
+      outline: 2px solid var(--rust);
+      outline-offset: 3px;
+    }
+    .wrap {
+      width: min(1180px, 93%);
+      margin: auto;
+    }
+    header,
+    .row,
+    .seg,
+    .cap,
+    .mast,
+    .brand,
+    .track,
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    header,
+    .row,
+    .cap,
+    .mast,
+    .track,
+    .legend {
+      justify-content: space-between;
+    }
+    header {
+      height: 76px;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand {
+      font:
+        bold 24px Georgia,
+        serif;
+      letter-spacing: -0.6px;
+    }
+    .brand span {
+      font: 500 14px system-ui;
+      letter-spacing: 2px;
+      padding-left: 16px;
+      border-left: 1px solid var(--line);
+      margin-left: 7px;
+    }
+    .brand svg {
+      color: var(--accent);
+    }
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 350px;
+      gap: clamp(24px, 4vw, 55px);
+      margin: 26px 0;
+    }
+    aside,
+    section,
+    .detail {
+      min-width: 0;
+    }
+    aside {
+      grid-row: 1/3;
+      grid-column: 2;
+    }
+    .detail {
+      grid-row: 2;
+      align-self: start;
+    }
+    main {
+      row-gap: 0;
+      grid-template-rows: auto 1fr;
+    }
+    .seg {
+      gap: 2px;
+      background: var(--box);
+      border-radius: 9px;
+      padding: 3px;
+    }
+    .seg button {
+      flex: 1;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+    .seg [aria-pressed='true'] {
+      background: var(--page);
+      box-shadow: 0 1px 4px #0002;
+      font-weight: 600;
+    }
+    #toolbar {
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    small,
+    .cap,
+    .muted,
+    .legend {
+      font-size: 12px;
+      color: var(--sub);
+    }
+    .k {
+      font:
+        11px ui-monospace,
+        monospace;
+      letter-spacing: 1.3px;
+      color: var(--sub);
+    }
+    .legend {
+      margin: 0 0 10px;
+    }
+    .badge {
+      padding: 3px 8px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+    }
+    #page {
+      background: var(--page);
+      position: relative;
+      overflow: hidden;
+      color: var(--text);
+      border: 1px solid var(--line);
+      box-shadow:
+        0 6px 18px #20342b0b,
+        0 2px 3px #1a42290a;
+      border-radius: 4px;
+    }
+    #sheet {
+      padding: 24px 8% 20px;
+    }
+    .mast {
+      font:
+        11px Georgia,
+        serif;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--art);
+    }
+    #land {
+      display: block;
+      width: 100%;
+      margin: 14px 0 16px;
+      color: var(--art);
+    }
+    h1,
+    #copy {
+      font-family: 'Songti SC', 'Noto Serif CJK SC', 'STSong', 'SimSun', serif;
+    }
+    h1 {
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      font-size: clamp(27px, 2.6vw, 38px);
+      margin: 0 0 12px;
+    }
+    #copy {
+      font-size: 17px;
+      line-height: 1.95;
+      letter-spacing: 0.035em;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      min-height: 124px;
+      max-height: 320px;
+      overflow: auto;
+      cursor: text;
+    }
+    #copy.code {
+      font:
+        14px/1.83 ui-monospace,
+        monospace;
+      letter-spacing: 0;
+    }
+    .folio {
+      margin-top: 20px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      letter-spacing: 1px;
+    }
+    .layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      width: 100%;
+      height: 100%;
+    }
+    #split {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 32px;
+      transform: translateX(-50%);
+      cursor: ew-resize;
+      touch-action: none;
+      user-select: none;
+    }
+    #split:before {
+      content: '';
+      position: absolute;
+      left: 15px;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: var(--rust);
+      box-shadow: 1px 0 #fff6;
+    }
+    #split span {
+      position: absolute;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: var(--rust);
+      color: var(--on);
+      border: 2px solid var(--page);
+      box-shadow: 0 2px 8px #2223;
+      border-radius: 50%;
+      font: 20px/32px Georgia;
+      width: 36px;
+      text-align: center;
+    }
+    #split:focus-visible span {
+      outline: 3px solid var(--accent);
+      outline-offset: 3px;
+    }
+    .cap {
+      margin: 10px 0 18px;
+      flex-wrap: wrap;
+    }
+    .cap button {
+      padding: 3px;
+      color: var(--accent);
+    }
+    .title {
+      font-size: 14px;
+      font-weight: 650;
+      letter-spacing: 0.04em;
+    }
+    .sec {
+      color: var(--rust);
+      font: italic 16px Georgia;
+      margin-right: 8px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 9px 7px;
+      margin: 12px 0 19px;
+    }
+    .grid button {
+      padding: 3px 3px 5px;
+      border: 1px solid var(--line);
+      font-size: 12px;
+      min-width: 0;
+    }
+    .grid [aria-pressed='true'] {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .grid canvas {
+      display: block;
+      border-radius: 4px;
+      width: 100%;
+      height: 42px;
+      margin-bottom: 4px;
+    }
+    hr {
+      border: 0;
+      border-top: 1px solid var(--line);
+      margin: 18px 0;
+    }
+    .track {
+      margin: 12px 0 4px;
+      font-size: 13px;
+    }
+    .track output {
+      font:
+        13px ui-monospace,
+        monospace;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    input[type='range'] {
+      width: 100%;
+      margin: 0;
+      display: block;
+      height: 19px;
+    }
+    #presets {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      margin: 12px 0 9px;
+    }
+    #presets button {
+      font-size: 13px;
+      border-color: var(--line);
+      text-align: left;
+    }
+    #presets button[aria-pressed='true'] {
+      background: var(--accent);
+      color: var(--on);
+      border-color: var(--accent);
+    }
+    #presets i {
+      font: italic 12px Georgia;
+      opacity: 0.85;
+      margin-right: 9px;
+    }
+    #desc {
+      min-height: 36px;
+      margin: 8px 0 0;
+    }
+    .actions button {
+      font-size: 13px;
+      padding: 6px;
+    }
+    .zoom {
+      position: relative;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    .zoom canvas {
+      display: block;
+      width: 100%;
+      height: 76px;
+    }
+    .zoom::after {
+      content: '';
+      position: absolute;
+      inset: 0 auto 0 50%;
+      border-left: 1px solid var(--line);
+    }
+    details {
+      margin: 14px 0 28px;
+      color: var(--sub);
+      font-size: 13px;
+    }
+    summary {
+      cursor: pointer;
+    }
+    #recipe {
+      white-space: pre-wrap;
+      user-select: all;
+      line-height: 1.9;
+      margin: 9px 0;
+    }
+    .mobile {
+      display: none;
+    }
+    @media (max-width: 930px) {
+      .wrap {
+        width: 94%;
+      }
+      main {
+        grid-template-columns: minmax(0, 1fr) 300px;
+        gap: 20px;
+      }
+      .seg button {
+        padding: 6px 8px;
+      }
+      #sheet {
+        padding: 20px 6%;
+      }
+      #copy {
+        font-size: 16px;
+      }
+      .grid {
+        gap: 7px 5px;
+      }
+      .grid button {
+        font-size: 11px;
+      }
+    }
+    @media (max-width: 760px) {
+      .wrap {
+        width: min(92%, 610px);
+      }
+      header {
+        height: 62px;
+      }
+      .brand {
+        font-size: 20px;
+        gap: 6px;
+      }
+      .brand svg {
+        width: 26px;
+      }
+      .brand span {
+        font-size: 12px;
+        letter-spacing: 1px;
+        padding-left: 8px;
+        margin-left: 2px;
+      }
+      .actions {
+        gap: 2px;
+      }
+      .actions button {
+        font-size: 12px;
+        padding: 5px;
+      }
+      main {
+        display: block;
+        margin: 15px 0;
+      }
+      #copy {
+        font-size: 15px;
+        line-height: 1.85;
+        max-height: 195px;
+      }
+      #sheet {
+        padding: 18px 6%;
+      }
+      #toolbar {
+        gap: 6px;
+      }
+      #toolbar button {
+        font-size: 12px;
+        padding: 6px;
+      }
+      #land {
+        margin: 12px 0;
+      }
+      .cap {
+        margin: 8px 0 12px;
+      }
+      #toolbar select {
+        font-size: 12px;
+        padding: 6px 2px;
+      }
+      .mast {
+        font-size: 10px;
+        letter-spacing: 1px;
+      }
+      .detail {
+        position: sticky;
+        z-index: 3;
+        top: 0;
+        background: var(--bg);
+        padding: 9px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      aside {
+        margin-top: 15px;
+      }
+      .mobile {
+        display: inline;
+      }
+      h1 {
+        font-size: 25px;
+      }
+      .grid button {
+        font-size: 12px;
+      }
+      .zoom canvas {
+        height: 52px;
+      }
+    }
+    @media (max-width: 380px) {
+      .brand span {
+        display: none;
+      }
+      .grid button {
+        font-size: 11px;
+      }
+      #toolbar button {
+        padding-inline: 4px;
+      }
+    }
+  </style>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <svg width="32" height="33" viewBox="0 0 34 34" fill="none" aria-hidden="true">
+          <path d="M2 21l15 8 15-8M2 15l15 8 15-8" stroke="currentColor" stroke-width="2.3" />
+          <path d="M1 9l16 8 16-8-16-8Z" fill="currentColor" />
+        </svg>
+        MattePulp
+        <span>纸纹实验室</span>
+      </div>
+      <div class="row actions">
+        <button id="night" aria-pressed="false">◑　深色</button>
+        <button id="reset" title="重置预览和参数，保留编辑过的正文">↺　重置</button>
+      </div>
+    </header>
+    <main>
+      <section id="compare">
+        <div class="row" id="toolbar">
+          <div class="seg" id="modes" role="group" aria-label="对比视图">
+            <button>原屏</button>
+            <button>现版 A</button>
+            <button>分屏对比</button>
+            <button>实验 B</button>
+          </div>
+          <select aria-label="阅读样张" id="sample">
+            <option>中文散文</option>
+            <option>英文小字</option>
+            <option>代码样张</option>
+          </select>
+        </div>
+        <div class="legend">
+          <span id="leftLabel"></span>
+          <span id="rightLabel"></span>
+        </div>
+        <article id="page">
+          <div id="sheet">
+            <div class="mast">
+              <span>Field notes　/　01</span>
+              <span>山 川 手 记</span>
+            </div>
+            <svg viewBox="0 0 660 160" id="land" aria-hidden="true">
+              <circle cx="461" cy="44" r="26" fill="var(--sun)" />
+              <g id="hills"></g>
+            </svg>
+            <h1 id="headline"></h1>
+            <div
+              contenteditable="plaintext-only"
+              id="copy"
+              spellcheck="false"
+              role="textbox"
+              aria-label="可编辑阅读正文"
+              aria-multiline="true"></div>
+            <div class="mast folio">
+              <span>MATTEPULP　/　样张</span>
+              <span id="folio">01</span>
+            </div>
+          </div>
+          <canvas id="a" class="layer"></canvas>
+          <canvas id="b" class="layer"></canvas>
+          <div
+            role="slider"
+            aria-label="左右对比分界"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            id="split"
+            tabindex="0">
+            <span>‹ ›</span>
+          </div>
+        </article>
+        <div class="cap">
+          <span id="tip">拖动分界线对比，点击正文可换成自己的文字。</span>
+          <button id="restore">恢复样文</button>
+        </div>
+      </section>
+      <div class="detail">
+        <div class="legend">
+          <span>A　现版细节</span>
+          <span class="k">4× 局部放大</span>
+          <span>B　实验细节</span>
+        </div>
+        <div class="zoom">
+          <canvas id="za"></canvas>
+          <canvas id="zb"></canvas>
+        </div>
+      </div>
+      <aside>
+        <div class="row">
+          <div class="title">
+            <span class="sec">01</span>
+            纸张与色调
+          </div>
+          <select id="tone" aria-label="共同色调">
+            <option>原色</option>
+            <option>浅暖</option>
+            <option>暖纸</option>
+          </select>
+        </div>
+        <div class="grid" id="papers" role="group" aria-label="选择纸张"></div>
+        <div id="shared"></div>
+        <hr />
+        <div class="row">
+          <div class="title">
+            <span class="sec">02</span>
+            实验算法 B
+          </div>
+          <small id="state"></small>
+        </div>
+        <div id="presets" role="group" aria-label="选择实验算法"></div>
+        <div id="desc" class="muted" aria-live="polite"></div>
+        <div id="controls"></div>
+        <div class="row actions">
+          <button id="same">与 A 同参数</button>
+          <button id="jump" class="mobile">↑ 返回对比</button>
+          <button id="save">查看参数 ↗</button>
+        </div>
+        <details id="info">
+          <summary>实验原理与参数记录</summary>
+          <div id="recipe"></div>
+          A 用项目的原始纸纹。细腻低噪对纸纹本身做邻域柔化，文字保持清晰。B
+          在同一张图上改变底色、颗粒反差和纹理尺寸，叠加可调的弯曲纤维。明暗适配只跟随本页背景，不采集屏幕。放大区始终显示两张纸在纯底上的细节，纸卡用增强对比展示。仅供比较，不改应用设置。
+        </details>
+      </aside>
+    </main>
+  </div>
+  <script>
+    'use strict';
+    const plates=__PLATES__;
+    const $ = (id) => document.getElementById(id);
+    const samples = [
+      [
+        '山色入纸',
+        '清晨渡河，雾还停在水面。对岸的山只露出淡淡一笔，像一张刚刚揭下的纸，纤维里藏着没有干透的墨。\n\n沿着山脚的小路向前，松针落在石阶上。风从林子里穿过，光也跟着动了。翻到书的下一页，才发觉船已靠岸。',
+      ],
+      [
+        'Notes on light',
+        'At dawn the river was quieter than the path beside it. The hills came into focus one by one, their edges as delicate as the grain of the page.\n\nI held the book open against the wind. In the margin someone had pencilled a note in small, even letters. A place can be remembered by the shape of its light.',
+      ],
+      [
+        '光与纸 · Grain',
+        'const paper = { size: 512, opacity: 0.2 };\n\nfunction blend(ink, layer, alpha) {\n  return ink + (layer - ink) * alpha;\n}\n\n// Aa 0O 1lI  中文标点，。！？\nconst gray = blend(255, 132, paper.opacity);',
+      ],
+    ];
+    const sets = [
+      ['明暗适配', [100, 110, 85, 0, 80, 0], '浅底保留纸白，深底降低纸张亮度。切换深色，观察黑底是否发灰。'],
+      ['细腻低噪', [85, 80, 80, 0, 18, 78], '对相邻纹理像素加权柔化，比较英文小字和代码边缘。'],
+      ['粗颗粒', [175, 150, 100, 0, 0, 0], '放大纹理尺度，拉开颗粒明暗，比较高像素密度下的变化。'],
+      ['自然长纤', [130, 125, 92, 65, 10, 0], '在纸面加入固定位置的弯曲长纤维。观察空白处和段落间隙。'],
+    ];
+    const original = [100, 100, 100, 0, 0, 0],
+      neutral = [0, 0, 0],
+      tones = [neutral, [14, 3, -18], [30, 6, -38]];
+    let stock = 0,
+      preset = 3,
+      view = 2,
+      dark = false,
+      position = 50,
+      frame = 0;
+    const source = [],
+      knobs = {},
+      defaults = ['scale', 'grain', 'base', 'fiber', 'adapt', 'soften'];
+    function select(group, i) {
+      [...$(group).children].forEach((el, j) => el.setAttribute('aria-pressed', String(i === j)));
+    }
+    function range(id, label, min, max, start, unit = '%') {
+      const box = document.createElement('div');
+      box.innerHTML =
+        '<div class="track"><label for="' +
+        id +
+        '">' +
+        label +
+        '</label><output for="' +
+        id +
+        '"></output></div><input type="range" id="' +
+        id +
+        '" min="' +
+        min +
+        '" max="' +
+        max +
+        '" value="' +
+        start +
+        '">';
+      $(id === 'level' ? 'shared' : 'controls').append(box);
+      const field = $(id);
+      knobs[id] = field;
+      field.oninput = () => {
+        if (id !== 'level') {
+          preset = -1;
+          reveal();
+        }
+        schedule();
+      };
+      field.update = () => {
+        box.querySelector('output').textContent =
+          unit === '×' ? (field.valueAsNumber / 100).toFixed(2) + '×' : field.value + unit;
+      };
+    }
+    range('level', '共同强度 · A / B', 0, 100, 67);
+    range('scale', '纹理尺度', 50, 250, 100, '×');
+    range('grain', '颗粒反差', 0, 200, 100);
+    range('base', '纸底浓度', 0, 100, 100);
+    range('fiber', '纤维密度', 0, 100, 0);
+    range('adapt', '明暗适配', 0, 100, 0);
+    range('soften', '颗粒柔化', 0, 100, 0);
+    function loadSet(i) {
+      preset = i;
+      const values = i === -2 ? original : sets[i][1];
+      defaults.forEach((id, j) => (knobs[id].value = values[j]));
+      reveal();
+      schedule();
+    }
+    sets.forEach(([name], i) => {
+      const el = document.createElement('button');
+      el.innerHTML = '<i>0' + (i + 1) + '</i>' + name;
+      el.onclick = () => loadSet(i);
+      $('presets').append(el);
+    });
+    function reveal() {
+      if (view < 2) changeView(2);
+      if (view === 2 && position === 100) cut(50);
+    }
+    const drafts = samples.map(([, text]) => text);
+    $('copy').oninput = () => {
+      drafts[$('sample').selectedIndex] = $('copy').innerText;
+    };
+    function sample() {
+      const n = $('sample').selectedIndex;
+      $('headline').textContent = samples[n][0];
+      $('copy').textContent = drafts[n];
+      $('copy').scrollTop = 0;
+      $('copy').classList.toggle('code', n === 2);
+      $('copy').style.fontSize = n === 1 ? '14px' : '';
+      $('folio').textContent = '0' + (n + 1);
+    }
+    $('sample').onchange = sample;
+    $('restore').onclick = () => {
+      const n = $('sample').selectedIndex;
+      drafts[n] = samples[n][1];
+      sample();
+    };
+    function cut(n) {
+      position = Math.max(0, Math.min(100, Math.round(n)));
+      $('split').style.left = position + '%';
+      $('split').setAttribute('aria-valuenow', String(position));
+      $('a').style.clipPath = view === 2 ? 'inset(0 ' + (100 - position) + '% 0 0)' : 'none';
+      $('b').style.clipPath = view === 2 ? 'inset(0 0 0 ' + position + '%)' : 'none';
+    }
+    function changeView(i) {
+      view = i;
+      select('modes', i);
+      $('a').hidden = i !== 1 && i !== 2;
+      $('b').hidden = i < 2;
+      $('split').hidden = i !== 2;
+      $('tip').textContent =
+        i === 2 ? '拖动分界线对比，点击正文可编辑。' : '点击正文可编辑，切换视图保留文字。';
+      cut(position);
+      schedule();
+    }
+    [...$('modes').children].forEach(
+      (el, i) =>
+        (el.onclick = () => {
+          if (i === 2 && view === 2) cut(50);
+          changeView(i);
+        }),
+    );
+    const divider = $('split');
+    divider.onpointerdown = (e) => {
+      divider.setPointerCapture(e.pointerId);
+      divider.focus({ preventScroll: true });
+    };
+    divider.onpointermove = (e) => {
+      if (divider.hasPointerCapture(e.pointerId)) {
+        const r = $('page').getBoundingClientRect();
+        cut(((e.clientX - r.left) * 100) / r.width);
+      }
+    };
+    divider.onkeydown = (e) => {
+      const to = { ArrowLeft: position - 2, ArrowRight: position + 2, Home: 0, End: 100 }[e.key];
+      if (to !== undefined) {
+        e.preventDefault();
+        cut(to);
+      }
+    };
+    function toggleNight(on) {
+      dark = on;
+      document.body.classList.toggle('night', dark);
+      $('night').setAttribute('aria-pressed', String(on));
+      $('night').textContent = on ? '◐　浅色' : '◑　深色';
+      schedule();
+    }
+    $('night').onclick = () => toggleNight(!dark);
+    $('same').onclick = () => loadSet(-2);
+    $('tone').onchange = schedule;
+    $('jump').onclick = () => $('compare').scrollIntoView();
+    $('save').onclick = () => {
+      $('info').open = true;
+      $('info').scrollIntoView({ block: 'nearest' });
+      const sel = window.getSelection();
+      sel.selectAllChildren($('recipe'));
+    };
+    function reset() {
+      stock = 0;
+      knobs.level.value = knobs.level.defaultValue;
+      $('tone').selectedIndex = 0;
+      $('sample').selectedIndex = 0;
+      sample();
+      $('info').open = false;
+      toggleNight(false);
+      cut(50);
+      changeView(2);
+      loadSet(3);
+    }
+    $('reset').onclick = reset;
+    function drawLandscape() {
+      let paths = '';
+      for (let j = 0; j < 4; j++) {
+        let trace = '';
+        for (let x = 0; x <= 660; x += 2) {
+          const y =
+            50 +
+            23 * j +
+            Math.sin(x / 65 + 2 * j) * 20 +
+            Math.cos(x / 27 + j) * 8 +
+            Math.cos(x / 13 + 7 * j) * 3 +
+            Math.sin(x / 3 + j) * 1.2 +
+            Math.cos(x * 1.27 + j);
+          trace += ' L' + x + ' ' + y.toFixed(1);
+        }
+        const shape = 'M0 160' + trace + ' L660 160Z';
+        paths +=
+          '<path d="' +
+          shape +
+          '" fill="var(--page)"/><path d="' +
+          shape +
+          '" fill="currentColor" opacity="' +
+          (0.12 + j * 0.14) +
+          '"/>';
+        for (let k = 1; k < 12; k++)
+          paths +=
+            '<path d="M0 160' +
+            trace +
+            '" transform="translate(0 ' +
+            k * 3 +
+            ')" stroke="currentColor" opacity=".21" fill="none" stroke-width=".65"/>';
+      }
+      for (let i = 0; i < 10; i++)
+        paths +=
+          '<path d="M' +
+          (95 + i * 50) +
+          ' ' +
+          (141 + (i % 3) * 6) +
+          'h' +
+          (23 + i * 2) +
+          '" stroke="var(--page)" opacity=".48"/>';
+      $('hills').innerHTML =
+        paths +
+        '<path d="M182 32q6 -1 8 4q3 -6 9 -6 M207 23q4 0 6 3q2 -4 7 -4" fill="none" stroke="currentColor" stroke-width="1.6"/>';
+    }
+    function tile() {
+      const c = document.createElement('canvas');
+      c.width = c.height = 512;
+      return c;
+    }
+    const baseTile = tile(),
+      testTile = tile(),
+      thread = new Float32Array(512 * 512);
+    let seed = 937,
+      density = 0;
+    function rnd() {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    function threads(value) {
+      if (value === density) return;
+      density = value;
+      thread.fill(0);
+      seed = 937;
+      for (let j = 0; j < value * 35; j++) {
+        const x = rnd() * 512,
+          y = rnd() * 512,
+          t = rnd() * Math.PI,
+          u = Math.cos(t),
+          v = Math.sin(t),
+          len = 12 + Math.floor(38 * rnd()),
+          bend = 8 * rnd() - 4,
+          ink = (rnd() - 0.53) * 280;
+        for (let i = 0; i < len; i++) {
+          const f = Math.sin((Math.PI * i) / len),
+            px = x + i * u - v * bend * f,
+            py = y + i * v + u * bend * f;
+          const ox = Math.floor(px),
+            oy = Math.floor(py),
+            dx = px - ox,
+            dy = py - oy;
+          for (let a = 0; a < 2; a++)
+            for (let b = 0; b < 2; b++)
+              thread[((oy + b) & 511) * 512 + ((ox + a) & 511)] +=
+                ink * f * (a ? dx : 1 - dx) * (b ? dy : 1 - dy);
+        }
+      }
+    }
+    function pixels(c) {
+      return c.getContext('2d', { willReadFrequently: true });
+    }
+    async function prepare(p, i) {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + p.png;
+      await img.decode();
+      const ctx = pixels(tile());
+      ctx.drawImage(img, 0, 0);
+      const raw = ctx.getImageData(0, 0, 512, 512).data;
+      const mean = [0, 0, 0];
+      for (let j = 0; j < raw.length; j += 4) {
+        mean[0] += raw[j];
+        mean[1] += raw[j + 1];
+        mean[2] += raw[j + 2];
+      }
+      const soft = new Uint8ClampedArray(raw.length);
+      for (let y = 0; y < 512; y++)
+        for (let x = 0; x < 512; x++) {
+          const idx = 4 * (y * 512 + x);
+          for (let k = idx; k < idx + 3; k++)
+            soft[k] =
+              (4 * raw[k] +
+                raw[x === 0 ? k + 2044 : k - 4] +
+                raw[x === 511 ? k - 2044 : k + 4] +
+                raw[(k + 2048) % raw.length] +
+                raw[(k + raw.length - 2048) % raw.length]) /
+              8;
+        }
+      source[i] = { raw, soft, mean: mean.map((x) => x / 262144), img };
+      const c = $('papers').children[i].firstElementChild;
+      c.width = 144;
+      c.height = 84;
+      const sw = c.getContext('2d');
+      sw.fillStyle = '#f7f4e8';
+      sw.fillRect(0, 0, 144, 84);
+      for (let j = 0; j < 3; j++) sw.drawImage(img, 0, 0, 96, 56, 0, 0, 144, 84);
+      if (i === stock) schedule();
+    }
+    // Strength, zoom and viewport changes only affect painting, not the tile pixels.
+    let baked;
+    function bake() {
+      const key = [
+        stock,
+        $('tone').selectedIndex,
+        dark,
+        knobs.grain.value,
+        knobs.base.value,
+        knobs.fiber.value,
+        knobs.adapt.value,
+        knobs.soften.value,
+      ].join('/');
+      if (key === baked) return;
+      const soften = knobs.soften.valueAsNumber / 100;
+      const { raw, soft, mean, img } = source[stock],
+        tone = tones[$('tone').selectedIndex];
+      const A = pixels(baseTile),
+        B = pixels(testTile),
+        a = A.createImageData(512, 512),
+        b = B.createImageData(512, 512);
+      const adapt = knobs.adapt.valueAsNumber / 100,
+        grain = knobs.grain.valueAsNumber / 100,
+        veil = knobs.base.valueAsNumber / 100;
+      threads(knobs.fiber.valueAsNumber);
+      const floor = mean.map((m, c) => m + tone[c] + adapt * (dark ? 36 - m : (230 - m) * 0.55));
+      for (let i = 0; i < raw.length; i += 4) {
+        a.data[i + 3] = raw[i + 3];
+        b.data[i + 3] = raw[i + 3] * veil;
+        for (let c = 0; c < 3; c++) {
+          a.data[i + c] = raw[i + c] + tone[c];
+          b.data[i + c] =
+            floor[c] + (raw[i + c] + soften * (soft[i + c] - raw[i + c]) - mean[c]) * grain + thread[i / 4];
+        }
+      }
+      if (tone === neutral) {
+        A.clearRect(0, 0, 512, 512);
+        A.drawImage(img, 0, 0);
+      } else A.putImageData(a, 0, 0);
+      if (!soften && !adapt && grain === 1 && veil === 1 && !density) {
+        B.clearRect(0, 0, 512, 512);
+        B.drawImage(baseTile, 0, 0);
+      } else B.putImageData(b, 0, 0);
+      baked = key;
+    }
+    function paint(id, layer, scale, zoom) {
+      const c = $(id),
+        rect = zoom ? c.getBoundingClientRect() : $('sheet').getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(12582912 / (rect.width * rect.height)));
+      const w = Math.max(1, Math.round(rect.width * dpr)),
+        h = Math.max(1, Math.round(rect.height * dpr));
+      if (c.width !== w) c.width = w;
+      if (c.height !== h) c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+      ctx.save();
+      if (zoom) {
+        ctx.fillStyle = dark ? '#131619' : '#fffefa';
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.globalAlpha = knobs.level.valueAsNumber / 100;
+      ctx.imageSmoothingEnabled = !zoom;
+      const p = ctx.createPattern(layer, 'repeat');
+      const k = scale * (zoom ? 4 : 1);
+      p.setTransform(new DOMMatrix().scale(k));
+      ctx.fillStyle = p;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(render);
+    }
+    function render() {
+      frame = 0;
+      const name = preset === -2 ? '现版参数' : preset === -1 ? '自定义' : sets[preset][0];
+      select('papers', stock);
+      select('presets', preset);
+      $('desc').textContent =
+        preset === -1
+          ? '只调整 B 侧。纸底浓度控制整层混合量，颗粒反差调节纹理明暗。'
+          : preset === -2
+            ? '两侧参数一致。拖动分界线检查，再调整单个变量。'
+            : sets[preset][2];
+      $('state').textContent = name;
+      Object.values(knobs).forEach((f) => f.update());
+      $('leftLabel').textContent =
+        view === 0 ? '原屏 · 未叠加纸纹' : view === 3 ? 'B　' + name : 'A　现版 · ' + plates[stock].label;
+      $('rightLabel').textContent =
+        view === 2 ? 'B　' + name : view ? plates[stock].label + '　' + knobs.level.value + '%' : '';
+      $('recipe').textContent = [
+        'MattePulp · ' + plates[stock].label + ' · ' + $('tone').value + ' · ' + (dark ? '深底' : '浅底'),
+        '实验 B · ' + name,
+        ...Object.values(knobs).map(
+          (f) => f.labels[0].textContent + ' ' + f.parentElement.querySelector('output').textContent,
+        ),
+      ].join('\n');
+      if (!source[stock]) {
+        for (const id of ['a', 'b', 'za', 'zb']) $(id).width = 1;
+        $('state').textContent = '纸纹加载中';
+        return;
+      }
+      bake();
+      const size = knobs.scale.valueAsNumber / 100;
+      paint('a', baseTile, 1, false);
+      paint('b', testTile, size, false);
+      paint('za', baseTile, 1, true);
+      paint('zb', testTile, size, true);
+    }
+    plates.forEach((p, i) => {
+      const el = document.createElement('button');
+      el.append(document.createElement('canvas'), p.label);
+      el.onclick = () => {
+        stock = i;
+        reveal();
+        schedule();
+      };
+      $('papers').append(el);
+    });
+    drawLandscape();
+    reset();
+    // Keep the handle over the illustration even when the editable text changes height.
+    new ResizeObserver(() => {
+      const art = $('land').getBoundingClientRect();
+      divider.firstElementChild.style.top = art.top - $('sheet').getBoundingClientRect().top + art.height / 2 + 'px';
+      schedule();
+    }).observe($('sheet'));
+    window.addEventListener('resize', schedule);
+    Promise.all(plates.map(prepare)).catch(() => {
+      $('tip').textContent = '部分纸纹无法解码，请重新打开实验室。';
+    });
+  </script>
+</html>
