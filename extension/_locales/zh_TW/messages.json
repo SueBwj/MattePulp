@@ -45,7 +45,7 @@
     "message": "無法更新目前網頁的紙層"
   },
   "loadFailed": {
-    "message": "無法讀取偏好，已使用預設值"
+    "message": "無法讀取已存設定"
   },
   "shown": {
     "message": "已顯示目前頁面的紙層。"

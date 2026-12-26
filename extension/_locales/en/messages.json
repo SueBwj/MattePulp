@@ -45,7 +45,7 @@
     "message": "Could not update the paper overlay."
   },
   "loadFailed": {
-    "message": "Could not load preferences. Using defaults."
+    "message": "Could not load saved settings."
   },
   "shown": {
     "message": "Paper overlay enabled on this page."

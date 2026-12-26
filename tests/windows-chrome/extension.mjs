@@ -1093,6 +1093,17 @@ function injectFinishFault(key, fault) {
   globalThis.faultReached = reached.promise;
   const trace = globalThis.finishTrace = [];
   const get = session.get.bind(session);
+  if (fault === 'before-pending' || fault === 'preview') {
+    // Pause either the save's session scan or the disconnect rollback of
+    // a preview that was never saved.
+    session.get = keys => {
+      if (keys !== (fault === 'preview' ? key : null)) return get(keys);
+      trace.push(keys === null ? 'session list paused' : 'cancel paused');
+      reached.resolve();
+      return new Promise(() => {});
+    };
+    return;
+  }
   const stage = session.set.bind(session);
   const commit = local.set.bind(local);
   if (['Escape', 'cancel', 'disconnect', 'save'].includes(fault)) {
@@ -1130,10 +1141,72 @@ function injectFinishFault(key, fault) {
   };
 }
 
+// Inspect the isolated layer directly so the assertion itself cannot retry get-state.
+async function checkSessionRetry(extensionId, url, worker) {
+  const storage = {texture:'ClassicMatte', intensity:20.2, tone:'Original',
+    paperFinishes:{ClassicMatte:{preset:'original', appearance:'auto'}}};
+  await evalIn(worker, `chrome.storage.local.set(${JSON.stringify(storage)})`);
+  const {page, id} = await pageFor(url);
+  let popup = await trackedPopup(extensionId);
+  await clickInPopup(popup, '#toggle-btn');
+  assert.ok((await evalIn(popup, 'lastResponse')).ok);
+  await closePopup(extensionId, popup);
+  const tabId = await evalIn(worker, 'chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.id)');
+  const key = 'active-tab-' + tabId;
+  const snapshot = () => evalIn(worker, `(async () => {
+    const [{result}] = await chrome.scripting.executeScript({target:{tabId:${tabId}, frameIds:[0]}, func:() => {
+      const c = globalThis.__mattepulp_overlay_controller__;
+      return [c.layer.isConnected, c.textureId, c.finish, c.intensity, c.tone];
+    }});
+    return [result, await chrome.storage.session.get('${key}'), await chrome.storage.local.get(null)];
+  })()`);
+  const before = await snapshot();
+  assert.deepEqual(before[0], [true, storage.texture, storage.paperFinishes.ClassicMatte, 20.2, 'Original']);
+  assert.ok(before[1][key]);
+  await stopWorker(extensionId, await extensionWorker(extensionId));
+  // Wake the new worker without inspecting this tab before its first popup.
+  await evalIn(worker, "chrome.runtime.sendMessage({type:'wake'})");
+  const sw = await extensionWorker(extensionId);
+  const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+  const background = expression => browser.call('Runtime.evaluate',
+    {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+  await background(`(() => {
+    const session = chrome.storage.session, get = session.get.bind(session);
+    session.get = async keys => {
+      if (keys !== '${key}') return get(keys);
+      session.get = get;
+      globalThis.readFailed = true;
+      throw Error('Injected first session read failure');
+    };
+  })()`);
+  popup = await trackedPopup(extensionId);
+  assert.equal(await background('readFailed'), true);
+  const failed = await popupState(popup);
+  await snap(popup, 'session-retry.png');
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual([failed.statusState, failed.toggleState, failed.intensity, failed.noticeHidden, failed.retryHidden],
+    ['on', 'on', 67, false, false]);
+  assert.equal(failed.noticeText, await evalIn(worker, "chrome.i18n.getMessage('loadFailed')"));
+  assert.equal((await status(worker, 'shown')).badge, '');
+  await clickInPopup(popup, '#retry-btn');
+  const retry = await evalIn(popup, 'lastResponse');
+  assert.deepEqual([retry.supported, retry.active, retry.storageLoadFailed, retry.intensity], [true, true, false, 20.2]);
+  const ready = await popupState(popup);
+  assert.deepEqual([ready.statusState, ready.toggleState, ready.noticeHidden, ready.retryHidden], ['on','on',true,true]);
+  assert.deepEqual(await snapshot(), before);
+  await browser.call('Target.detachFromTarget', {sessionId});
+  await closePopup(extensionId, popup);
+  page.close();
+  await browser.call('Target.closeTarget', {targetId:id});
+  await evalIn(worker, 'chrome.storage.local.clear()');
+  console.log('First session read failed once. Popup stayed on and retry preserved the live layer and storage.');
+}
+
 async function checkFinishFaults(extensionId, url, worker) {
   const failures = [];
-  for (const fault of ['Escape','cancel','disconnect','save','stage','rollback','interrupted','reopen','committed','cleanup']) {
-    const storage = {texture:'ClassicMatte', intensity:20.2, tone:'LightWarm',
+  for (const fault of ['before-pending','preview','Escape','cancel','disconnect','save','stage','rollback','interrupted','reopen','committed','cleanup']) {
+    let tone = fault === 'before-pending' ? 'Original' : 'LightWarm';
+    const storage = {texture:'ClassicMatte', intensity:20.2, tone,
       paperFinishes:{ClassicMatte:{preset:'original', appearance:'auto'}, RicePaper:{preset:'fiber'}}};
     await evalIn(worker, `chrome.storage.local.set(${JSON.stringify(storage)})`);
     const {page, id} = await pageFor(url);
@@ -1145,7 +1218,7 @@ async function checkFinishFaults(extensionId, url, worker) {
     const live = async () => {
       const state = await evalIn(worker, `chrome.runtime.sendMessage({type:'get-state',tabId:${tabId}})`);
       assert.equal(state.intensity, 20.2);
-      assert.equal(state.tone, 'LightWarm');
+      assert.equal(state.tone, tone);
       return state.finish.preset;
     };
     const session = () => evalIn(worker, `chrome.storage.session.get('${key}').then(s => s['${key}'])`);
@@ -1158,9 +1231,9 @@ async function checkFinishFaults(extensionId, url, worker) {
     const background = expression => browser.call('Runtime.evaluate',
       {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
     await background(`(${injectFinishFault})('${key}', '${fault}')`);
-    const interrupted = ['interrupted','reopen','committed'].includes(fault);
+    const interrupted = ['before-pending','preview','interrupted','reopen','committed'].includes(fault);
     if (fault === 'Escape') await sendKey(popup, 'Escape', 'Escape', 27);
-    else if (fault === 'disconnect') {
+    else if (fault === 'disconnect' || fault === 'preview') {
       await closePopup(extensionId, popup);
       popup = null;
     } else await clickInPopup(popup, fault === 'cancel' ? '#finish-cancel' : '#finish-save');
@@ -1174,6 +1247,8 @@ async function checkFinishFaults(extensionId, url, worker) {
     }
     const trace = await background('finishTrace');
     const expectedTrace = {
+      'before-pending':['session list paused'],
+      preview:['cancel paused'],
       stage:['session rejected'],
       rollback:['session written','local rejected','session rejected'],
       cleanup:['session written','local written','session rejected'],
@@ -1182,7 +1257,7 @@ async function checkFinishFaults(extensionId, url, worker) {
       committed:['session written','local written','paused'],
     };
     assert.deepEqual(trace, expectedTrace[fault] ?? ['get rejected']);
-    if (!popup) {
+    if (fault === 'disconnect') {
       // Disconnect has no response. Wait for the asynchronous page injection.
       const end = Date.now() + 2000;
       while (await live() !== 'original' && Date.now() < end) await new Promise(r => setTimeout(r, 30));
@@ -1193,8 +1268,10 @@ async function checkFinishFaults(extensionId, url, worker) {
     assert.deepEqual(local.paperFinishes.RicePaper, storage.paperFinishes.RicePaper);
     const expected = ['committed', 'cleanup'].includes(fault) ? 'coarse' : 'original';
     assert.equal(local.paperFinishes.ClassicMatte.preset, expected);
-    if (popup) await closePopup(extensionId, popup);
+    if (interrupted) assert.equal(before, 'coarse');
     await browser.call('Target.detachFromTarget', {sessionId});
+    if (interrupted) await stopWorker(extensionId, sw);
+    if (popup) await closePopup(extensionId, popup);
     const reload = async () => {
       const loaded = page.event('Page.loadEventFired');
       await page.call('Page.reload');
@@ -1202,13 +1279,25 @@ async function checkFinishFaults(extensionId, url, worker) {
       await waitOverlayState(page, true);
       return live();
     };
-    if (!interrupted && await reload() !== expected) failures.push(fault + ' reload');
-    await stopWorker(extensionId, sw);
-    if (fault === 'reopen') {
+    if (!interrupted) {
+      if (await reload() !== expected) failures.push(fault + ' reload');
+      await stopWorker(extensionId, sw);
+    } else if (fault !== 'interrupted') {
       const reopened = await trackedPopup(extensionId);
       const choice = await evalIn(reopened, "document.querySelector('#finish').value");
       console.log('Popup on interrupted document', choice);
-      assert.equal(choice, 'original');
+      assert.equal(choice, expected);
+      assert.equal(await live(), expected);
+      if (fault === 'before-pending') {
+        assert.equal(raw.pending, undefined);
+        assert.equal(raw.finish.preset, 'original');
+        await clickInPopup(reopened, '[data-tone=LightWarm]');
+        assert.ok((await evalIn(reopened, 'lastResponse')).ok);
+        tone = 'LightWarm';
+        assert.deepEqual(await session(), {...raw, tone});
+        assert.deepEqual(await readStorage(worker), {...storage, tone});
+        assert.equal(await live(), expected);
+      }
       await closePopup(extensionId, reopened);
     }
     if (fault === 'cleanup' || fault === 'rollback') {
@@ -1699,6 +1788,7 @@ try {
   assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting', 'storage']);
   assert.deepEqual(permissions.origins, []);
 
+  await checkSessionRetry(extension.id, readingUrl, worker);
   await checkFinishFaults(extension.id, readingUrl, worker);
   await checkFinishes(extension.id, readingUrl, worker);
   await checkFinishDrag(extension.id, readingUrl, worker);
