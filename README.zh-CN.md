@@ -52,7 +52,7 @@
 - **Windows：** 解压后运行程序（v0.1.0 为 `sue-paper.exe`，源码构建为 `matte-pulp.exe`），右键系统托盘图标即可调整纹理、色调、强度、打盹、应用排除与定时规则。配置文件位于 `%APPDATA%\Sue-Paper\settings.json`。
 - **macOS：** 打开 `.dmg` 并启动 **MattePulp**，点击菜单栏图标，在「纸纹设置」中即时调节纹理、色调和强度。配置文件位于 `~/Library/Application Support/Sue-Paper/settings.json`，显示范围细节见 [macOS 说明](macos/README.md#display-behavior)。
 
-- **Linux 源码版** 在配置窗口切换纸纹、强度或色调，改动立即生效。最小化窗口保留覆盖，关闭窗口退出。设置位于 `$XDG_CONFIG_HOME/MattePulp/settings.json`，默认在 `~/.config/MattePulp/`。打盹、应用排除、登录启动和定时目前仅在 Windows 与 macOS 上提供。
+- **Linux 源码版** 在配置窗口切换纸纹、强度或色调，改动立即生效。可暂停纸纹 5 或 15 分钟，也可提前恢复。退出后暂停计时结束，手动关闭的纸纹不会在倒计时结束时自动开启。最小化窗口保留覆盖，关闭窗口退出。设置位于 `$XDG_CONFIG_HOME/MattePulp/settings.json`，默认在 `~/.config/MattePulp/`。旧配置的 `intensity` 值 `20` 在滑杆上显示为 67%，不调节滑杆就会保留原值 `20`。应用排除、登录启动和定时目前仅在 Windows 与 macOS 上提供。
 - **Windows 源码版** 菜单高亮时预览纸纹、强度或色调，确认后保存，按 Esc 取消。桌面版本的强度步长统一为 1%。
 
 ### 纹理一览
