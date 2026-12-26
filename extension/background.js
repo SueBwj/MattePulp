@@ -234,14 +234,22 @@ function appearance(prefs, current = prefs) {
 // A replacement worker can encounter the old draft before the next reload.
 // Reconcile only a live layer, before the popup can carry it into another edit.
 async function recoverFinish(tabId, live) {
-  if (!live.finish || latest.has(tabId) || renderedTexture.has(tabId) || baselines.has(tabId)) return;
+  if (latest.has(tabId) || renderedTexture.has(tabId) || baselines.has(tabId)) return;
   const token = beginAction(tabId);
   try {
-    const saved = await readSession(tabId);
-    if (latest.get(tabId) !== token || !saved?.pending || saved.texture !== live.texture) return;
+    // The worker can stop during preview or before saveFinish stages pending.
+    // Only a session read failure is retryable here. Injection can still be denied.
+    let saved;
+    try {
+      saved = await readSession(tabId);
+    } catch {
+      return {loadFailed:true};
+    }
+    if (latest.get(tabId) !== token || saved?.texture !== live.texture) return;
     const paper = paperWithFinish(saved, saved.finish);
+    if (live.intensity === paper.intensity && JSON.stringify(live.finish) === JSON.stringify(paper.finish)) return;
     const result = await updateExistingLayer(tabId, paper, token);
-    if (latest.get(tabId) === token && result?.status === 'shown') return {active:true, ...paper};
+    if (latest.get(tabId) === token && result?.status === 'shown') return {paper};
   } finally {
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
@@ -250,17 +258,17 @@ async function recoverFinish(tabId, live) {
 async function handleGetState(tabId) {
   const {prefs, loadFailed} = await readPreferences();
   try {
-    let live = await inspectTab(tabId);
+    const live = await inspectTab(tabId);
     if (live.active) {
-      live = await recoverFinish(tabId, live) ?? live;
-      renderedTexture.set(tabId, live.texture);
+      const recovery = await recoverFinish(tabId, live);
+      if (!recovery?.loadFailed) renderedTexture.set(tabId, live.texture);
       await setActionIndicator(tabId, '', TITLE_SHOWN);
       return {
         ok: true,
         supported: true,
         active: true,
-        ...appearance(prefs, live),
-        storageLoadFailed: loadFailed,
+        ...appearance(prefs, recovery?.paper ?? live),
+        storageLoadFailed: loadFailed || Boolean(recovery?.loadFailed),
       };
     }
     renderedTexture.delete(tabId);
@@ -330,7 +338,12 @@ async function handleApply(tabId, paper, persist, fields) {
     if (fields) {
       const {prefs, paperFinishes, loadFailed} = await readPreferences();
       if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
-      if (loadFailed) {
+      // Tone and strength edit the confirmed tab, even if a stale popup sends
+      // a visible draft or another tab has changed this paper's defaults.
+      const editTab = baseline.active && !fields.includes('texture');
+      const confirmed = editTab && !loadFailed ? await readSession(tabId).catch(() => null) : undefined;
+      if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
+      if (loadFailed || (editTab && confirmed?.texture !== paper.texture)) {
         baselines.delete(tabId);
         await restoreBaseline(tabId, baseline, token);
         return {
@@ -341,8 +354,12 @@ async function handleApply(tabId, paper, persist, fields) {
         };
       }
       saved = paperWithFinish({...prefs, ...changes}, paperFinishes?.[changes.texture ?? prefs.texture]);
-      if (fields.includes('texture')) paper = paperWithFinish(paper, paperFinishes?.[paper.texture]);
       if (!baseline.active) paper = saved;
+      else if (!editTab) paper = paperWithFinish(paper, paperFinishes?.[paper.texture]);
+      else {
+        baseline = {active:true, ...paperWithFinish(confirmed, confirmed.finish)};
+        paper = paperWithFinish({...baseline, ...changes}, baseline.finish);
+      }
     }
     const tryFast = renderedTexture.get(tabId) === paper.texture;
     const result = await renderToTab(tabId, paper, tryFast, token);

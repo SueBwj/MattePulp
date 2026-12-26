@@ -43,9 +43,11 @@ Public preview: [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePu
 
 Run `python3 -m http.server 8000 --bind 127.0.0.1` at the repository root and open the [local home page](http://127.0.0.1:8000/). Drag the divider or use the arrow keys to compare the original with the paper. The preview scale runs from 0% to 100%, with 100% corresponding to 30% opacity.
 
-Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language preview works offline. Edit the sample text, compare the original and paper views with the divider, try dark backgrounds, and adjust all eight textures, three tones and 16 intensity levels. Only the paper selection is remembered by the browser.
+Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language studio works offline. Edit the sample text, try a dark background or drag the divider to compare views. Choose from eight papers and three tones. The strength slider runs from 0% to 100% in steps of one percentage point. At 50%, the exported `intensity` is `15`. At 100%, it is `30`.
 
-To preserve other settings, import this device’s existing `settings.json` before exporting. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions. The Chrome extension has its own controls.
+When local storage is available, the studio remembers the selected paper, tone and strength, along with each paper’s saved finish. Unsaved finish previews and edits to the sample text disappear on reload. The Chrome extension stores its preferences separately.
+
+To keep schedules, exclusions and other desktop settings, import this device’s existing `settings.json` before exporting the full configuration. If you reload the page, import the file again. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions.
 
 ## Usage
 

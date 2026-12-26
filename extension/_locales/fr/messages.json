@@ -45,7 +45,7 @@
     "message": "Impossible de mettre à jour le filtre papier."
   },
   "loadFailed": {
-    "message": "Réglages illisibles. Valeurs par défaut utilisées."
+    "message": "Impossible de charger les réglages enregistrés."
   },
   "shown": {
     "message": "Filtre papier activé sur cette page."

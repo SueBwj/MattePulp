@@ -1515,3 +1515,65 @@ for (const succeeds of [true, false]) {
     assert.deepEqual(race.draws, succeeds ? [911,911] : [911]);
   });
 }
+
+test('Restart during preview: retry and partial edits use the confirmed tab finish', async t => {
+  const tabId = 920, key = 'active-tab-' + tabId;
+  const custom = {preset:'custom', appearance:'dark', custom:[115,90,88,24,30,8]};
+  const other = {preset:'fiber', appearance:'auto'};
+  const draft = {preset:'coarse', appearance:'light'};
+  const paper = {texture:'ClassicMatte', intensity:20.2, tone:'Original'};
+  const session = {[key]:paper, 'active-tab-921':{...paper, finish:other}};
+  const local = {...paper, future:42, paperFinishes:{RicePaper:{preset:'fine'}}};
+  let layer = {...paper}, fail = false;
+  installChromeProxy(t, {
+    session: {
+      async get(key) {
+        if (fail) { fail = false; throw Error('Session unavailable'); }
+        return key === null ? {...session} : {[key]:session[key]};
+      },
+      set: async data => Object.assign(session, data),
+      remove: async key => { delete session[key]; },
+    },
+    storageGet: async () => ({...local}),
+    storageSet: async data => Object.assign(local, data),
+    executeScript: async ({func, args}) => {
+      if (func === inspectOverlay) return [{result:{active:true, textureId:layer.texture, ...layer}}];
+      assert.equal(func, setOverlayIntensity);
+      const [texture, intensity, tone, , finish] = args;
+      layer = {texture, intensity, tone, finish};
+      return [{result:{status:'shown'}}];
+    },
+  });
+  const first = await import('./background.js?preview');
+  assert.ok((await first.handleMessage({type:'save-finish', tabId, texture:paper.texture, finish:custom})).ok);
+  // Another tab changes the global default for the same paper.
+  local.paperFinishes.ClassicMatte = other;
+  const saved = structuredClone(local);
+  const confirmed = {...paper, finish:custom};
+  assert.deepEqual(session[key], confirmed);
+  assert.ok((await first.handleMessage({type:'preview-finish', tabId, texture:paper.texture, finish:draft})).ok);
+  assert.deepEqual(layer.finish, draft);
+
+  const {handleMessage} = await import('./background.js?after-preview');
+  const state = () => handleMessage({type:'get-state', tabId});
+  fail = true;
+  const failed = await state();
+  assert.deepEqual([failed.supported, failed.active, failed.storageLoadFailed, failed.finish], [true,true,true,draft]);
+  assert.deepEqual(layer, {...paper, finish:draft});
+  assert.deepEqual(session[key], confirmed);
+  const retry = await state();
+  assert.deepEqual([retry.supported, retry.active, retry.storageLoadFailed, retry.finish], [true,true,false,custom]);
+  assert.deepEqual(layer, confirmed);
+  assert.deepEqual(local, saved);
+
+  // A popup opened before recovery can still submit its stale copy.
+  for (const patch of [{tone:'LightWarm'}, {intensity:16.5}]) {
+    const request = {type:'apply', tabId, ...paper, ...patch, finish:draft, fields:Object.keys(patch), persist:true};
+    assert.ok((await handleMessage(request)).ok);
+    Object.assign(confirmed, patch);
+    Object.assign(saved, patch);
+    assert.deepEqual(layer, confirmed);
+    assert.deepEqual(session, {[key]:confirmed, 'active-tab-921':{...paper, finish:other}});
+    assert.deepEqual(local, saved);
+  }
+});
