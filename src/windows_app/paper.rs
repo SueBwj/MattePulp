@@ -9,7 +9,20 @@ pub fn neutral(index: usize) -> &'static [u8] {
     TILES[index].get_or_init(|| generate_tile(KINDS[index], 30))
 }
 
-const SIZE: usize = 44;
+pub const COLUMNS: i32 = 4;
+pub const CARD_WIDTH: i32 = 120;
+pub const CARD_HEIGHT: i32 = 100;
+pub const INSET: i32 = 6;
+pub const SAMPLE_WIDTH: usize = (CARD_WIDTH - 2 * INSET) as usize;
+pub const SAMPLE_HEIGHT: usize = 48;
+
+pub fn card_origin(index: i32) -> (i32, i32) {
+    (
+        16 + index % COLUMNS * (CARD_WIDTH + 8),
+        40 + index / COLUMNS * (CARD_HEIGHT + 8),
+    )
+}
+
 type Rgb = [u8; 3];
 pub type Swatch = Vec<Rgb>;
 
@@ -19,8 +32,8 @@ pub fn swatches() -> [Swatch; KINDS.len()] {
 
 pub fn swatch(tile: &[u8], period: usize) -> Swatch {
     tile.chunks_exact(4 * period)
-        .take(SIZE)
-        .flat_map(|row| row.as_chunks::<4>().0.iter().take(SIZE))
+        .take(SAMPLE_HEIGHT)
+        .flat_map(|row| row.as_chunks::<4>().0.iter().take(SAMPLE_WIDTH))
         .map(|pixel| {
             // The tile is already premultiplied BGRA. Round at each pass.
             let mut rgb = [244, 240, 232];
@@ -49,8 +62,8 @@ pub fn move_slider(opacity_tenths: &mut u32, position: u32) -> bool {
     true
 }
 
-pub const HEIGHT: i32 = 520;
-pub const WIDTH: i32 = 400;
+pub const HEIGHT: i32 = 486;
+pub const WIDTH: i32 = 536;
 pub const EXTRA: i32 = 320;
 
 // Scale raster, text and input bounds together on short high-DPI displays.
@@ -108,6 +121,7 @@ pub struct Palette {
     pub text: Rgb,
     pub surface: Rgb,
     pub edge: Rgb,
+    pub high_contrast: bool,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -116,6 +130,7 @@ pub const LIGHT: Palette = Palette {
     text: [30, 30, 30],
     surface: [255; 3],
     edge: [218, 220, 217],
+    high_contrast: false,
 };
 pub const DARK: Palette = Palette {
     background: [30, 31, 30],
@@ -123,6 +138,7 @@ pub const DARK: Palette = Palette {
     text: [245; 3],
     surface: [44, 45, 44],
     edge: [76, 79, 77],
+    high_contrast: false,
 };
 
 fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
@@ -152,20 +168,20 @@ fn stroke(x: f32, y: f32, dx: f32, dy: f32, fraction: f32) -> f32 {
 }
 
 fn sample(swatch: &Swatch, x: f32, y: f32) -> Rgb {
-    let x = (x + 21.5).clamp(0., 43.);
-    let y = (y + 21.5).clamp(0., 43.);
+    let x = (x + (SAMPLE_WIDTH - 1) as f32 * 0.5).clamp(0., (SAMPLE_WIDTH - 1) as f32);
+    let y = (y + (SAMPLE_HEIGHT - 1) as f32 * 0.5).clamp(0., (SAMPLE_HEIGHT - 1) as f32);
     let row = |j: usize| {
         let i = x as usize;
-        let start = j * SIZE;
+        let start = j * SAMPLE_WIDTH;
         mix(
             swatch[start + i],
-            swatch[start + (i + 1).min(SIZE - 1)],
+            swatch[start + (i + 1).min(SAMPLE_WIDTH - 1)],
             x.fract(),
         )
     };
     mix(
         row(y as usize),
-        row((y as usize + 1).min(SIZE - 1)),
+        row((y as usize + 1).min(SAMPLE_HEIGHT - 1)),
         y.fract(),
     )
 }
@@ -174,28 +190,38 @@ pub struct Button {
     pub palette: Palette,
     pub selected: bool,
     pub pressed: bool,
+    pub hovered: bool,
     pub progress: f32,
 }
 
 impl Button {
-    pub fn draw(&self, pixels: &mut [[u8; 4]], width: usize, swatch: Option<&Swatch>) {
+    pub fn draw(&self, pixels: &mut [[u8; 4]], width: usize, scale: f32, swatch: Option<&Swatch>) {
         let height = pixels.len() / width;
-        let w = if swatch.is_some() { 180. } else { 86. };
-        let scale = width as f32 / w;
-        // The height rounds up at 125% DPI. Keep the sample square.
+        let w = width as f32 / scale;
         let h = height as f32 / scale;
         let colors = self.palette;
-        let edge = if self.selected {
+        let edge = if self.selected || self.hovered || self.pressed {
             colors.ink
         } else {
             colors.edge
         };
-        let tint = if self.pressed {
-            0.20
+        let thickness = if self.pressed {
+            3.
         } else if self.selected {
-            0.11
+            2.
         } else {
-            0.02
+            1.
+        };
+        let tint = if colors.high_contrast {
+            0.
+        } else if self.pressed {
+            0.24
+        } else if self.hovered {
+            0.16
+        } else if self.selected {
+            0.10
+        } else {
+            0.
         };
         let fill = mix(colors.surface, colors.ink, tint);
         let p = self.progress;
@@ -204,35 +230,54 @@ impl Button {
         } else {
             0.
         };
-        // Inverse rotation around the lifted sample center.
-        let (sin, cos) = (0.10 * lift).sin_cos();
+        // Keep the sample inside the outline even at the peak of the lift.
+        let (sin, cos) = (0.03 * lift).sin_cos();
+        let shift = if self.pressed {
+            2.
+        } else if self.hovered {
+            -2.
+        } else {
+            0.
+        };
+        let half_w = SAMPLE_WIDTH as f32 * 0.5;
+        let half_h = SAMPLE_HEIGHT as f32 * 0.5;
+        let cy = INSET as f32 + half_h + shift * (1. - lift) - 2. * lift;
         for (j, row) in pixels.chunks_exact_mut(width).enumerate() {
-            let y = (j as f32 + 0.5) / scale - h * 0.5;
+            let y = (j as f32 + 0.5) / scale;
             for (i, pixel) in row.iter_mut().enumerate() {
                 let x = (i as f32 + 0.5) / scale;
-                let d = rounded(x - w * 0.5, y, w * 0.5, h * 0.5, 9.);
+                let dx = x - w * 0.5;
+                let d = rounded(dx, y - h * 0.5, w * 0.5, h * 0.5, 8.);
                 let border = mix(colors.background, edge, 0.5 - scale * d);
-                let mut color = mix(border, fill, 0.5 - scale * (d + 1.));
+                let mut color = mix(border, fill, 0.5 - scale * (d + thickness));
                 if let Some(swatch) = swatch {
-                    if x < 59. {
-                        let u = (x - 29.) * cos - (y + 3. * lift) * sin;
-                        let v = (x - 29.) * sin + (y + 3. * lift) * cos;
-                        if lift > 0.01 {
-                            let shadow = rounded(u, v - 2., 22., 22., 5.);
-                            color = mix(
-                                color,
-                                [0; 3],
-                                0.25 * lift * (0.5 - shadow / 8.).clamp(0., 1.),
-                            );
-                        }
-                        let alpha = 0.5 - scale * rounded(u, v, 22., 22., 5.);
-                        if alpha > 0. {
-                            color = mix(color, sample(swatch, u, v), alpha);
-                        }
-                    } else if self.selected && x > w - 21. && p > 0.32 {
-                        let a = stroke(x - w + 19., y, 3., 4., (p - 0.32) / 0.20);
-                        let b = stroke(x - w + 16., y - 4., 6., -8., (p - 0.52) / 0.48);
-                        color = mix(color, colors.ink, 0.5 - scale * a.min(b));
+                    let u = dx * cos - (y - cy) * sin;
+                    let v = dx * sin + (y - cy) * cos;
+                    let sd = rounded(u, v, half_w, half_h, 5.);
+                    if sd * scale < 0.5 {
+                        let rgb = mix(
+                            sample(swatch, u, v),
+                            colors.text,
+                            0.24 * (1. + sd * scale).clamp(0., 1.),
+                        );
+                        color = mix(color, rgb, 0.5 - scale * sd);
+                    }
+                    // With system contrast colors the normal and hot edges
+                    // can be identical. Mark hover below the lifted sample.
+                    if colors.high_contrast && self.hovered && !self.pressed {
+                        let line = rounded(dx, y - (INSET as f32 + 2. * half_h + 1.), 16., 1., 1.);
+                        color = mix(color, colors.ink, 0.5 - scale * line);
+                    }
+                    if self.selected {
+                        // Keep the check fixed while the paper moves beneath it.
+                        let bx = dx - half_w + 14.;
+                        let by = y - INSET as f32 - 14.;
+                        let disk = bx.hypot(by);
+                        color = mix(color, colors.background, 0.5 - scale * (disk - 11.5));
+                        color = mix(color, colors.ink, 0.5 - scale * (disk - 10.));
+                        let a = stroke(bx + 4., by, 3., 3., (p - 0.32) / 0.20);
+                        let b = stroke(bx + 1., by - 3., 5., -6., (p - 0.52) / 0.48);
+                        color = mix(color, colors.background, 0.5 - scale * a.min(b));
                     }
                 }
                 *pixel = [color[2], color[1], color[0], 255];

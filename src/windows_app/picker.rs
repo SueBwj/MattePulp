@@ -23,6 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER: usize = 1;
 const DRAG: usize = 2;
+const PAPER_LABEL: i32 = 2004;
+const HINT: i32 = 2005;
 const FINISH_LABEL: i32 = 2010;
 const FINISH: i32 = 2011;
 const RESTORE: i32 = 2012;
@@ -93,6 +95,16 @@ fn finish_copy(language: Language) -> FinishCopy {
         },
     }
 }
+
+fn preview_hint(language: Language, hidden: bool) -> &'static str {
+    match (language, hidden) {
+        (Language::ZhHans, false) => "当前为预览。保存时会一并保留各张纸的改动。",
+        (Language::ZhHans, true) => "强度为 0%，纸纹已隐藏。保存时会一并保留各张纸的改动。",
+        (Language::En, false) => "Preview only. Save keeps changes for each paper.",
+        (Language::En, true) => "Hidden at 0%. Save keeps changes for each paper.",
+    }
+}
+
 const FIRST: i32 = ID_TEX_BASE as i32;
 const FIRST_TONE: i32 = ID_TONE_BASE as i32;
 const TONE_LABEL: i32 = 2000;
@@ -113,6 +125,22 @@ unsafe extern "system" {
     fn InitCommonControlsEx(controls: *const CommonControls) -> BOOL;
 }
 
+// user32 mouse tracking, without requiring the full input bindings.
+#[repr(C)]
+struct MouseTracking {
+    size: u32,
+    flags: u32,
+    hwnd: HWND,
+    hover_time: u32,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn TrackMouseEvent(event: *mut MouseTracking) -> BOOL;
+}
+
+const WM_MOUSELEAVE: u32 = 0x02a3;
+const TME_LEAVE: u32 = 2;
 const ICC_BAR_CLASSES: u32 = 4;
 const TBS_AUTOTICKS: u32 = 1;
 const TBM_GETPOS: u32 = WM_USER;
@@ -131,7 +159,10 @@ struct Panel {
     language: Language,
     expanded: bool,
     pending: bool,
+    scale: i32,
     font: HFONT,
+    value_font: HFONT,
+    hovered: Option<HWND>,
     draft: Paper,
 }
 
@@ -169,6 +200,7 @@ unsafe fn palette() -> Palette {
             text,
             ink: text,
             edge: text,
+            high_contrast: true,
         };
     }
     if SHRegGetBoolUSValueW(
@@ -241,7 +273,10 @@ pub unsafe fn open(owner: HWND, language: Language, draft: Paper) -> Result<()> 
         language,
         expanded: false,
         pending: false,
+        scale: 96,
         font: HFONT::default(),
+        value_font: HFONT::default(),
+        hovered: None,
         draft,
     }));
     if let Err(error) = populate(hwnd, instance, language, draft) {
@@ -298,6 +333,13 @@ unsafe fn populate(
         }
         Ok(())
     };
+    add(w!("STATIC"), PAPER_LABEL, copy.texture_menu, WS_GROUP)?;
+    add(
+        w!("STATIC"),
+        HINT,
+        preview_hint(language, draft.opacity_tenths == 0),
+        WINDOW_STYLE::default(),
+    )?;
     for (i, kind) in KINDS.iter().enumerate() {
         radio(
             FIRST,
@@ -376,15 +418,23 @@ unsafe fn populate(
         Language::ZhHans => ("取消", "保存"),
         Language::En => ("Cancel", "Save"),
     };
-    add(w!("BUTTON"), IDCANCEL.0, cancel, WS_TABSTOP | WS_GROUP)?;
     add(
         w!("BUTTON"),
         IDOK.0,
         ok,
-        WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
+        WS_TABSTOP | WS_GROUP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
     )?;
+    add(w!("BUTTON"), IDCANCEL.0, cancel, WS_TABSTOP)?;
     SendMessageW(hwnd, DM_SETDEFID, WPARAM(IDOK.0 as usize), LPARAM(0));
     layout(hwnd, GetDpiForWindow(hwnd), None)
+}
+
+unsafe fn delete_fonts(fonts: [HFONT; 2]) {
+    for font in fonts {
+        if !font.0.is_null() {
+            let _ = DeleteObject(font);
+        }
+    }
 }
 
 unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
@@ -415,13 +465,13 @@ unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
         cbSize: size_of::<NONCLIENTMETRICSW>() as _,
         ..Default::default()
     };
-    let _ = SystemParametersInfoForDpi(
+    SystemParametersInfoForDpi(
         SPI_GETNONCLIENTMETRICS.0,
         metrics.cbSize,
         Some(std::ptr::addr_of_mut!(metrics).cast()),
         0,
         dpi,
-    );
+    )?;
     let expanded = PANEL.get().is_some_and(|p| p.expanded);
     let scale = paper::layout_dpi(
         dpi as i32,
@@ -463,42 +513,55 @@ unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
             flags,
         )
     };
-    for i in 0..KINDS.len() as i32 {
-        place(FIRST + i, 16 + i % 2 * 188, 16 + i / 2 * 66, 180, 58)?;
-    }
-    place(TONE_LABEL, 16, 288, 70, 32)?;
-    for i in 0..Tone::ALL.len() as i32 {
-        place(FIRST_TONE + i, 86 + i * 102, 288, 94, 32)?;
-    }
-    place(INTENSITY_LABEL, 16, 332, 70, 36)?;
-    place(SLIDER, 86, 332, 248, 36)?;
-    place(PERCENT, 338, 332, 46, 36)?;
-    place(FINISH_LABEL, 16, 376, 70, 32)?;
     let combo = GetDlgItem(hwnd, FINISH)?;
-    let font = ui_font(px(13));
-    if !font.0.is_null() {
-        SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as _), LPARAM(1));
-        if let Some(mut panel) = PANEL.get() {
-            let old = std::mem::replace(&mut panel.font, font);
-            PANEL.set(Some(panel));
-            if !old.0.is_null() {
-                let _ = DeleteObject(old);
-            }
-        }
+    // Keep the system face, charset and rendering preferences. The same
+    // scale caps both the text and its hit target on a short monitor.
+    let Some(mut panel) = PANEL.get() else {
+        return Ok(());
+    };
+    let mut face = metrics.lfMessageFont;
+    face.lfHeight = -px(13);
+    let font = CreateFontIndirectW(&face);
+    face.lfHeight = -px(16);
+    face.lfWeight = FW_SEMIBOLD.0 as _;
+    let value_font = CreateFontIndirectW(&face);
+    if font.0.is_null() || value_font.0.is_null() {
+        delete_fonts([font, value_font]);
+        return Err(windows::core::Error::from(E_OUTOFMEMORY));
     }
-    place(FINISH, 86, 380, 172, 192)?;
-    place(RESTORE, 266, 376, 118, 32)?;
-    place(BG_LABEL, 16, 420, 70, 32)?;
+    panel.scale = scale;
+    let old = [panel.font, panel.value_font];
+    panel.font = font;
+    panel.value_font = value_font;
+    PANEL.set(Some(panel));
+    SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as _), LPARAM(1));
+    delete_fonts(old);
+
+    place(PAPER_LABEL, 16, 6, 84, 30)?;
+    place(HINT, 108, 6, 412, 30)?;
+    for i in 0..KINDS.len() as i32 {
+        let (x, y) = paper::card_origin(i);
+        place(FIRST + i, x, y, paper::CARD_WIDTH, paper::CARD_HEIGHT)?;
+    }
+    place(TONE_LABEL, 16, 260, 84, 32)?;
+    place(BG_LABEL, 16, 384, 84, 32)?;
     for i in 0..3 {
-        place(BG + i, 86 + i * 102, 420, 94, 32)?;
+        place(FIRST_TONE + i, 108 + i * 140, 260, 132, 32)?;
+        place(BG + i, 108 + i * 140, 384, 132, 32)?;
     }
-    place(ADVANCED, 16, 472, 150, 32)?;
+    place(INTENSITY_LABEL, 16, 300, 84, 36)?;
+    place(SLIDER, 108, 300, 344, 36)?;
+    place(PERCENT, 456, 300, 64, 36)?;
+    place(FINISH_LABEL, 16, 344, 84, 32)?;
+    place(FINISH, 108, 348, 272, 192)?;
+    place(RESTORE, 388, 344, 132, 32)?;
+    place(ADVANCED, 16, 436, 156, 34)?;
     for i in 0..6 {
-        let y = 20 + i * 80;
+        let y = 8 + i * 70;
         if expanded {
-            place(NAME + i, 416, y, 230, 26)?;
-            place(VALUE + i, 658, y, 46, 26)?;
-            place(KNOB + i, 416, y + 30, 288, 36)?;
+            place(NAME + i, 552, y, 220, 26)?;
+            place(VALUE + i, 776, y, 64, 26)?;
+            place(KNOB + i, 552, y + 26, 288, 36)?;
         }
         for id in [NAME + i, VALUE + i, KNOB + i] {
             let _ = ShowWindow(
@@ -507,8 +570,11 @@ unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
             );
         }
     }
-    place(IDCANCEL.0, 204, 472, 86, 32)?;
-    place(IDOK.0, 298, 472, 86, 32)
+    let right = paper::WIDTH - 16 + if expanded { paper::EXTRA } else { 0 };
+    place(IDOK.0, right - 208, 436, 100, 34)?;
+    place(IDCANCEL.0, right - 100, 436, 100, 34)?;
+    let _ = RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    Ok(())
 }
 
 unsafe fn focus(hwnd: HWND, index: usize) {
@@ -544,9 +610,9 @@ pub unsafe fn translate(msg: &MSG) -> bool {
             // Left/right follow reading order. Up/down stay in the column.
             let delta = match msg.wParam.0 {
                 0x25 => -1,
-                0x26 => -2,
+                0x26 => -paper::COLUMNS,
                 0x27 => 1,
-                0x28 => 2,
+                0x28 => paper::COLUMNS,
                 _ => 0,
             };
             if delta != 0 {
@@ -660,6 +726,12 @@ unsafe fn update_slider(slider: HWND, dragging: bool) {
     if id == SLIDER {
         if paper::move_slider(&mut draft.opacity_tenths, value.into()) {
             set_percent(panel.hwnd, PERCENT, value.into());
+            if (value == 0) != (panel.draft.opacity_tenths == 0) {
+                if let Ok(hint) = GetDlgItem(panel.hwnd, HINT) {
+                    crate::tray::set_window_title(hint, preview_hint(panel.language, value == 0));
+                    let _ = InvalidateRect(hint, None, false);
+                }
+            }
         }
     } else {
         let knob = (id - KNOB) as usize;
@@ -737,7 +809,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_COMMAND if wp.0 >> 16 == BN_CLICKED as usize => {
             let id = wp.0 as u16 as i32;
-            if (FIRST..FIRST + KINDS.len() as i32).contains(&id) {
+            if is_paper(id) {
                 select(panel, (id - FIRST) as usize);
             } else if let Some(&tone) = Tone::ALL.get((id - FIRST_TONE) as usize) {
                 panel.draft.tone = tone;
@@ -807,9 +879,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             PANEL.set(None);
             let _ = KillTimer(hwnd, TIMER);
             let _ = KillTimer(hwnd, DRAG);
-            if !panel.font.0.is_null() {
-                let _ = DeleteObject(panel.font);
-            }
+            delete_fonts([panel.font, panel.value_font]);
             preview_paper(None);
             return 0;
         }
@@ -858,8 +928,29 @@ unsafe extern "system" fn control_proc(
     id: usize,
     _: usize,
 ) -> LRESULT {
-    if let Some(panel) = PANEL.get() {
+    if let Some(mut panel) = PANEL.get() {
         match msg {
+            WM_MOUSEMOVE if panel.hovered != Some(hwnd) && is_paper(GetDlgCtrlID(hwnd)) => {
+                let mut event = MouseTracking {
+                    size: size_of::<MouseTracking>() as _,
+                    flags: TME_LEAVE,
+                    hwnd,
+                    hover_time: 0,
+                };
+                if TrackMouseEvent(&mut event).as_bool() {
+                    let previous = panel.hovered.replace(hwnd);
+                    PANEL.set(Some(panel));
+                    if let Some(previous) = previous {
+                        let _ = InvalidateRect(previous, None, false);
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            WM_MOUSELEAVE if panel.hovered == Some(hwnd) => {
+                panel.hovered = None;
+                PANEL.set(Some(panel));
+                let _ = InvalidateRect(hwnd, None, false);
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
@@ -884,23 +975,8 @@ unsafe extern "system" fn control_proc(
     DefSubclassProc(hwnd, msg, wp, lp)
 }
 
-unsafe fn ui_font(height: i32) -> HFONT {
-    CreateFontW(
-        -height,
-        0,
-        0,
-        0,
-        FW_MEDIUM.0 as _,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as _,
-        0,
-        0,
-        CLEARTYPE_QUALITY.0 as _,
-        0,
-        w!("Segoe UI"),
-    )
+fn is_paper(id: i32) -> bool {
+    (FIRST..FIRST + KINDS.len() as i32).contains(&id)
 }
 
 unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
@@ -913,8 +989,10 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     let index = (id - FIRST) as usize;
     let swatch = SWATCHES.get(index);
     let is_value = id == PERCENT || (VALUE..VALUE + 6).contains(&id);
-    let caption = matches!(id, TONE_LABEL | INTENSITY_LABEL | FINISH_LABEL | BG_LABEL)
-        || is_value
+    let caption = matches!(
+        id,
+        PAPER_LABEL | HINT | TONE_LABEL | INTENSITY_LABEL | FINISH_LABEL | BG_LABEL
+    ) || is_value
         || (NAME..NAME + 6).contains(&id);
     let tone = Tone::ALL.get((id - FIRST_TONE) as usize);
     let state = if caption {
@@ -935,6 +1013,7 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
         palette: panel.palette,
         selected,
         pressed: state & BST_PUSHED != 0,
+        hovered: panel.hovered == Some(hwnd),
         progress: panel.selection.progress(Instant::now()),
     };
     let info = BITMAPINFO {
@@ -962,6 +1041,7 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
         return;
     }
     let pixels = std::slice::from_raw_parts_mut(bits.cast(), width as usize * height as usize);
+    let scale = panel.scale as f32 / 96.;
     if caption {
         let [r, g, b] = panel.palette.background;
         pixels.fill([b, g, r, 255]);
@@ -973,25 +1053,18 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
                 .as_ref()
                 .map(|app| &app.renderer.sample)
                 .filter(|s| !s.is_empty());
-            button.draw(pixels, width as usize, active.or(swatch));
+            button.draw(pixels, width as usize, scale, active.or(swatch));
         });
     } else {
-        button.draw(pixels, width as usize, swatch);
+        button.draw(pixels, width as usize, scale, swatch);
     }
     let old_bitmap = SelectObject(dc, bitmap);
-    let nominal = match id {
-        TONE_LABEL | INTENSITY_LABEL | FINISH_LABEL | BG_LABEL => 70,
-        RESTORE => 118,
-        ADVANCED => 150,
-        _ if is_value => 46,
-        _ if caption => 230,
-        _ if (BG..BG + 3).contains(&id) => 94,
-        _ if swatch.is_some() => 180,
-        _ if tone.is_some() => 94,
-        _ => 86,
+    let px = |n: i32| (n * panel.scale + 48) / 96;
+    let font = if is_value {
+        panel.value_font
+    } else {
+        panel.font
     };
-    let px = |n: i32| (n * width + nominal / 2) / nominal;
-    let font = ui_font(px(13));
     let old_font = SelectObject(dc, font);
     let mut text = [0; 128];
     let len = GetWindowTextW(hwnd, &mut text) as usize;
@@ -999,28 +1072,45 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(
         dc,
-        color_ref(if selected {
+        color_ref(if selected || is_value {
             panel.palette.ink
         } else {
             panel.palette.text
         }),
     );
-    let flags = DT_NOPREFIX
-        | if swatch.is_some() {
-            rect.left = px(60);
-            rect.right -= px(24);
-            DT_WORDBREAK
-        } else if is_value {
-            DT_RIGHT
-        } else if caption {
-            DT_LEFT
-        } else {
-            DT_CENTER
-        };
-    let mut measure = rect;
-    let lines = DrawTextW(dc, label, &mut measure, flags | DT_CALCRECT);
-    rect.top = (height - lines).max(0) / 2;
-    DrawTextW(dc, label, &mut rect, flags);
+    if is_value {
+        // Fixed digit cells avoid shifts with proportional system fonts.
+        let mut cell = rect;
+        for ch in label.iter_mut().rev() {
+            cell.left = cell.right - px(if *ch == b'%' as u16 { 18 } else { 11 });
+            DrawTextW(
+                dc,
+                std::slice::from_mut(ch),
+                &mut cell,
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+            );
+            cell.right = cell.left;
+        }
+    } else {
+        let flags = DT_NOPREFIX
+            | if swatch.is_some() {
+                rect.left = px(5);
+                rect.right -= px(5);
+                rect.top = px(paper::INSET + paper::SAMPLE_HEIGHT as i32 + 1);
+                rect.bottom -= px(3);
+                DT_WORDBREAK | DT_CENTER
+            } else if id == HINT {
+                DT_RIGHT | DT_WORDBREAK
+            } else if caption {
+                DT_LEFT
+            } else {
+                DT_CENTER
+            };
+        let mut measure = rect;
+        let lines = DrawTextW(dc, label, &mut measure, flags | DT_CALCRECT);
+        rect.top += (rect.bottom - rect.top - lines).max(0) / 2;
+        DrawTextW(dc, label, &mut rect, flags);
+    }
     if state & BST_FOCUS != 0
         && SendMessageW(hwnd, WM_QUERYUISTATE, WPARAM(0), LPARAM(0)).0 & UISF_HIDEFOCUS as isize
             == 0
@@ -1039,7 +1129,6 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     let _ = BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old_font);
     SelectObject(dc, old_bitmap);
-    let _ = DeleteObject(font);
     let _ = DeleteObject(bitmap);
     let _ = DeleteDC(dc);
 }
@@ -1048,6 +1137,45 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
 mod tests {
     use super::super::APP;
     use super::*;
+
+    unsafe fn check_captions_and_actions(hwnd: HWND) {
+        let panel = PANEL.get().unwrap();
+        let px = |n: i32| (n * panel.scale + 48) / 96;
+        let dc = GetDC(hwnd);
+        let old = SelectObject(dc, panel.font);
+        for i in 0..KINDS.len() as i32 {
+            let mut text = [0; 64];
+            let len = GetDlgItemTextW(hwnd, FIRST + i, &mut text) as usize;
+            let mut card = RECT::default();
+            GetClientRect(GetDlgItem(hwnd, FIRST + i).unwrap(), &mut card).unwrap();
+            let mut measure = RECT {
+                right: card.right - 2 * px(5),
+                ..Default::default()
+            };
+            let lines = DrawTextW(
+                dc,
+                &mut text[..len],
+                &mut measure,
+                DT_NOPREFIX | DT_CENTER | DT_WORDBREAK | DT_CALCRECT,
+            );
+            assert!(lines > 0 && lines <= card.bottom - px(55) - px(3));
+            assert!(measure.right <= card.right - 2 * px(5));
+        }
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        let mut dialog = RECT::default();
+        GetWindowRect(hwnd, &mut dialog).unwrap();
+        let mut previous = dialog.left;
+        for id in [ADVANCED, IDOK.0, IDCANCEL.0] {
+            let child = GetDlgItem(hwnd, id).unwrap();
+            let mut button = RECT::default();
+            GetWindowRect(child, &mut button).unwrap();
+            assert!(IsWindowVisible(child).as_bool());
+            assert!(button.left > previous && button.right < dialog.right);
+            assert!(button.top > dialog.top && button.bottom < dialog.bottom);
+            previous = button.right;
+        }
+    }
 
     #[test]
     fn radio_names_selection_keyboard_preview_and_escape() {
@@ -1092,7 +1220,38 @@ mod tests {
                         ..Default::default()
                     })
                 };
+                check_captions_and_actions(hwnd);
+                // Send mouse messages to the native radio at the sample,
+                // caption and padding, without moving the user's pointer.
+                for (i, x, y) in [(0, 50, 20), (1, 50, 80), (2, 98, 97)] {
+                    let child = radio(i);
+                    let mut rect = RECT::default();
+                    GetClientRect(child, &mut rect).unwrap();
+                    let point =
+                        LPARAM(((x * rect.right / 100) | ((y * rect.bottom / 100) << 16)) as _);
+                    let before = PANEL.get().unwrap().draft;
+                    SendMessageW(child, WM_MOUSEMOVE, WPARAM(0), point);
+                    assert_eq!(PANEL.get().unwrap().hovered, Some(child));
+                    assert_eq!(PANEL.get().unwrap().draft, before);
+                    SendMessageW(child, WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+                    assert!(PANEL.get().unwrap().hovered.is_none());
+                    SendMessageW(child, WM_LBUTTONDOWN, WPARAM(1), point);
+                    SendMessageW(child, WM_LBUTTONUP, WPARAM(0), point);
+                    assert_eq!(checked(), [i]);
+                    assert_eq!(PANEL.get().unwrap().draft.texture, KINDS[i as usize]);
+                }
                 assert!(key(2, 0x28)); // Down
+                assert_eq!(checked(), [6]);
+                assert_eq!(
+                    SendMessageW(radio(6), WM_QUERYUISTATE, WPARAM(0), LPARAM(0)).0
+                        & UISF_HIDEFOCUS as isize,
+                    0
+                );
+                assert!(key(6, 0x26)); // Up
+                assert_eq!(checked(), [2]);
+                assert!(key(2, 0x27));
+                assert_eq!(checked(), [3]);
+                assert!(key(3, 0x27)); // Wrap to the next row
                 assert_eq!(checked(), [4]);
                 assert!(key(4, 0x27)); // Right
                 assert_eq!(checked(), [5]);
@@ -1149,6 +1308,7 @@ mod tests {
                 assert_eq!(SendMessageW(combo, CB_GETCOUNT, WPARAM(0), LPARAM(0)).0, 6);
                 assert!(!IsWindowVisible(GetDlgItem(hwnd, KNOB).unwrap()).as_bool());
                 click(ADVANCED);
+                check_captions_and_actions(hwnd);
                 choose(2);
                 click(BG + 2);
                 assert_eq!(
@@ -1214,6 +1374,23 @@ mod tests {
                             ..draft
                         })
                     );
+                    assert_eq!(app.settings, saved);
+                });
+                SendMessageW(slider, TBM_SETPOS, WPARAM(1), LPARAM(0));
+                scroll();
+                let mut text = [0; 128];
+                let len = GetDlgItemTextW(hwnd, PERCENT, &mut text);
+                assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "0%");
+                let len = GetDlgItemTextW(hwnd, HINT, &mut text);
+                assert_eq!(
+                    String::from_utf16_lossy(&text[..len as usize]),
+                    preview_hint(language, true)
+                );
+                choose(2);
+                assert_eq!(PANEL.get().unwrap().draft.opacity_tenths, 0);
+                APP.with(|app| {
+                    let app = app.borrow();
+                    assert_eq!(app.applied_visibility, Some(false));
                     assert_eq!(app.settings, saved);
                 });
                 assert!(slider_key(0x1b)); // Escape
