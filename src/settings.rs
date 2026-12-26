@@ -1,6 +1,5 @@
 //! 设置持久化：%APPDATA%/Sue-Paper/settings.json
 
-use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -123,61 +122,38 @@ fn legacy_settings_path() -> PathBuf {
 }
 
 impl Settings {
-    pub fn load() -> Self {
-        let current = settings_path();
-        let legacy = legacy_settings_path();
-        Self::load_from_paths(&current, &legacy)
+    pub fn load() -> io::Result<(Self, bool)> {
+        Self::load_from_paths(&settings_path(), &legacy_settings_path())
     }
 
-    fn load_from_paths(current: &Path, legacy: &Path) -> Self {
-        let (path, migrate) = if current.exists() {
-            (current, false)
-        } else {
-            (legacy, true)
-        };
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let settings = serde_json::from_str::<Self>(&text)
-                    .map(Self::normalized)
-                    .unwrap_or_default();
-                if migrate {
-                    let _ = save_to_path(current, &settings);
-                }
-                settings
-            }
-            Err(_) => Self::default(),
+    fn load_from_paths(current: &Path, legacy: &Path) -> io::Result<(Self, bool)> {
+        if let Some(bytes) = read_optional(current)? {
+            return Ok(decode(&bytes));
         }
+        if let Some(bytes) = read_optional(legacy)? {
+            let (settings, repaired) = decode(&bytes);
+            // A failed migration leaves the legacy file authoritative.
+            if !repaired {
+                save_to_path(current, &settings)?;
+            }
+            return Ok((settings, repaired));
+        }
+        Ok((Self::default(), false))
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        save_to_path(&settings_path(), self)
+    pub fn update(&mut self, edit: impl FnOnce(&mut Self)) -> io::Result<bool> {
+        self.update_at(&settings_path(), edit)
     }
 
-    pub fn change_paper(
-        &mut self,
-        texture: TextureKind,
-        opacity_tenths: u32,
-        tone: Tone,
-    ) -> io::Result<bool> {
-        self.change_paper_at(texture, opacity_tenths, tone, &settings_path())
-    }
-
-    fn change_paper_at(
-        &mut self,
-        texture: TextureKind,
-        opacity_tenths: u32,
-        tone: Tone,
-        path: &Path,
-    ) -> io::Result<bool> {
-        if (self.texture, self.opacity_tenths, self.tone) == (texture, opacity_tenths, tone) {
+    fn update_at(&mut self, path: &Path, edit: impl FnOnce(&mut Self)) -> io::Result<bool> {
+        let mut next = self.clone();
+        edit(&mut next);
+        let next = next.normalized();
+        if next == *self {
             return Ok(false);
         }
-        let mut updated = self.clone();
-        updated.texture = texture;
-        updated.opacity_tenths = opacity_tenths;
-        updated.tone = tone;
-        save_to_path(path, &updated)?;
-        *self = updated;
+        save_to_path(path, &next)?;
+        *self = next;
         Ok(true)
     }
 
@@ -211,22 +187,73 @@ impl Settings {
     }
 }
 
+fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// Compare only supplied fields, before normalizing process names. Missing keys
+// are valid in older files, and JSON 20.0 and 20 represent the same opacity.
+fn decode(bytes: &[u8]) -> (Settings, bool) {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(bytes) else {
+        return (Settings::default(), true);
+    };
+    let settings: Settings = serde_json::from_value(fields.clone().into()).unwrap_or_default();
+    let clean = serde_json::to_value(&settings).unwrap_or_default();
+    let repaired = fields.iter().any(|(key, value)| match key.as_str() {
+        "intensity" => value.as_f64() != clean[key].as_f64(),
+        "schedule" => value.as_object().is_none_or(|rules| {
+            rules
+                .iter()
+                .any(|(name, field)| clean[key].get(name) != Some(field))
+        }),
+        "language" if value.is_null() => false,
+        _ => clean.get(key) != Some(value),
+    });
+    (settings.normalized(), repaired)
+}
+
+// Never replace the only copy of unreadable or partially recovered input.
+// Use exclusive creation so a later recovery cannot overwrite an earlier one.
+fn preserve_original(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    for index in 1u64.. {
+        let backup = path.with_extension(format!("recovery-{index}.json"));
+        match std::fs::File::create_new(&backup) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                return file.sync_all();
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if std::fs::read(&backup).is_ok_and(|saved| saved == bytes) {
+                    return Ok(());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
+}
+
 fn save_to_path(path: &Path, settings: &Settings) -> io::Result<()> {
-    let settings = settings.clone().normalized();
-    let text = serde_json::to_vec_pretty(&settings).map_err(io::Error::other)?;
+    let text = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
 
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    if let Some(bytes) = read_optional(path)? {
+        if decode(&bytes).1 {
+            preserve_original(path, &bytes)?;
+        }
+    }
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&temp)?;
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temp)?;
         file.write_all(&text)?;
         file.sync_all()?;
+        drop(file);
 
         let from: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
         let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -342,17 +369,20 @@ mod tests {
                 format!(r#"{{"enabled":false,"texture":"{texture}","intensity":{intensity}}}"#),
             )
             .unwrap();
-            let loaded = Settings::load_from_paths(&current, &legacy);
+            let loaded = Settings::load_from_paths(&current, &legacy).unwrap().0;
             assert!(!loaded.enabled);
             assert_eq!(loaded.opacity_tenths, intensity * 10);
             assert_eq!(serde_json::to_value(loaded.texture).unwrap(), texture);
-            assert_eq!(Settings::load_from_paths(&current, &legacy), loaded);
+            assert_eq!(
+                Settings::load_from_paths(&current, &legacy).unwrap().0,
+                loaded
+            );
             std::fs::remove_file(&current).unwrap();
         }
         for text in ["{", "[]", "null", "42"] {
             std::fs::write(&current, text).unwrap();
             assert_eq!(
-                Settings::load_from_paths(&current, &legacy),
+                Settings::load_from_paths(&current, &legacy).unwrap().0,
                 Settings::default()
             );
         }
@@ -385,7 +415,7 @@ mod tests {
             r#"{"enabled":false,"intensity":30,"exclusions":["demo.exe"],"language":"en","schedule":{"timed":true,"start":42,"sunset":true,"latitude":"bad","longitude":"0"}}"#,
         )
         .unwrap();
-        let mut updated = Settings::load_from_paths(&path, &legacy);
+        let mut updated = Settings::load_from_paths(&path, &legacy).unwrap().0;
         assert!(!updated.enabled && updated.opacity_tenths == 300);
         assert_eq!(updated.exclusions, ["demo.exe"]);
         assert_eq!(updated.language, Some(Language::En));
@@ -397,12 +427,17 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(save_to_path(&path, &updated).is_err());
         assert!(!Settings::load_from_paths(&backup, &legacy)
+            .unwrap()
+            .0
             .schedule
             .valid_time());
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(&backup, &path).unwrap();
         save_to_path(&path, &updated).unwrap();
-        assert_eq!(Settings::load_from_paths(&path, &legacy), updated);
+        assert_eq!(
+            Settings::load_from_paths(&path, &legacy).unwrap().0,
+            updated
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -467,40 +502,77 @@ mod tests {
     }
 
     #[test]
-    fn paper_commit_preserves_state_on_failure_and_reopens_after_retry() {
-        let dir = std::env::temp_dir().join(format!("mattepulp-tone-{}", std::process::id()));
+    fn failed_edits_leave_memory_and_restart_unchanged_then_retry() {
+        let dir = std::env::temp_dir().join(format!("mattepulp-edits-{}", std::process::id()));
         let path = dir.join("settings.json");
-        let backup = dir.join("backup.json");
-        let legacy = dir.join("unused-legacy.json");
-        let mut settings = Settings {
-            texture: TextureKind::VellumMist,
-            opacity_tenths: 150,
-            ..Settings::default()
-        };
-        assert!(settings
-            .change_paper_at(TextureKind::RicePaper, 51, Tone::LightWarm, &path)
-            .unwrap());
-        assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
-        std::fs::rename(&path, &backup).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        assert!(settings
-            .change_paper_at(TextureKind::Mulberry, 69, Tone::WarmPaper, &path)
-            .is_err());
-        assert_eq!(settings.tone, Tone::LightWarm);
-        assert_eq!(Settings::load_from_paths(&backup, &legacy), settings);
-        std::fs::remove_dir(&path).unwrap();
-        std::fs::rename(&backup, &path).unwrap();
-        assert!(settings
-            .change_paper_at(TextureKind::Mulberry, 69, Tone::WarmPaper, &path)
-            .unwrap());
-        assert!(!settings
-            .change_paper_at(TextureKind::Mulberry, 69, Tone::WarmPaper, &path)
-            .unwrap());
-        assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
-        assert!(settings
-            .change_paper_at(TextureKind::Mulberry, 69, Tone::Original, &path)
-            .unwrap());
-        assert_eq!(Settings::load_from_paths(&path, &legacy), settings);
+        let legacy = dir.join("unused.json");
+        let mut settings = Settings::default();
+        save_to_path(&path, &settings).unwrap();
+        let edits: [fn(&mut Settings); 8] = [
+            |s| s.enabled = false,
+            |s| s.texture = TextureKind::RicePaper,
+            |s| s.tone = Tone::LightWarm,
+            |s| s.language = Some(Language::ZhHans),
+            |s| {
+                s.toggle_exclusion("notes.exe", None);
+            },
+            |s| s.opacity_tenths = 51,
+            |s| s.language = None,
+            |s| {
+                s.texture = TextureKind::Mulberry;
+                s.tone = Tone::WarmPaper;
+                s.opacity_tenths = 69;
+            },
+        ];
+        for edit in edits {
+            let saved = settings.clone();
+            let blocked = path.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::create_dir(&blocked).unwrap();
+            assert!(settings.update_at(&path, edit).is_err());
+            assert_eq!(settings, saved);
+            assert_eq!(
+                Settings::load_from_paths(&path, &legacy).unwrap(),
+                (saved, false)
+            );
+            std::fs::remove_dir(blocked).unwrap();
+            assert!(settings.update_at(&path, edit).unwrap());
+            assert_eq!(
+                Settings::load_from_paths(&path, &legacy).unwrap(),
+                (settings.clone(), false)
+            );
+        }
+        assert_eq!(settings.opacity_tenths, 69);
+        assert!(!settings.update_at(&path, |_| {}).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_files_survive_edits_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("mattepulp-recover-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let damaged: &[&[u8]] = &[b"{", &[0xff], br#"{"enabled":false,"intensity":20,"tone":[],"language":"unknown","schedule":{"start":42}}"#];
+        for bytes in damaged {
+            std::fs::write(&path, bytes).unwrap();
+            let (mut settings, repaired) =
+                Settings::load_from_paths(&path, &dir.join("legacy")).unwrap();
+            assert!(repaired);
+            assert_eq!(settings.enabled, !bytes.starts_with(br#"{"enabled""#));
+            settings
+                .update_at(&path, |s| s.texture = TextureKind::RicePaper)
+                .unwrap();
+            assert_eq!(decode(&std::fs::read(&path).unwrap()), (settings, false));
+        }
+        for (i, bytes) in damaged.iter().enumerate() {
+            assert_eq!(
+                std::fs::read(path.with_extension(format!("recovery-{}.json", i + 1))).unwrap(),
+                *bytes
+            );
+        }
+        assert!(
+            !decode(br#"{"intensity":20.0,"exclusions":[" Note.exe "],"schedule":{"timed":true}}"#)
+                .1
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

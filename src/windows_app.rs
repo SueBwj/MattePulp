@@ -84,10 +84,41 @@ fn taskbar_created_message() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
 }
 
-fn save_settings(settings: &Settings) {
-    if let Err(error) = settings.save() {
-        eprintln!("save settings failed: {error}");
+fn settings_notice(language: locale::Language, zh: &str, en: &str) {
+    let message = if language == locale::Language::ZhHans {
+        zh
+    } else {
+        en
+    };
+    let text: Vec<_> = message.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            windows::core::w!("MattePulp"),
+            MB_ICONWARNING,
+        );
     }
+}
+
+// MessageBox runs a nested message loop. Release APP and roll back any
+// outstanding preview before showing it.
+fn report_save(result: std::io::Result<bool>) -> bool {
+    match result {
+        Ok(changed) => changed,
+        Err(error) => {
+            let language =
+                APP.with(|app| locale::effective_language(app.borrow().settings.language));
+            settings_notice(language,
+                &format!("无法保存设置，已恢复原设置。请检查设置目录的写入权限后重试。\n{}\n{error}", settings::settings_dir().display()),
+                &format!("Could not save settings. Previous settings restored. Check folder permissions and try again.\n{}\n{error}", settings::settings_dir().display()));
+            false
+        }
+    }
+}
+
+fn update_settings(edit: impl FnOnce(&mut Settings)) -> bool {
+    report_save(APP.with(|app| app.borrow_mut().settings.update(edit)))
 }
 
 fn shell_product() -> &'static str {
@@ -150,32 +181,38 @@ impl Paper {
 // Highlighting a tray choice previews it. Only the returned command writes settings.
 // Each highlight starts from the committed paper, even when switching submenus.
 fn show_choice(command: u16, commit: bool) {
-    let (before, after) = APP.with(|app| {
+    let choice = APP.with(|app| Paper::from(&app.borrow().settings).select(command));
+    report_save(show_paper(choice, commit));
+}
+
+fn show_paper(choice: Option<Paper>, commit: bool) -> std::io::Result<bool> {
+    let (before, after, result) = APP.with(|app| {
         let mut app = app.borrow_mut();
         let saved = Paper::from(&app.settings);
         let before = app.preview.unwrap_or(saved);
-        let next = saved.select(command);
-        if commit {
+        let result = if commit {
             app.preview = None;
-            if let Some(paper) = next {
-                if let Err(error) =
-                    app.settings
-                        .change_paper(paper.texture, paper.opacity_tenths, paper.tone)
-                {
-                    eprintln!("save paper failed: {error}");
-                }
-            }
+            choice.map_or(Ok(false), |paper| {
+                app.settings.update(|s| {
+                    s.texture = paper.texture;
+                    s.opacity_tenths = paper.opacity_tenths;
+                    s.tone = paper.tone;
+                })
+            })
         } else {
-            app.preview = next.filter(|paper| *paper != saved);
-        }
+            app.preview = choice.filter(|paper| *paper != saved);
+            Ok(false)
+        };
         (
             before,
             app.preview.unwrap_or_else(|| Paper::from(&app.settings)),
+            result,
         )
     });
     if before != after {
         refresh_textures(before.texture != after.texture || before.tone != after.tone);
     }
+    result
 }
 
 /// Strength-only previews reuse the same tile and change the window blend alpha.
@@ -295,17 +332,10 @@ fn rebuild_overlays() {
 }
 
 pub(crate) fn save_schedule(rules: ScheduleSettings) -> bool {
-    let saved = APP.with(|app| {
-        let mut app = app.borrow_mut();
-        let mut updated = app.settings.clone();
-        updated.schedule = rules;
-        if let Err(error) = updated.save() {
-            eprintln!("save schedule failed: {error}");
-            return false;
-        }
-        app.settings = updated;
-        true
-    });
+    // The schedule dialog reports errors inline and keeps its draft.
+    let saved = APP
+        .with(|app| app.borrow_mut().settings.update(|s| s.schedule = rules))
+        .is_ok();
     if saved {
         poll_exclusion();
     }
@@ -316,12 +346,9 @@ fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
     let cmd = cmd as u16;
     match cmd {
         ID_TOGGLE => {
-            APP.with(|app| {
-                let mut app = app.borrow_mut();
-                app.settings.enabled = !app.settings.enabled;
-                save_settings(&app.settings);
-            });
-            apply_visibility();
+            if update_settings(|s| s.enabled = !s.enabled) {
+                apply_visibility();
+            }
         }
         ID_EXIT => unsafe {
             let _ = DestroyWindow(hwnd);
@@ -382,17 +409,14 @@ fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
                 let own = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_lowercase()));
-                let changed = APP.with(|app| {
-                    let mut app = app.borrow_mut();
-                    if !app.settings.toggle_exclusion(&name, own.as_deref()) {
-                        return false;
-                    }
-                    save_settings(&app.settings);
-                    app.hidden_by_exclusion =
-                        foreground_is_excluded(&app.settings.exclusions, Some(&name));
-                    true
-                });
-                if changed {
+                if update_settings(|s| {
+                    s.toggle_exclusion(&name, own.as_deref());
+                }) {
+                    APP.with(|app| {
+                        let mut app = app.borrow_mut();
+                        app.hidden_by_exclusion =
+                            foreground_is_excluded(&app.settings.exclusions, Some(&name));
+                    });
                     apply_visibility();
                 }
             }
@@ -403,16 +427,7 @@ fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
             } else {
                 locale::Language::En
             };
-            let changed = APP.with(|app| {
-                let mut app = app.borrow_mut();
-                if app.settings.language == Some(selected) {
-                    return false;
-                }
-                app.settings.language = Some(selected);
-                save_settings(&app.settings);
-                true
-            });
-            if changed {
+            if update_settings(|s| s.language = Some(selected)) {
                 apply_shell_language(hwnd);
             }
         }
@@ -535,16 +550,43 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 pub(crate) fn run() -> windows::core::Result<()> {
     // 单实例身份 = 现有设置目录：同目录已有实例时安静退出，其余锁错误
     // 按启动失败处理。锁持有到 run() 结束，早期初始化失败同样释放。
-    let _instance_lock = match instance::acquire(&settings::settings_dir())? {
-        instance::Acquired::Held(lock) => lock,
-        instance::Acquired::AlreadyRunning => return Ok(()),
-    };
+    let _instance_lock =
+        match instance::acquire(&settings::settings_dir()).inspect_err(|error| {
+            settings_notice(
+                locale::system_language(),
+                &format!(
+                    "无法锁定设置目录。请检查权限后重新启动。\n{}\n{error}",
+                    settings::settings_dir().display()
+                ),
+                &format!(
+                    "Cannot lock the settings folder. Check permissions and restart.\n{}\n{error}",
+                    settings::settings_dir().display()
+                ),
+            );
+        })? {
+            instance::Acquired::Held(lock) => lock,
+            instance::Acquired::AlreadyRunning => return Ok(()),
+        };
 
     unsafe {
         // 多显示器不同 DPI 时保证拿到物理像素坐标
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        APP.with(|app| app.borrow_mut().settings = Settings::load());
+        let (loaded, repaired) = match Settings::load() {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                settings_notice(locale::system_language(),
+                    &format!("无法读取或迁移设置。请检查目录权限后重新启动。\n{}\n{error}", settings::settings_dir().display()),
+                    &format!("Cannot read or migrate settings. Check folder permissions and restart.\n{}\n{error}", settings::settings_dir().display()));
+                return Ok(());
+            }
+        };
+        if repaired {
+            settings_notice(locale::effective_language(loaded.language),
+                "部分设置无法读取。有效设置已保留，其他项使用默认值。保存前会保留原文件（settings.recovery-*.json 或原迁移文件）。",
+                "Some settings could not be read. Valid values were kept and others reset. The original will be preserved before saving (settings.recovery-*.json or the legacy file).");
+        }
+        APP.with(|app| app.borrow_mut().settings = loaded);
         let _ = taskbar_created_message();
 
         let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null())?.0);

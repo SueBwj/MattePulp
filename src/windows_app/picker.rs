@@ -1,7 +1,7 @@
 //! Modeless Win32 picker. Native radio buttons own keyboard, accessibility
 //! and check state. Only their client area is painted by the app.
 use super::paper::{self, Button, Palette, Selection, Swatch};
-use super::{locale, show_choice, tex_idx, APP, ID_TEX_BASE, KINDS};
+use super::{locale, show_choice, ID_TEX_BASE, KINDS};
 use locale::Language;
 use std::cell::Cell;
 use std::sync::LazyLock;
@@ -24,7 +24,6 @@ static SWATCHES: LazyLock<[Swatch; KINDS.len()]> = LazyLock::new(paper::swatches
 #[derive(Clone, Copy)]
 struct Panel {
     hwnd: HWND,
-    language: Language,
     palette: Palette,
     selection: Selection,
 }
@@ -111,7 +110,6 @@ pub unsafe fn open(owner: HWND, language: Language, index: usize) -> Result<()> 
     )?;
     PANEL.set(Some(Panel {
         hwnd,
-        language,
         palette: palette(),
         selection: Selection::restored(index),
     }));
@@ -318,16 +316,10 @@ unsafe fn select(mut panel: Panel, index: usize) {
 
 unsafe fn confirm(panel: Panel) {
     let index = panel.selection.index;
-    show_choice(ID_TEX_BASE + index as u16, true);
-    let saved = APP.with(|app| tex_idx(app.borrow().settings.texture));
+    let paper = super::APP.with(|app| super::Paper::from(&app.borrow().settings));
+    let result = super::show_paper(paper.select(ID_TEX_BASE + index as u16), true);
     let _ = DestroyWindow(panel.hwnd);
-    if saved != index {
-        let message = match panel.language {
-            Language::ZhHans => w!("未能保存纸张选择，已恢复原设置。"),
-            Language::En => w!("Could not save the paper. The previous setting was restored."),
-        };
-        let _ = MessageBoxW(None, message, w!("MattePulp"), MB_ICONERROR);
-    }
+    super::report_save(result);
 }
 
 unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -559,6 +551,7 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::APP;
     use super::*;
 
     #[test]
