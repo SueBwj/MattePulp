@@ -52,6 +52,43 @@ enum AppLanguage: String, CaseIterable {
     }
   }
 
+  func visibilityTitle(_ state: Visibility.State) -> String {
+    switch state {
+    case .disabled:
+      text(
+        "手动关闭", "Manually disabled", hant: "手動關閉", ja: "手動でオフ", ko: "수동으로 끔",
+        es: "Desactivado manualmente", fr: "Désactivation manuelle", de: "Manuell deaktiviert")
+    case .snoozed:
+      text(
+        "打盹中", "Snoozed", hant: "暫停中", ja: "一時停止中", ko: "일시 정지됨", es: "En pausa", fr: "En pause",
+        de: "Pausiert")
+    case .excluded:
+      text(
+        "前台应用已排除", "Frontmost app is excluded", hant: "已排除前景應用程式", ja: "最前面のアプリは対象外",
+        ko: "현재 앱 제외됨", es: "App activa excluida", fr: "App active exclue",
+        de: "Aktive App ausgeschlossen")
+    case .outsideSchedule:
+      text(
+        "当前不在定时时段内", "Outside scheduled hours", hant: "目前不在排程時段內",
+        ja: "スケジュール時間外", ko: "예약 시간 외", es: "Fuera del horario",
+        fr: "En dehors des horaires", de: "Außerhalb des Zeitplans")
+    case .zeroIntensity:
+      text(
+        "强度为 0%，纸纹不可见", "Hidden at 0% intensity", hant: "強度為 0%，紙紋不可見",
+        ja: "強度が 0% のため非表示", ko: "강도가 0%여서 숨김", es: "Oculta por intensidad del 0 %",
+        fr: "Masqué à 0 % d’intensité", de: "Bei 0 % Stärke ausgeblendet")
+    case .scheduled:
+      text(
+        "按定时规则显示纸纹", "Visible on schedule", hant: "依排程顯示紙紋",
+        ja: "スケジュールに従って表示中", ko: "예약에 따라 표시 중", es: "Visible según el horario",
+        fr: "Visible selon les horaires", de: "Nach Zeitplan sichtbar")
+    case .visible:
+      text(
+        "纸纹显示中", "Paper visible", hant: "紙紋顯示中", ja: "紙の質感を表示中", ko: "종이 질감 표시 중",
+        es: "Textura visible", fr: "Texture visible", de: "Papierstruktur sichtbar")
+    }
+  }
+
   var followTitle: String {
     text(
       "跟随系统", "Follow system", hant: "跟隨系統", ja: "システムに合わせる", ko: "시스템 언어 사용",
@@ -65,12 +102,14 @@ enum AppLanguage: String, CaseIterable {
 }
 
 enum MenuNotice {
+  case partialSettings
   case loadFailed
   case displaysFailed
   case saveFailed
 
   var logSummary: String {
     switch self {
+    case .partialSettings: "Partial settings recovery"
     case .loadFailed: "Could not load settings; using defaults"
     case .displaysFailed: "Could not update displays"
     case .saveFailed: "Change not saved; check settings storage and app resources"
@@ -123,7 +162,7 @@ struct MenuText {
         loginUnavailable: "登录项状态不可用",
         loginChangeFailed: "未能更改登录启动",
         quit: "退出柔纸",
-        loadFailed: "未能读取设置，已改用默认值",
+        loadFailed: "设置只读，请修复或移走 settings.json 后重启",
         displaysFailed: "未能更新显示器",
         saveFailed: "更改没有保存，请检查设置存储和应用资源")
     case .en:
@@ -143,7 +182,7 @@ struct MenuText {
         loginUnavailable: "Login item status unavailable",
         loginChangeFailed: "Could not change launch at login",
         quit: "Quit MattePulp",
-        loadFailed: "Could not load settings; using defaults",
+        loadFailed: "Read-only. Repair or move settings.json and relaunch",
         displaysFailed: "Could not update displays",
         saveFailed: "Change not saved; check settings storage and app resources")
     case .zhHant:
@@ -163,7 +202,7 @@ struct MenuText {
         loginUnavailable: "無法取得登入項目狀態",
         loginChangeFailed: "無法變更登入啟動設定",
         quit: "結束柔紙",
-        loadFailed: "無法讀取設定，已使用預設值",
+        loadFailed: "設定唯讀，請修復或移走 settings.json 後重新啟動",
         displaysFailed: "無法更新顯示器",
         saveFailed: "變更未儲存，請檢查設定儲存位置和應用程式資源")
     case .ja:
@@ -183,7 +222,7 @@ struct MenuText {
         loginUnavailable: "ログイン項目の状態を取得できません",
         loginChangeFailed: "ログイン時の起動を変更できません",
         quit: "MattePulp を終了",
-        loadFailed: "設定を読み込めないため初期値を使用します",
+        loadFailed: "読み取り専用。settings.json を修復または移動して再起動",
         displaysFailed: "ディスプレイを更新できません",
         saveFailed: "保存できません。設定の保存先とアプリのリソースを確認してください")
     case .ko:
@@ -203,7 +242,7 @@ struct MenuText {
         loginUnavailable: "로그인 항목 상태를 확인할 수 없음",
         loginChangeFailed: "로그인 시 실행을 변경할 수 없음",
         quit: "MattePulp 종료",
-        loadFailed: "설정을 읽을 수 없어 기본값 사용",
+        loadFailed: "읽기 전용. settings.json을 복구하거나 옮긴 후 다시 시작하세요",
         displaysFailed: "디스플레이를 업데이트할 수 없음",
         saveFailed: "저장할 수 없습니다. 설정 저장 위치와 앱 리소스를 확인하세요")
     case .es:
@@ -223,7 +262,7 @@ struct MenuText {
         loginUnavailable: "Estado de inicio no disponible",
         loginChangeFailed: "No se pudo cambiar el inicio automático",
         quit: "Salir de MattePulp",
-        loadFailed: "No se pudieron leer los ajustes. Se usarán los valores predeterminados",
+        loadFailed: "Solo lectura. Repara o mueve settings.json y reinicia la app",
         displaysFailed: "No se pudieron actualizar las pantallas",
         saveFailed: "No se guardaron los cambios. Revisa el almacenamiento y los recursos de la app"
       )
@@ -244,7 +283,7 @@ struct MenuText {
         loginUnavailable: "État de l’ouverture indisponible",
         loginChangeFailed: "Impossible de modifier l’ouverture à la connexion",
         quit: "Quitter MattePulp",
-        loadFailed: "Réglages illisibles. Valeurs par défaut utilisées",
+        loadFailed: "Lecture seule. Corrigez ou déplacez settings.json et relancez l’app",
         displaysFailed: "Impossible de mettre à jour les écrans",
         saveFailed: "Échec de l’enregistrement. Vérifiez le stockage et les ressources de l’app")
     case .de:
@@ -264,7 +303,8 @@ struct MenuText {
         loginUnavailable: "Status des Anmeldeobjekts nicht verfügbar",
         loginChangeFailed: "Autostart konnte nicht geändert werden",
         quit: "MattePulp beenden",
-        loadFailed: "Einstellungen nicht lesbar. Standardwerte werden verwendet",
+        loadFailed:
+          "Schreibgeschützt. settings.json reparieren oder verschieben und App neu starten",
         displaysFailed: "Bildschirme konnten nicht aktualisiert werden",
         saveFailed: "Änderung nicht gespeichert. Speicherort und App-Ressourcen prüfen")
     }
@@ -356,8 +396,23 @@ struct MenuText {
     }
   }
 
+  var showSettingsFolder: String {
+    language.text(
+      "打开设置文件夹", "Open Settings Folder", hant: "開啟設定資料夾", ja: "設定フォルダを開く",
+      ko: "설정 폴더 열기", es: "Abrir carpeta de ajustes", fr: "Ouvrir le dossier des réglages",
+      de: "Einstellungsordner öffnen")
+  }
+
   func notice(_ notice: MenuNotice) -> String {
     switch notice {
+    case .partialSettings:
+      language.text(
+        "部分设置已恢复，保存时将备份原文件", "Settings partially recovered. Saving will back up the original",
+        hant: "已復原部分設定，儲存時將備份原檔", ja: "設定を一部復元。保存時に元のファイルをバックアップします",
+        ko: "설정 일부 복구됨. 저장 시 원본을 백업합니다",
+        es: "Recuperación parcial. Se copiará el original al guardar",
+        fr: "Récupération partielle. Une copie sera créée à l’enregistrement",
+        de: "Teilweise wiederhergestellt. Beim Speichern wird das Original gesichert")
     case .loadFailed: loadFailed
     case .displaysFailed: displaysFailed
     case .saveFailed: saveFailed

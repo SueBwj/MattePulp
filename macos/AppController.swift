@@ -10,7 +10,9 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private lazy var swatches = textures.swatches()
   private let loginItem: LoginItem
   private var loginItemChangeFailed = false
-  private(set) var settings = Settings()
+  private var settingsFile: SettingsFile?
+  private let defaults = Settings()
+  var settings: Settings { settingsFile?.settings ?? defaults }
   private(set) var visibility = Visibility()
   private(set) var overlays: [Overlay] = []
   private(set) var statusItem: NSStatusItem?
@@ -50,6 +52,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   /// Synthetic tests can supply no screens to avoid creating overlays.
   var screensProvider: () -> [NSScreen] = { NSScreen.screens }
   private var menuForeground: String?
+  private weak var visibilityItem: NSMenuItem?
 
   init(settingsDirectory: URL, resources: URL, loginItem: LoginItem = .unavailable) throws {
     settingsURL = settingsDirectory.appendingPathComponent("settings.json")
@@ -72,10 +75,12 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       lock = -1
       throw error == EWOULDBLOCK ? StartupError.alreadyRunning : StartupError.lockUnavailable
     }
-    // Checked before loading: a settings file that exists in any form (with or without a
-    // language field, even if unreadable) marks an existing user who never sees the entry.
-    firstLaunch = !FileManager.default.fileExists(atPath: settingsURL.path)
-    do { settings = try Settings.load(from: settingsURL) } catch {
+    do {
+      let file = try SettingsFile(url: settingsURL)
+      settingsFile = file
+      firstLaunch = file.firstLaunch
+      if file.needsBackup { lastError = .partialSettings }
+    } catch {
       record(error, notice: .loadFailed)
     }
     paperImage = try textures.image(texture: settings.texture, tone: settings.tone)
@@ -184,11 +189,17 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     updateScheduleTimer()
     let now = Date()
     let zone = TimeZone.current
-    let snoozed = visibility.isSnoozed(at: now)
-    let excluded = foreground.map(settings.exclusions.contains) ?? false
-    let result = settings.schedule.evaluate(
-      now: now, zone: zone, manual: settings.enabled, suppressed: snoozed || excluded)
-    let visible = result.visible != 0
+    let result = visibility.evaluate(
+      settings: settings, foreground: foreground, previewIntensity: previewIntensity,
+      now: now, zone: zone)
+    let visible = result.state.isVisible
+    if let visibilityItem {
+      let title = AppLanguage.resolved(saved: settings.language).visibilityTitle(result.state)
+      if visibilityItem.title != title {
+        visibilityItem.title = title
+        visibilityItem.setAccessibilityLabel(title)
+      }
+    }
     for overlay in overlays {
       guard reorder || overlay.isVisible != visible else { continue }
       if visible { overlay.orderFrontRegardless() } else { overlay.orderOut(nil) }
@@ -196,8 +207,8 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     statusItem?.button?.appearsDisabled = !visible
     if let panel = scheduleWindow, panel.window?.isVisible == true {
       panel.refresh(
-        result, settings: settings.schedule, now: now, zone: zone, manual: settings.enabled,
-        snoozed: snoozed, excluded: excluded)
+        result.rules, settings: settings.schedule, now: now, zone: zone, manual: settings.enabled,
+        state: result.state)
     }
   }
 
@@ -236,13 +247,16 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   @discardableResult
   private func change(_ updated: Settings) -> Bool {
     defer { (intensityPanel?.contentView as? IntensitySliderView)?.syncPaper(settings) }
+    guard settingsFile != nil else {
+      lastError = .loadFailed
+      return false
+    }
     do {
       var image = paperImage
       if updated.texture != settings.texture || updated.tone != settings.tone {
         image = try textures.image(texture: updated.texture, tone: updated.tone)
       }
-      try updated.save(to: settingsURL)
-      settings = updated
+      try settingsFile?.save(updated)
       paperImage = image
       previewIntensity = nil
       if let image {
@@ -350,16 +364,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     }
     var updated = settings
     updated.intensity = value
-    do {
-      try updated.save(to: settingsURL)
-      settings = updated
-      lastError = nil
-      updateStrength()
-      applyVisibility()
-    } catch {
-      record(error, notice: .saveFailed)
-      restorePersistedIntensity()
-    }
+    if !change(updated) { restorePersistedIntensity() }
   }
 
   /// Discards an uncommitted preview without touching storage and restores overlays
@@ -440,6 +445,10 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       }
     }
     applyVisibility()
+  }
+
+  @objc func showSettingsFolder() {
+    NSWorkspace.shared.open(settingsURL.deletingLastPathComponent())
   }
 
   @objc func quit() { NSApp.terminate(nil) }
@@ -546,6 +555,11 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       represented: "", parent: languageMenu)
     submenu(text.languageMenu, languageMenu)
     menu.addItem(.separator())
+    let result = visibility.evaluate(
+      settings: settings, foreground: Self.identity(foreground), previewIntensity: previewIntensity)
+    item(text.language.visibilityTitle(result.state), nil)
+    visibilityItem = menu.items.last
+    visibilityItem?.isEnabled = false
     item(ScheduleWindow.title(text.language) + "…", #selector(showSchedule))
     item(text.snooze5, #selector(snooze(_:)), tag: 5)
     item(text.snooze15, #selector(snooze(_:)), tag: 15)
@@ -559,7 +573,12 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
         text.exclusionTitle(name: name, excluded: excluded),
         #selector(toggleExclusion), checked: excluded)
     }
-    if let lastError { item(text.notice(lastError), nil) }
+    if let lastError {
+      item(text.notice(lastError), nil)
+      if lastError != .displaysFailed {
+        item(text.showSettingsFolder, #selector(showSettingsFolder))
+      }
+    }
     menu.addItem(.separator())
     appendLoginItemMenu(to: menu, text: text)
     menu.addItem(.separator())
