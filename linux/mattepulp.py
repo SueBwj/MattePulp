@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 import cairo
 import gi
@@ -29,11 +30,15 @@ def label(name):
     return name.rsplit(" ", 1)[int(ZH)]
 
 
-def load(path):
+def read_document(path):
     try:
-        data = json.loads(path.read_text())
+        return path.read_bytes()
     except FileNotFoundError:
-        data = {}
+        return None
+
+
+def decode(document):
+    data = {} if document is None else json.loads(document)
     if not isinstance(data, dict):
         raise ValueError("Invalid settings document")
     for key, choices in (("texture", PAPERS), ("tone", TONES)):
@@ -48,15 +53,26 @@ def load(path):
     return data
 
 
-def save(path, values):
+def save(path, values, original, damaged):
+    document = json.dumps(values, indent=2, allow_nan=False).encode()
+    # Atomic replacement only checks directory permissions. Respect the file
+    # itself too, and do not overwrite a repair made while the panel was open.
+    if read_document(path) != original:
+        raise ValueError("设置已更改，请重新打开。" if ZH else "Settings changed on disk. Reopen the app.")
+    if original is not None and not os.access(path, os.W_OK):
+        raise PermissionError("设置文件只读。" if ZH else "Settings are read-only.")
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         try:
-            temp.write(json.dumps(values, indent=2).encode())
+            temp.write(document)
             temp.close()
+            if damaged:
+                # Preserve the exact original before replacing its directory entry.
+                os.link(path, path.with_name(f"{path.name}.{time.time_ns()}.bak"))
             os.replace(temp.name, path)
         finally:
             Path(temp.name).unlink(missing_ok=True)
+    return document
 
 
 def tile(values):
@@ -212,10 +228,24 @@ class Paper(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="io.github.SueBwj.MattePulp", flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.path = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "MattePulp/settings.json"
-        self.settings = load(self.path)
-        self.surface = tile(self.settings)
+        self.syncing = False
+        self.pending = None
+        self.read_settings()
         self.layers = []
         self.panel = None
+
+    def read_settings(self):
+        self.unreadable = self.damaged = False
+        try:
+            self.original = read_document(self.path)
+            self.settings = decode(self.original)
+        except OSError:
+            self.unreadable = True
+            self.settings = decode(None)
+        except (ValueError, RecursionError):
+            self.damaged = True
+            self.settings = decode(None)
+        self.surface = tile(self.settings)
 
     def do_activate(self):
         if self.panel:
@@ -231,8 +261,14 @@ class Paper(Gtk.Application):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=16)
         scroll.add(box)
         self.enabled = Gtk.CheckButton(label="启用屏幕纸纹" if ZH else "Enable paper overlay")
-        self.enabled.set_active(self.settings["enabled"])
         box.add(self.enabled)
+        self.notice = Gtk.Label(wrap=True, max_width_chars=36, xalign=0)
+        self.retry = Gtk.Button(label=label("Retry 重试"))
+        self.retry.connect("clicked", self.retry_settings)
+        self.unsupported = Gtk.Label(wrap=True, max_width_chars=36, xalign=0)
+        for widget in (self.notice, self.retry, self.unsupported):
+            widget.set_no_show_all(True)
+            box.add(widget)
         self.enabled.connect("toggled", self.changed)
         box.add(Gtk.Label(label=label("Texture 纸纹"), xalign=0))
         self.grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True,
@@ -244,7 +280,6 @@ class Paper(Gtk.Application):
             button.set_hexpand(True)
             self.grid.attach(button, index % 2, index // 2, 1, 1)
             self.papers[texture] = button
-        self.papers[self.settings["texture"]].set_active(True)
         for button in self.papers.values():
             button.connect("toggled", self.changed)
         row = Gtk.Box(spacing=14)
@@ -252,65 +287,101 @@ class Paper(Gtk.Application):
         self.tone = Gtk.ComboBoxText(hexpand=True)
         for item, name in TONES.items():
             self.tone.append(item, label(name))
-        self.tone.set_active_id(self.settings["tone"])
         self.tone.connect("changed", self.changed)
         row.add(self.tone)
         box.add(row)
         box.add(Gtk.Label(label=label("Intensity 强度"), xalign=0))
         self.slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.slider.set_digits(0)
-        self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
         self.slider.connect("format-value", lambda _, v: f"{round(v)}%")
         self.slider.connect("value-changed", self.changed)
         box.add(self.slider)
-        self.notice = Gtk.Label(wrap=True, max_width_chars=36)
-        self.notice.set_no_show_all(True)
-        box.add(self.notice)
+        self.sync_controls()
+        self.settings_notice()
         self.panel.show_all()
         screen = self.panel.get_screen()
         screen.connect("monitors-changed", self.rebuild)
         screen.connect("composited-changed", self.rebuild)
         self.rebuild(screen)
 
+    def settings_notice(self, error=None):
+        if self.unreadable:
+            text = "无法读取设置，请检查权限后重试。" if ZH else "Cannot read settings. Check permissions and retry."
+        elif error:
+            text = f"保存失败。{error}" if ZH else f"Could not save. {error}"
+        elif self.damaged:
+            text = ("设置损坏，暂用默认值。首次修改时会备份原文件（.bak）。" if ZH else
+                    "Invalid settings. Using defaults. Your first change will back up the original (.bak).")
+        else:
+            text = ""
+        self.notice.set_text(text)
+        self.notice.set_visible(bool(text))
+        self.retry.set_visible(self.unreadable or self.pending is not None)
+
+    def sync_controls(self):
+        self.syncing = True
+        try:
+            self.enabled.set_active(self.settings["enabled"])
+            self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
+            self.tone.set_active_id(self.settings["tone"])
+            self.papers[self.settings["texture"]].set_active(True)
+        finally:
+            self.syncing = False
+
+    def retry_settings(self, _):
+        if self.unreadable:
+            self.read_settings()
+            self.sync_controls()
+            self.settings_notice()
+            self.rebuild(self.panel.get_screen())
+        elif self.pending is not None:
+            self.apply_settings(self.pending)
+
     def changed(self, widget):
         if isinstance(widget, PaperButton) and not widget.get_active():
             widget.stop()
+            return
+        if self.syncing or self.unreadable:
             return
         texture = widget.texture if isinstance(widget, PaperButton) else self.settings["texture"]
         candidate = dict(self.settings, texture=texture, tone=self.tone.get_active_id(),
                          enabled=self.enabled.get_active())
         if widget is self.slider:
-            candidate["intensity"] = round(self.slider.get_value()) * BASE_INTENSITY / 100
+            # GTK can emit value-changed again after rollback. A displayed
+            # 67% must not turn an existing 20 into 20.1 or replace the retry.
+            strength = round(self.slider.get_value())
+            if strength == round(self.settings["intensity"] * 100 / BASE_INTENSITY):
+                return
+            candidate["intensity"] = strength * BASE_INTENSITY / 100
         if candidate == self.settings:
             return
+        self.apply_settings(candidate)
+
+    def apply_settings(self, candidate):
+        texture = candidate["texture"]
         paper_changed = texture != self.settings["texture"]
         try:
             surface = self.surface
             if paper_changed or candidate["tone"] != self.settings["tone"]:
                 surface = tile(candidate)
-            save(self.path, candidate)
-        except (OSError, ValueError) as error:
-            self.notice.set_text(str(error))
-            self.notice.show()
-            # Do not round a saved opacity back through the whole-percent slider.
-            self.enabled.set_active(self.settings["enabled"])
-            self.slider.handler_block_by_func(self.changed)
-            try:
-                self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
-            finally:
-                self.slider.handler_unblock_by_func(self.changed)
-            self.tone.set_active_id(self.settings["tone"])
-            self.papers[self.settings["texture"]].set_active(True)
+            self.original = save(self.path, candidate, self.original, self.damaged)
+        except (OSError, ValueError, RecursionError) as error:
+            self.pending = candidate
+            self.settings_notice(error)
+            self.sync_controls()
             return
-        self.notice.hide()
+        self.pending = None
+        self.damaged = False
+        self.settings_notice()
         self.settings, self.surface = candidate, surface
+        self.sync_controls()
         self.refresh()
         if paper_changed:
             self.papers[texture].animate()
 
     def refresh(self):
         for layer in self.layers:
-            layer.set_visible(self.settings["enabled"])
+            layer.set_visible(self.settings["enabled"] and not self.unreadable)
             layer.queue_draw()
 
     def clear_layers(self):
@@ -322,13 +393,13 @@ class Paper(Gtk.Application):
         self.clear_layers()
         shell = backend(screen)
         for widget in [self.enabled, self.slider, self.grid, self.tone]:
-            widget.set_sensitive(shell is not None)
+            widget.set_sensitive(shell is not None and not self.unreadable)
         if not shell:
-            self.notice.set_text("请开启 X11 合成或使用支持图层协议的 Wayland 桌面。" if ZH else
-                                 "Enable X11 compositing or use Wayland with GTK Layer Shell.")
-            self.notice.show()
+            self.unsupported.set_text("请开启 X11 合成或使用支持图层协议的 Wayland 桌面。" if ZH else
+                                      "Enable X11 compositing or use Wayland with GTK Layer Shell.")
+            self.unsupported.show()
             return
-        self.notice.hide()
+        self.unsupported.hide()
         display = screen.get_display()
         for index in range(display.get_n_monitors()):
             monitor = display.get_monitor(index)
