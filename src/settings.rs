@@ -4,18 +4,21 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sue_paper::tone::Tone;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_READ, HANDLE,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
+    HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{
-    FileDispositionInfo, MoveFileExW, ReplaceFileW, SetFileInformationByHandle, DELETE,
-    FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_WRITE_THROUGH,
+    FileDispositionInfo, FileIdInfo, GetFileInformationByHandleEx, MoveFileExW, ReOpenFile,
+    ReplaceFileW, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_WRITE_THROUGH,
 };
 
 use crate::locale::{self, Language};
@@ -244,35 +247,58 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
         }
         self.check_original(path)?;
-        if let Some(bytes) = &self.original {
-            if decode(bytes).1 {
-                preserve_original(path, bytes)?;
+        if let Some(expected) = &self.original {
+            if decode(expected).1 {
+                preserve_original(path, expected)?;
             }
-        }
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = std::fs::File::create_new(&temp)?;
-        let result = (|| {
-            file.write_all(&text)?;
-            file.sync_all()?;
-            drop(file);
-
-            self.check_original(path)?;
-            #[cfg(test)]
-            if let Some(inject) = BEFORE_INSTALL.take() {
-                inject(path);
-            }
-            match &self.original {
-                None => install_new(&temp, path),
-                Some(expected) => replace_existing(path, &temp, expected, &text),
-            }
-        })();
-
-        if result.is_ok() {
-            self.original = Some(text);
+            with_backup(path, |backup| {
+                let pin = self.install_candidate(path, &text, Some(backup))?;
+                check_replacement(path, backup, expected, &text, pin)
+            })?;
         } else {
-            let _ = std::fs::remove_file(&temp);
+            self.install_candidate(path, &text, None)?;
         }
-        result
+        self.original = Some(text);
+        Ok(())
+    }
+
+    fn install_candidate(
+        &self,
+        path: &Path,
+        text: &[u8],
+        backup: Option<&Path>,
+    ) -> Result<fs::File, SettingsError> {
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(GENERIC_WRITE.0 | DELETE.0)
+            .share_mode(0)
+            .open(&temp)?;
+        let prepare = (|| -> Result<_, SettingsError> {
+            file.write_all(text)?;
+            file.sync_all()?;
+            self.check_original(path)?;
+            Ok(pin_identity(&file)?)
+        })();
+        let pin = prepare.inspect_err(|_| {
+            let _ = mark_for_deletion(&file);
+        })?;
+        drop(file);
+
+        #[cfg(test)]
+        if let Some(inject) = BEFORE_INSTALL.take() {
+            inject(path);
+        }
+        let result = match backup {
+            None => install_new(&temp, path),
+            Some(backup) => replace_file(path, &temp, backup),
+        };
+        result.inspect_err(|_| {
+            // Even the temporary name may have been reused after a failed move.
+            let _ = remove_if_matching(&temp, text, Some(&pin));
+        })?;
+        Ok(pin)
     }
 
     fn normalized(mut self) -> Self {
@@ -308,16 +334,15 @@ impl Settings {
 #[cfg(test)]
 thread_local! {
     pub(crate) static BEFORE_INSTALL: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static FAIL_FILE_ID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BEFORE_RESTORE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
 // Reserve an empty directory: ReplaceFileW may overwrite a pre-existing
 // backup name. Never reuse a recovery left by a failed or interrupted save.
-fn replace_existing(
+fn with_backup(
     path: &Path,
-    temp: &Path,
-    expected: &[u8],
-    candidate: &[u8],
+    install: impl FnOnce(&Path) -> Result<(), SettingsError>,
 ) -> Result<(), SettingsError> {
     for index in 1u64.. {
         let dir = path.with_extension(format!("recovery-{index}"));
@@ -327,7 +352,7 @@ fn replace_existing(
             Err(e) => return Err(e.into()),
         }
         let backup = dir.join("settings.json");
-        let result = replace_and_check(path, temp, &backup, expected, candidate);
+        let result = install(&backup);
         // Only remove an empty directory. A displaced file may be the sole copy.
         let _ = fs::remove_dir(dir);
         return result;
@@ -335,34 +360,28 @@ fn replace_existing(
     unreachable!()
 }
 
-fn replace_and_check(
+fn check_replacement(
     path: &Path,
-    temp: &Path,
     backup: &Path,
     expected: &[u8],
     candidate: &[u8],
+    pin: fs::File,
 ) -> Result<(), SettingsError> {
     let recovery = || SettingsError::RecoveryRequired(backup.into());
-    if let Err(error) = replace_file(path, temp, backup) {
-        // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 can leave just the backup.
-        if backup.try_exists().map_err(|_| recovery())? {
-            install_new(backup, path).map_err(|_| recovery())?;
-        }
-        return Err(error);
-    }
     // Compare the file actually displaced, not another preflight read.
-    if remove_if_matching(backup, expected).map_err(|_| recovery())? {
+    if remove_if_matching(backup, expected, None).map_err(|_| recovery())? {
         return Ok(());
     }
     #[cfg(test)]
     if let Some(inject) = BEFORE_RESTORE.take() {
         inject(path);
     }
-    // A third writer may already own the name. Only withdraw our own
-    // bytes, then restore without replacing anything created in the gap.
-    if !remove_if_matching(path, candidate).map_err(|_| recovery())? {
+    // Require both the same file and unmodified contents.
+    if !remove_if_matching(path, candidate, Some(&pin)).map_err(|_| recovery())? {
         return Err(recovery());
     }
+    // FileDispositionInfo takes effect when the last handle closes.
+    drop(pin);
     install_new(backup, path).map_err(|_| recovery())?;
     Err(SettingsError::ChangedOnDisk)
 }
@@ -391,7 +410,7 @@ fn install_new(from: &Path, to: &Path) -> Result<(), SettingsError> {
 }
 
 fn replace_file(path: &Path, temp: &Path, backup: &Path) -> Result<(), SettingsError> {
-    unsafe {
+    let result = unsafe {
         ReplaceFileW(
             PCWSTR(wide(path).as_ptr()),
             PCWSTR(wide(temp).as_ptr()),
@@ -407,22 +426,77 @@ fn replace_file(path: &Path, temp: &Path, backup: &Path) -> Result<(), SettingsE
         } else {
             SettingsError::Io(io::Error::other(e))
         }
-    })
+    });
+    if result.is_err() {
+        // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 can leave just the backup.
+        let recovery = || SettingsError::RecoveryRequired(backup.into());
+        if backup.try_exists().map_err(|_| recovery())? {
+            install_new(backup, path).map_err(|_| recovery())?;
+        }
+    }
+    result
+}
+
+// ReplaceFileW opens the replacement without sharing. Retain only attribute
+// access, sharing all data and delete access, to pin the file ID across the
+// rename without keeping the writer open or reopening a possibly reused name.
+fn pin_identity(file: &fs::File) -> io::Result<fs::File> {
+    unsafe {
+        let handle = ReOpenFile(
+            HANDLE(file.as_raw_handle()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            Default::default(),
+        )
+        .map_err(io::Error::other)?;
+        Ok(fs::File::from_raw_handle(handle.0))
+    }
+}
+
+fn file_id(file: &fs::File) -> io::Result<FILE_ID_INFO> {
+    #[cfg(test)]
+    if FAIL_FILE_ID.take() {
+        return Err(io::Error::other("file ID unavailable"));
+    }
+    let mut id = FILE_ID_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            std::mem::size_of_val(&id) as u32,
+        )
+    }
+    .map_err(io::Error::other)?;
+    if id.FileId == Default::default() {
+        return Err(io::Error::other("missing file ID"));
+    }
+    Ok(id)
 }
 
 // Read and mark for deletion on the same exclusive handle. A path-based
 // remove after a read would reintroduce the race during rollback.
-fn remove_if_matching(path: &Path, expected: &[u8]) -> io::Result<bool> {
+fn remove_if_matching(path: &Path, expected: &[u8], pin: Option<&fs::File>) -> io::Result<bool> {
     let mut file = fs::OpenOptions::new()
         .access_mode(GENERIC_READ.0 | DELETE.0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .share_mode(0)
         .open(path)?;
+    if let Some(pin) = pin {
+        if file_id(pin)? != file_id(&file)? {
+            return Ok(false);
+        }
+    }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     if bytes != expected {
         return Ok(false);
     }
+    mark_for_deletion(&file)?;
+    Ok(true)
+}
+
+fn mark_for_deletion(file: &fs::File) -> io::Result<()> {
     let delete = FILE_DISPOSITION_INFO {
         DeleteFile: true.into(),
     };
@@ -434,8 +508,7 @@ fn remove_if_matching(path: &Path, expected: &[u8]) -> io::Result<bool> {
             std::mem::size_of_val(&delete) as u32,
         )
     }
-    .map_err(io::Error::other)?;
-    Ok(true)
+    .map_err(io::Error::other)
 }
 
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -563,6 +636,58 @@ mod tests {
         drop(lock);
         assert!(settings.update(|s| s.tone = Tone::WarmPaper).unwrap());
         assert_eq!(Settings::load().unwrap(), (settings, false));
+        fs::remove_dir_all(app_data()).unwrap();
+    }
+
+    #[test]
+    fn rollback_keeps_an_independent_copy_of_the_candidate() {
+        fs::create_dir_all(settings_dir()).unwrap();
+        let path = settings_path();
+        fs::write(&path, b"{}").unwrap();
+        let (mut settings, _) = Settings::load().unwrap();
+        BEFORE_INSTALL.set(Some(|path| {
+            restore_external(path);
+            fs::hard_link(path, path.with_extension("b")).unwrap();
+        }));
+        BEFORE_RESTORE.set(Some(|path| {
+            let third = path.with_extension("third");
+            fs::write(&third, fs::read(path).unwrap()).unwrap();
+            fs::hard_link(&third, path.with_extension("c")).unwrap();
+            // Move the open candidate aside first. Windows may reject a
+            // rename over an open destination even with delete sharing.
+            fs::rename(path, path.with_extension("candidate")).unwrap();
+            fs::rename(third, path).unwrap();
+        }));
+        let result = settings.update(|s| s.tone = Tone::WarmPaper);
+        let Err(SettingsError::RecoveryRequired(original)) = result else {
+            panic!("expected recovery path for B, got {result:?}");
+        };
+        assert_eq!(settings.tone, Tone::Original);
+        assert_eq!(fs::read(&original).unwrap(), RESTORED);
+        assert_eq!(Settings::load().unwrap().0.tone, Tone::WarmPaper);
+        // Verify both names still refer to the original files, even for equal bytes.
+        fs::write(path.with_extension("b"), b"B").unwrap();
+        fs::write(path.with_extension("c"), b"C").unwrap();
+        assert_eq!(fs::read(original).unwrap(), b"B");
+        assert_eq!(fs::read(path).unwrap(), b"C");
+        fs::remove_dir_all(app_data()).unwrap();
+    }
+
+    #[test]
+    fn rollback_without_identity_keeps_both_files_and_reports_recovery() {
+        fs::create_dir_all(settings_dir()).unwrap();
+        let path = settings_path();
+        fs::write(&path, b"{}").unwrap();
+        let (mut settings, _) = Settings::load().unwrap();
+        BEFORE_INSTALL.set(Some(restore_external));
+        BEFORE_RESTORE.set(Some(|_| FAIL_FILE_ID.set(true)));
+        let Err(SettingsError::RecoveryRequired(original)) = settings.update(|s| s.enabled = false)
+        else {
+            panic!("missing recovery notice");
+        };
+        assert!(settings.enabled);
+        assert!(!Settings::load().unwrap().0.enabled);
+        assert_eq!(fs::read(original).unwrap(), RESTORED);
         fs::remove_dir_all(app_data()).unwrap();
     }
 

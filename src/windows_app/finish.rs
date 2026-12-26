@@ -32,20 +32,45 @@ impl Draft {
     }
 
     pub fn store(self, papers: &mut Map<String, Value>) {
-        let saved = Self::read(papers);
-        for (i, mut finish) in self.0.into_iter().enumerate() {
-            let previous = saved.0[i];
-            // A slider trial can outlive a preset switch in the draft. Omit
-            // custom so Finish::store leaves the last confirmed array intact.
-            if finish.preset != Preset::Custom {
-                if finish.preset == previous.preset && finish.appearance == previous.appearance {
-                    continue;
-                }
-                finish.custom = None;
-            } else if finish == previous {
+        for (kind, finish) in KINDS.into_iter().zip(self.0) {
+            let Value::String(id) = serde_json::json!(kind) else {
+                continue;
+            };
+            let previous = papers.get(&id).map(Finish::read).unwrap_or_default();
+            // A slider trial may remain in the draft after switching presets.
+            let edited = finish
+                .custom
+                .filter(|_| finish.preset == Preset::Custom && finish.custom != previous.custom);
+            if finish.preset == previous.preset
+                && finish.appearance == previous.appearance
+                && edited.is_none()
+            {
                 continue;
             }
-            finish.store(papers, KINDS[i]);
+
+            let entry = papers.entry(id).or_insert(Value::Null);
+            if !entry.is_object() {
+                *entry = Value::Object(Map::new());
+            }
+            if finish.preset != previous.preset {
+                entry["preset"] = serde_json::json!(finish.preset);
+            }
+            if finish.appearance != previous.appearance {
+                entry["appearance"] = serde_json::json!(finish.appearance);
+            }
+            if let Some(controls) = edited {
+                // The UI reads rounded numbers. Keep the original JSON tokens
+                // for every slider whose displayed value did not change.
+                if let Some(saved) = previous.custom {
+                    for (i, value) in controls.into_iter().enumerate() {
+                        if value != saved[i] {
+                            entry["custom"][i] = value.into();
+                        }
+                    }
+                } else {
+                    entry["custom"] = controls.into();
+                }
+            }
         }
     }
 
