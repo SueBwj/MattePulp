@@ -904,14 +904,13 @@ mod tests {
         check_rollback(&saved, &initial);
 
         let draft = trial(&saved);
-        let blocker = path.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&blocker, "busy").unwrap();
+        let lock = settings::block_replacement(&path);
         assert!(matches!(
             commit_paper(Some(draft)),
             Err(SettingsError::Io(_))
         ));
         check_rollback(&saved, &initial);
-        fs::remove_file(blocker).unwrap();
+        drop(lock);
 
         for at_install in [false, true] {
             preview_paper(Some(draft));

@@ -268,13 +268,7 @@ impl Settings {
         text: &[u8],
         backup: Option<&Path>,
     ) -> Result<fs::File, SettingsError> {
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .access_mode(GENERIC_WRITE.0 | DELETE.0)
-            .share_mode(0)
-            .open(&temp)?;
+        let (temp, mut file) = create_candidate(path, open_exclusive)?;
         let prepare = (|| -> Result<_, SettingsError> {
             file.write_all(text)?;
             file.sync_all()?;
@@ -336,6 +330,37 @@ thread_local! {
     pub(crate) static BEFORE_INSTALL: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     static FAIL_FILE_ID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BEFORE_RESTORE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+fn open_exclusive(temp: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(GENERIC_WRITE.0 | DELETE.0)
+        .share_mode(0)
+        .open(temp)
+}
+
+// Cleanup can leave an unverified file behind. Move on to a fresh name
+// even across failed saves. Exclusive creation also handles PID reuse.
+fn create_candidate(
+    path: &Path,
+    mut open: impl FnMut(&Path) -> io::Result<fs::File>,
+) -> io::Result<(PathBuf, fs::File)> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let pid = std::process::id();
+    let mut retries = 64;
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("{pid}.{id}.tmp"));
+        match open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && retries > 0 => retries -= 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 // Reserve an empty directory: ReplaceFileW may overwrite a pre-existing
@@ -563,6 +588,15 @@ fn preserve_original(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) fn block_replacement(path: &Path) -> fs::File {
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::locale::Language;
@@ -615,17 +649,40 @@ mod tests {
     }
 
     #[test]
+    fn candidate_creation_retries_only_name_collisions() {
+        fs::create_dir_all(settings_dir()).unwrap();
+        let mut occupied = None;
+        let (temp, file) = create_candidate(&settings_path(), |path| {
+            if occupied.is_none() {
+                fs::write(path, b"unrelated").unwrap();
+                occupied = Some(path.to_owned());
+            }
+            open_exclusive(path)
+        })
+        .unwrap();
+        drop(file);
+        let occupied = occupied.unwrap();
+        assert_ne!(temp, occupied);
+        assert_eq!(fs::read(occupied).unwrap(), b"unrelated");
+        let mut attempts = 0;
+        let error = create_candidate(&settings_path(), |_| {
+            attempts += 1;
+            assert_eq!(attempts, 1);
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        fs::remove_dir_all(app_data()).unwrap();
+    }
+
+    #[test]
     fn blocked_replacement_cleans_up_and_retries_without_reloading() {
         fs::create_dir_all(settings_dir()).unwrap();
         let path = settings_path();
         fs::write(&path, RESTORED).unwrap();
         let (mut settings, _) = Settings::load().unwrap();
         let saved = settings.clone();
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0)
-            .open(&path)
-            .unwrap();
+        let lock = block_replacement(&path);
         assert!(matches!(
             settings.update(|s| s.tone = Tone::WarmPaper),
             Err(SettingsError::Io(_))
@@ -636,7 +693,44 @@ mod tests {
         drop(lock);
         assert!(settings.update(|s| s.tone = Tone::WarmPaper).unwrap());
         assert_eq!(Settings::load().unwrap(), (settings, false));
+        assert_eq!(fs::read_dir(settings_dir()).unwrap().count(), 1);
         fs::remove_dir_all(app_data()).unwrap();
+    }
+
+    #[test]
+    fn retry_after_failed_cleanup_preserves_unverified_candidate() {
+        for failures in [1, 3] {
+            fs::create_dir_all(settings_dir()).unwrap();
+            let path = settings_path();
+            fs::write(&path, RESTORED).unwrap();
+            let (mut settings, _) = Settings::load().unwrap();
+            let saved = settings.clone();
+            let lock = block_replacement(&path);
+            let edit = |s: &mut Settings| s.tone = Tone::WarmPaper;
+            for _ in 0..failures {
+                BEFORE_INSTALL.set(Some(|_| FAIL_FILE_ID.set(true)));
+                assert!(matches!(settings.update(edit), Err(SettingsError::Io(_))));
+                assert!(BEFORE_INSTALL.get().is_none());
+                assert!(!FAIL_FILE_ID.get(), "cleanup did not query the file ID");
+                assert_eq!(settings, saved);
+                assert_eq!(fs::read(&path).unwrap(), RESTORED);
+            }
+            let orphans: Vec<_> = fs::read_dir(settings_dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+                .collect();
+            assert_eq!(orphans.len(), failures);
+            drop(lock);
+            assert!(settings.update(edit).unwrap());
+            assert_eq!(Settings::load().unwrap(), (settings, false));
+            let bytes = fs::read(&path).unwrap();
+            for orphan in orphans {
+                assert_eq!(fs::read(orphan).unwrap(), bytes);
+            }
+            assert_eq!(fs::read_dir(settings_dir()).unwrap().count(), failures + 1);
+            fs::remove_dir_all(app_data()).unwrap();
+        }
     }
 
     #[test]
@@ -839,15 +933,14 @@ mod tests {
             Settings::load_from_paths(&path, &dir.join("legacy")).unwrap();
         assert!(repaired);
         assert_eq!(settings.exclusions, ["notes.exe"]);
-        let blocked = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::create_dir(&blocked).unwrap();
+        let lock = block_replacement(&path);
         assert!(matches!(
             settings.update_at(&path, |s| s.tone = Tone::WarmPaper),
             Err(SettingsError::Io(_))
         ));
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(settings.tone, Tone::Original);
-        std::fs::remove_dir(blocked).unwrap();
+        drop(lock);
         settings
             .update_at(&path, |s| s.tone = Tone::WarmPaper)
             .unwrap();
@@ -882,12 +975,11 @@ mod tests {
         let edit = |s: &mut Settings| {
             assert!(finish.store(&mut s.paper_finishes, s.texture));
         };
-        let blocker = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&blocker, b"busy").unwrap();
+        let lock = block_replacement(&path);
         assert!(saved.update_at(&path, edit).is_err());
         assert_eq!(before, saved);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
-        std::fs::remove_file(blocker).unwrap();
+        drop(lock);
         assert!(saved.update_at(&path, edit).unwrap());
         let (mut restarted, repaired) = Settings::load_from_paths(&path, &legacy).unwrap();
         assert!(!repaired);
@@ -1154,15 +1246,14 @@ mod tests {
         ];
         for edit in edits {
             let saved = settings.clone();
-            let blocked = path.with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::create_dir(&blocked).unwrap();
+            let lock = block_replacement(&path);
             assert!(settings.update_at(&path, edit).is_err());
             assert_eq!(settings, saved);
             assert_eq!(
                 Settings::load_from_paths(&path, &legacy).unwrap(),
                 (saved, false)
             );
-            std::fs::remove_dir(blocked).unwrap();
+            drop(lock);
             assert!(settings.update_at(&path, edit).unwrap());
             assert_eq!(
                 Settings::load_from_paths(&path, &legacy).unwrap(),
