@@ -57,15 +57,16 @@ struct TextureStore {
 
   /// GitHub Pages uses the top-left 44 pixels of the original 30% tile, drawn twice
   /// over warm white. Keep only the small composites, not eight full-size tiles.
-  func swatches() -> [String: CGImage] {
-    let rect = CGRect(x: 0, y: 0, width: 44, height: 44)
+  func swatches(size: CGSize = CGSize(width: 44, height: 44)) -> [String: CGImage] {
+    let rect = CGRect(origin: .zero, size: size)
     var result: [String: CGImage] = [:]
     for texture in catalog {
       guard
         let tile = try? image(texture: texture.id, tone: .original),
         let crop = tile.cropping(to: rect),
         let context = CGContext(
-          data: nil, width: 44, height: 44, bitsPerComponent: 8, bytesPerRow: 0,
+          data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+          bytesPerRow: 0,
           space: CGColorSpace(name: CGColorSpace.sRGB)!,
           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
       else { continue }

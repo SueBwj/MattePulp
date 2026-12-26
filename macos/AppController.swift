@@ -13,6 +13,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private var displayedKey: TileKey?
   private var textureScale: CGFloat = 1
   private lazy var swatches = textures.swatches()
+  private lazy var panelSwatches = textures.swatches(size: PaperButton.sampleSize)
   private let loginItem: LoginItem
   private var loginItemChangeFailed = false
   private var settingsFile: SettingsFile?
@@ -356,6 +357,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       previewIntensity = nil
       updateStrength()
       editor?.percent = settings.intensity
+      editor?.finishEditor.clearSaveFailure()
       lastError = nil
       refreshChrome(MenuText.resolved(saved: settings.language))
       applyVisibility()
@@ -430,7 +432,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   func makeIntensityPanel(visibleFrame: NSRect) -> IntensityPanel {
     let text = MenuText.resolved(saved: settings.language)
     let view = IntensitySliderView(
-      intensity: previewIntensity ?? settings.intensity, swatches: swatches, text: text)
+      intensity: previewIntensity ?? settings.intensity, swatches: panelSwatches, text: text)
     view.syncPaper(settings)
     view.finishEditor.onPreview = { [weak self] draft in
       self?.previewFinish = draft
