@@ -403,6 +403,14 @@ struct MenuText {
       de: "Einstellungsordner öffnen")
   }
 
+  var sessionToggle: String {
+    toggle
+      + language.text(
+        "（仅本次运行）", " (this session only)", hant: "（僅限本次執行）", ja: "（今回のみ）",
+        ko: " (이번 실행에만)", es: " (solo esta sesión)", fr: " (pour cette session)",
+        de: " (nur für diese Sitzung)")
+  }
+
   func notice(_ notice: MenuNotice) -> String {
     switch notice {
     case .partialSettings:
