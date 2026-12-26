@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
+import {Script} from 'node:vm';
 import {TEXTURES} from '../../extension/textures.js';
 import {buildPage} from './build.mjs';
 
 test('inline all eight original PNGs as plain base64 in catalog order', () => {
-  const start = '<script>const plates=';
-  const end = ';</script>';
-  const page = buildPage(start + '__PLATES__' + end);
-  assert.ok(page.startsWith(start) && page.endsWith(end));
-  const plates = JSON.parse(page.slice(start.length, -end.length));
+  const template = readFileSync(new URL('index.html', import.meta.url), 'utf8');
+  const page = buildPage(template);
+  assert.ok(page.startsWith('<!doctype html>') && page.trimEnd().endsWith('</html>'));
+  assert.ok(!page.includes('__PLATES__'));
+  const [, script] = page.match(/<script>([\s\S]*?)<\/script>/);
+  new Script(script);
+  const plates = JSON.parse(script.match(/const plates=(.+);/)[1]);
   assert.equal(plates.length, 8);
   assert.equal(new Set(plates.map(plate => plate.id)).size, 8);
   for (const [index, plate] of plates.entries()) {
