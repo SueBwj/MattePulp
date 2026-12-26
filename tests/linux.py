@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 launcher = Path(__file__).resolve().parents[1] / "target/linux/matte-pulp"
 # PyGObject derives the registered GType from the module name.
@@ -149,29 +150,123 @@ class LinuxDesktop(unittest.TestCase):
 
     def test_settings_recovery(self):
         # Each launch needs its own application bus name.
-        for document in (b'{"broken":', b'[]', b'\xff', b'{"enabled":false,"intensity":20,'
-                         b'"texture":[],"tone":"WarmPaper","extra":{"v":42}}'):
-            with self.subTest(document=document), tempfile.TemporaryDirectory() as scratch:
+        partial = (b'{"texture":"FuturePaper", "tone":"LightWarm", "enabled":false,\r\n'
+                   b' "intensity":20, "extra":{"v":42}}\r\n')
+        cases = [
+            (b'{"broken":', "check_damaged"),
+            (b'[]', "check_damaged"),
+            (b'\xff', "check_damaged"),
+            (b'{"intensity":20}', "check_legacy"),
+            (partial, "check_partial"),
+            (partial, "check_replaced"),
+            (partial, "check_replaced_during_backup"),
+            (b'{"enabled":false,"intensity":20,"texture":[],"tone":"WarmPaper","extra":{"v":42}}',
+             "check_permissions"),
+        ]
+        for document, case in cases:
+            with self.subTest(case=case, document=document), tempfile.TemporaryDirectory() as scratch:
                 path = Path(scratch) / "MattePulp/settings.json"
                 path.parent.mkdir()
                 path.write_bytes(document)
-                case = "check_damaged"
-                if b"extra" in document:
+                if case == "check_permissions":
                     if os.geteuid() == 0:
                         continue  # root bypasses the permission checks
                     path.chmod(0)
-                    case = "check_permissions"
                 subprocess.run(["dbus-run-session", "--", sys.executable, __file__, "LinuxDesktop." + case],
                                env=dict(os.environ, XDG_CONFIG_HOME=scratch), check=True)
 
-    def open_panel(self):
+    def test_invalid_fields(self):
+        for invalid in (dict(texture=[], tone=None, intensity=True, enabled=1),
+                        dict(texture="Unknown", tone="Cold", intensity=30.1, enabled="false"),
+                        dict(intensity=10.01), dict(intensity=-1)):
+            with self.subTest(invalid=invalid):
+                settings, repaired = module["decode"](json.dumps(invalid))
+                self.assertCountEqual(repaired, invalid)
+                self.assertEqual(settings, module["DEFAULTS"])
+
+    def open_panel(self, notice=True):
         app = Paper()
         self.assertTrue(app.register(None))
         app.activate()
         self.addCleanup(app.panel.destroy)
         settle(app.panel.get_mapped)
-        self.assertTrue(app.notice.get_visible())
+        self.assertEqual(app.notice.get_visible(), notice)
         return app
+
+    def check_legacy(self):
+        app = self.open_panel(notice=False)
+        self.assertEqual(app.slider.get_value(), 67)
+        self.assertEqual(app.path.read_bytes(), b'{"intensity":20}')
+        app.tone.set_active_id("WarmPaper")
+        self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 20)
+        self.assertFalse(list(app.path.parent.glob("*.bak")))
+
+    def check_partial(self):
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"
+        original = path.read_bytes()
+        existing = path.with_name("settings.json.previous.bak")
+        existing.write_bytes(b"previous")
+        app = self.open_panel()
+        self.assertIn("texture", app.notice.get_text())
+        self.assertEqual(app.repaired, ["texture"])
+        self.assertEqual(app.settings, dict(texture="ClassicMatte", tone="LightWarm",
+                                            intensity=20, enabled=False, extra={"v": 42}))
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(path.parent.glob("*.bak")), [existing])
+        with patch.object(os, "fsync", side_effect=OSError("backup failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertIn("backup failed", app.notice.get_text())
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.tone.get_active_id(), "LightWarm")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(path.parent.glob("*.bak")), [existing])
+        app.retry.clicked()
+        self.assertFalse(app.retry.get_visible())
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(existing.read_bytes(), b"previous")
+        self.assertCountEqual([p.read_bytes() for p in path.parent.glob("*.bak")], [original, b"previous"])
+        app.panel.destroy()
+        subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                        "LinuxDesktop.check_repaired_restart"], check=True)
+
+    def check_repaired_restart(self):
+        app = self.open_panel(notice=False)
+        self.assertEqual(json.loads(app.path.read_bytes()), app.settings)
+        self.assertEqual(app.settings, dict(texture="ClassicMatte", tone="WarmPaper",
+                                            intensity=20, enabled=False, extra={"v": 42}))
+        app.enabled.set_active(True)
+        self.assertTrue(json.loads(app.path.read_bytes())["enabled"])
+        self.assertEqual(len(list(app.path.parent.glob("*.bak"))), 2)
+
+    def check_replaced(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        with patch.object(os, "replace", side_effect=OSError("write failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertEqual(app.path.read_bytes(), original)
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.tone.get_active_id(), "LightWarm")
+
+        replacement = b'{"texture":"RicePaper","intensity":15}'
+        other = app.path.with_suffix(".new")
+        other.write_bytes(replacement)
+        other.replace(app.path)
+        app.retry.clicked()
+        self.assertTrue(app.notice.get_visible())
+        self.assertEqual(app.path.read_bytes(), replacement)
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+
+    def check_replaced_during_backup(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        replacement = b'{"texture":"RicePaper","intensity":15}'
+        other = app.path.with_suffix(".new")
+        other.write_bytes(replacement)
+        with patch.object(os, "fsync", side_effect=lambda _: other.replace(app.path)):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.path.read_bytes(), replacement)
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
 
     def check_damaged(self):
         path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"
@@ -198,7 +293,8 @@ class LinuxDesktop(unittest.TestCase):
         app.path.chmod(0o444)
         original = app.path.read_bytes()
         app.retry.clicked()
-        self.assertFalse(app.notice.get_visible())
+        self.assertTrue(app.notice.get_visible())
+        self.assertIn("texture", app.notice.get_text())
         self.assertFalse(app.enabled.get_active())
         self.assertEqual(app.tone.get_active_id(), "WarmPaper")
         self.assertTrue(app.papers["ClassicMatte"].get_active())
@@ -215,6 +311,7 @@ class LinuxDesktop(unittest.TestCase):
         self.assertEqual(saved["extra"], {"v": 42})
         self.assertEqual(saved["intensity"], 20)
         self.assertTrue(saved["enabled"])
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
         app.path.parent.chmod(0o500)
         try:
             app.slider.set_value(50)

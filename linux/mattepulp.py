@@ -23,6 +23,7 @@ TILES = ROOT / "Textures"
 PAPERS = {entry["id"]: entry["name"] for entry in json.loads((TILES / "catalog.json").read_text())}
 TONES = {"Original": "Original 原色", "LightWarm": "Light Warm 浅暖", "WarmPaper": "Warm Paper 暖纸"}
 BASE_INTENSITY = 30
+DEFAULTS = dict(texture=next(iter(PAPERS)), tone=next(iter(TONES)), intensity=20, enabled=True)
 ZH = (locale.getlocale()[0] or "").startswith("zh")
 
 
@@ -41,24 +42,46 @@ def decode(document):
     data = {} if document is None else json.loads(document)
     if not isinstance(data, dict):
         raise ValueError("Invalid settings document")
+    # Older versions may omit fields. Only flag values actually present on disk.
+    data = {**DEFAULTS, **data}
+    repaired = []
     for key, choices in (("texture", PAPERS), ("tone", TONES)):
-        if not isinstance(data.get(key), str) or data[key] not in choices:
-            data[key] = next(iter(choices))
-    opacity = data.get("intensity")
+        if not isinstance(data[key], str) or data[key] not in choices:
+            repaired.append(key)
+    opacity = data["intensity"]
     if (type(opacity) not in (int, float) or not 0 <= opacity <= BASE_INTENSITY
             or round(opacity, 1) != opacity):
-        data["intensity"] = 20
-    if not isinstance(data.get("enabled"), bool):
-        data["enabled"] = True
-    return data
+        repaired.append("intensity")
+    if not isinstance(data["enabled"], bool):
+        repaired.append("enabled")
+    for key in repaired:
+        data[key] = DEFAULTS[key]
+    return data, repaired
+
+
+def write_backup(path, original):
+    # An independent, exclusively created copy also survives in-place edits.
+    backup = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".bak", delete=False)
+    try:
+        with backup:
+            backup.write(original)
+            backup.flush()
+            os.fsync(backup.fileno())
+    except OSError:
+        Path(backup.name).unlink(missing_ok=True)
+        raise
 
 
 def save(path, values, original, damaged):
     document = json.dumps(values, indent=2, allow_nan=False).encode()
+
+    def check_original():
+        if read_document(path) != original:
+            raise ValueError("设置已更改，请重新打开。" if ZH else "Settings changed on disk. Reopen the app.")
+
     # Atomic replacement only checks directory permissions. Respect the file
     # itself too, and do not overwrite a repair made while the panel was open.
-    if read_document(path) != original:
-        raise ValueError("设置已更改，请重新打开。" if ZH else "Settings changed on disk. Reopen the app.")
+    check_original()
     if original is not None and not os.access(path, os.W_OK):
         raise PermissionError("设置文件只读。" if ZH else "Settings are read-only.")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,8 +90,8 @@ def save(path, values, original, damaged):
             temp.write(document)
             temp.close()
             if damaged:
-                # Preserve the exact original before replacing its directory entry.
-                os.link(path, path.with_name(f"{path.name}.{time.time_ns()}.bak"))
+                write_backup(path, original)
+            check_original()
             os.replace(temp.name, path)
         finally:
             Path(temp.name).unlink(missing_ok=True)
@@ -237,15 +260,17 @@ class Paper(Gtk.Application):
 
     def read_settings(self):
         self.unreadable = self.damaged = False
+        self.repaired = []
         try:
             self.original = read_document(self.path)
-            self.settings = decode(self.original)
+            self.settings, self.repaired = decode(self.original)
+            self.damaged = bool(self.repaired)
         except OSError:
             self.unreadable = True
-            self.settings = decode(None)
+            self.settings = DEFAULTS.copy()
         except (ValueError, RecursionError):
             self.damaged = True
-            self.settings = decode(None)
+            self.settings = DEFAULTS.copy()
         self.surface = tile(self.settings)
 
     def do_activate(self):
@@ -322,6 +347,10 @@ class Paper(Gtk.Application):
             text = "无法读取设置，请检查权限后重试。" if ZH else "Cannot read settings. Check permissions and retry."
         elif error:
             text = f"保存失败。{error}" if ZH else f"Could not save. {error}"
+        elif self.repaired:
+            fields = ", ".join(self.repaired)
+            text = (f"设置项 {fields} 无效，暂用默认值。首次修改时会备份原文件（.bak）。" if ZH else
+                    f"Using defaults for invalid fields ({fields}). Your first change will back up the original (.bak).")
         elif self.damaged:
             text = ("设置损坏，暂用默认值。首次修改时会备份原文件（.bak）。" if ZH else
                     "Invalid settings. Using defaults. Your first change will back up the original (.bak).")
@@ -385,6 +414,7 @@ class Paper(Gtk.Application):
             return
         self.pending = None
         self.damaged = False
+        self.repaired = []
         self.settings_notice()
         self.settings, self.surface = candidate, surface
         self.sync_controls()
