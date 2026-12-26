@@ -34,6 +34,9 @@ class LinuxArchive(unittest.TestCase):
             sources = {f"linux/{lib}": f"target/linux/{lib}",
                        "linux/matte-pulp": "linux/mattepulp.py", "linux/LICENSE": "LICENSE",
                        "linux/app-icon.png": "assets/app-icon.png"}
+            if not darwin and not hasattr(ctypes.CDLL(None), "renameat2"):
+                ctypes.CDLL(str(output / "libmatte_rename.so")).renameat2
+                sources["linux/libmatte_rename.so"] = "target/linux/libmatte_rename.so"
             files = [item for item in archive if not item.isdir()]
             self.assertCountEqual([item.name for item in files],
                                   [*sources, "linux/Textures/catalog.json", *tiles])

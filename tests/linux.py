@@ -1,5 +1,7 @@
 """Exercise the packaged GTK application on composited X11 or layer-shell Wayland."""
 from pathlib import Path
+import ctypes
+import errno
 import json
 import os
 import runpy
@@ -8,12 +10,35 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 launcher = Path(__file__).resolve().parents[1] / "target/linux/matte-pulp"
 # PyGObject derives the registered GType from the module name.
 module = runpy.run_path(str(launcher), run_name="mattepulp")
 Gtk = module["Gtk"]
 Paper = module["Paper"]
+EXTERNAL = (b'{"texture":"RicePaper","intensity":15,"extra":{"v":99},'
+            b'"paperFinishes":{"RicePaper":{"preset":"adaptive"},"Unknown":{"preset":"future"}}}\r\n')
+PARTIAL_FINISHES = (
+    b'{"texture":"FuturePaper","tone":"LightWarm","enabled":true,"intensity":20,\r\n'
+    b' "extra":{"v":42},"paperFinishes":{"ClassicMatte":{"preset":"fine","extra":1},'
+    b'"RicePaper":{"preset":"custom","custom":[150,137,89,46,53,88]},'
+    b'"FuturePaper":{"preset":"future"}}}\r\n')
+
+
+def at_commit(*actions):
+    """Interleave external writes at the renameat2 boundary, including rollback."""
+    rename_api = module["rename_api"]
+    rename = rename_api.renameat2
+    steps = iter(actions)
+
+    def intercept(*args):
+        action = next(steps, None)
+        if action:
+            action()
+        return rename(*args)
+
+    return patch.object(rename_api, "renameat2", intercept)
 
 
 def settle(predicate):
@@ -153,29 +178,357 @@ class LinuxDesktop(unittest.TestCase):
 
     def test_settings_recovery(self):
         # Each launch needs its own application bus name.
-        for document in (b'{"broken":', b'[]', b'\xff', b'{"enabled":false,"intensity":20,'
-                         b'"texture":[],"tone":"WarmPaper","extra":{"v":42}}'):
-            with self.subTest(document=document), tempfile.TemporaryDirectory() as scratch:
+        partial = (b'{"texture":"FuturePaper", "tone":"LightWarm", "enabled":false,\r\n'
+                   b' "intensity":20, "extra":{"v":42}}\r\n')
+        cases = [
+            (b'{"broken":', "check_damaged"),
+            (b'[]', "check_damaged"),
+            (b'\xff', "check_damaged"),
+            (b'{"intensity":20}', "check_legacy"),
+            (partial, "check_partial"),
+            (partial, "check_replaced"),
+            (partial, "check_replaced_during_backup"),
+            (partial, "check_last_write"),
+            (partial, "check_commit_retry"),
+            (partial, "check_missing_at_commit"),
+            (partial, "check_rollback_race"),
+            (partial, "check_rollback_failure"),
+            (PARTIAL_FINISHES, "check_preview_and_tone"),
+            (PARTIAL_FINISHES, "check_first_finish"),
+            (PARTIAL_FINISHES, "check_finish_retry"),
+            (PARTIAL_FINISHES, "check_finish_replaced"),
+            (b'{"intensity":20}', "check_last_write"),
+            (None, "check_last_write"),
+            (None, "check_create_retry"),
+            (b'{"enabled":false,"intensity":20,"texture":[],"tone":"WarmPaper","extra":{"v":42}}',
+             "check_permissions"),
+        ]
+        for document, case in cases:
+            with self.subTest(case=case, document=document), tempfile.TemporaryDirectory() as scratch:
                 path = Path(scratch) / "MattePulp/settings.json"
                 path.parent.mkdir()
-                path.write_bytes(document)
-                case = "check_damaged"
-                if b"extra" in document:
+                if document is not None:
+                    path.write_bytes(document)
+                if case == "check_permissions":
                     if os.geteuid() == 0:
                         continue  # root bypasses the permission checks
                     path.chmod(0)
-                    case = "check_permissions"
                 subprocess.run(["dbus-run-session", "--", sys.executable, __file__, "LinuxDesktop." + case],
                                env=dict(os.environ, XDG_CONFIG_HOME=scratch), check=True)
 
-    def open_panel(self):
+    def test_invalid_fields(self):
+        for invalid in (dict(texture=[], tone=None, intensity=True, enabled=1),
+                        dict(texture="Unknown", tone="Cold", intensity=30.1, enabled="false"),
+                        dict(intensity=10.01), dict(intensity=-1)):
+            with self.subTest(invalid=invalid):
+                settings, repaired = module["decode"](json.dumps(invalid))
+                self.assertCountEqual(repaired, invalid)
+                self.assertEqual(settings, module["DEFAULTS"])
+
+    def open_panel(self, notice=True):
         app = Paper()
         self.assertTrue(app.register(None))
         app.activate()
         self.addCleanup(app.panel.destroy)
         settle(app.panel.get_mapped)
-        self.assertTrue(app.notice.get_visible())
+        self.assertEqual(app.notice.get_visible(), notice)
         return app
+
+    def check_legacy(self):
+        app = self.open_panel(notice=False)
+        self.assertEqual(app.slider.get_value(), 67)
+        self.assertEqual(app.path.read_bytes(), b'{"intensity":20}')
+        app.tone.set_active_id("WarmPaper")
+        self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 20)
+        self.assertFalse(list(app.path.parent.glob("*.bak")))
+
+    def check_preview_and_tone(self):
+        app = self.open_panel()
+        expected = dict(json.loads(PARTIAL_FINISHES), texture="ClassicMatte")
+        self.assertEqual(app.settings, expected)
+        self.assertEqual(app.repaired, ["texture"])
+        self.assertEqual(app.finish.get_active_id(), "fine")
+        self.assertEqual(app.slider.get_value(), 67)
+        for escape in (False, True):
+            app.finish.set_active_id("coarse")
+            settle(lambda: app.preview_id is None)
+            self.assertEqual(app.scale_percent, 175)
+            if escape:
+                event = module["Gdk"].Event.new(module["Gdk"].EventType.KEY_PRESS)
+                event.keyval = module["Gdk"].KEY_Escape
+                self.assertTrue(app.panel.emit("key-press-event", event))
+            else:
+                app.cancel.clicked()
+            self.assertEqual(app.scale_percent, 85)
+            self.assertEqual(app.path.read_bytes(), PARTIAL_FINISHES)
+            self.assertEqual(list(app.path.parent.iterdir()), [app.path])
+            self.assertIn("texture", app.notice.get_text())
+        app.finish.set_active_id("coarse")
+        with patch.object(module["rename_api"], "renameat2", side_effect=OSError("write failed")):
+            app.tone.set_active_id("WarmPaper")
+        settle(lambda: app.preview_id is None)
+        self.assertEqual(app.scale_percent, 175)
+        self.assertEqual(app.tone.get_active_id(), "LightWarm")
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.path.read_bytes(), PARTIAL_FINISHES)
+        app.retry.clicked()
+        self.assertEqual(app.scale_percent, 175)
+        self.assertTrue(app.confirm.is_sensitive())
+        self.assertEqual(json.loads(app.path.read_bytes()), dict(expected, tone="WarmPaper"))
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [PARTIAL_FINISHES])
+        app.cancel.clicked()
+        self.assertEqual(app.scale_percent, 85)
+        self.assertEqual(app.tone.get_active_id(), "WarmPaper")
+
+    def check_first_finish(self):
+        app = self.open_panel()
+        app.finish.set_active_id("coarse")
+        app.confirm.clicked()
+        self.assertFalse(app.retry.get_visible())
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [PARTIAL_FINISHES])
+        self.assert_saved_finishes(app)
+
+    def check_finish_retry(self):
+        app = self.open_panel()
+        app.finish.set_active_id("coarse")
+        settle(lambda: app.preview_id is None)
+        with patch.object(module["rename_api"], "renameat2", side_effect=OSError("write failed")):
+            app.confirm.clicked()
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.scale_percent, 85)
+        self.assertEqual(app.path.read_bytes(), PARTIAL_FINISHES)
+        backup, = app.path.parent.glob("*.bak")
+        self.assertEqual(backup.read_bytes(), PARTIAL_FINISHES)
+        self.assertFalse(backup.samefile(app.path))
+        app.retry.clicked()
+        self.assertFalse(app.retry.get_visible())
+        self.assertFalse(app.confirm.is_sensitive())
+        self.assertEqual(app.scale_percent, 175)
+        self.assertEqual(list(app.path.parent.glob("*.bak")), [backup])
+        self.assertEqual(backup.read_bytes(), PARTIAL_FINISHES)
+        app.panel.destroy()
+        subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                        "LinuxDesktop.check_finish_restart"], check=True)
+
+    def check_finish_restart(self):
+        app = self.open_panel(notice=False)
+        self.assert_saved_finishes(app)
+        app.papers["RicePaper"].clicked()
+        self.assertEqual(app.current().controls, (150, 137, 89, 46, 53, 88))
+
+    def assert_saved_finishes(self, app):
+        expected = dict(json.loads(PARTIAL_FINISHES), texture="ClassicMatte")
+        expected["paperFinishes"]["ClassicMatte"].update(preset="coarse", appearance="auto")
+        self.assertEqual(json.loads(app.path.read_bytes()), expected)
+        self.assertEqual(app.settings, expected)
+        self.assertEqual(app.scale_percent, 175)
+
+    def check_finish_replaced(self):
+        app = self.open_panel()
+        app.finish.set_active_id("coarse")
+        other = app.path.with_suffix(".new")
+        other.write_bytes(EXTERNAL)
+        with at_commit(lambda: other.replace(app.path)):
+            app.confirm.clicked()
+        self.assertEqual(app.path.read_bytes(), EXTERNAL)
+        self.assertTrue(app.retry.get_visible())
+        app.retry.clicked()
+        self.assertEqual(app.path.read_bytes(), EXTERNAL)
+        self.assertEqual(app.scale_percent, 85)
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [PARTIAL_FINISHES])
+        self.assertFalse(list(app.path.parent.glob("*.conflict")))
+
+    def check_partial(self):
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"
+        original = path.read_bytes()
+        existing = path.with_name("settings.json.previous.bak")
+        existing.write_bytes(b"previous")
+        app = self.open_panel()
+        self.assertIn("texture", app.notice.get_text())
+        self.assertEqual(app.repaired, ["texture"])
+        self.assertEqual(app.settings, dict(texture="ClassicMatte", tone="LightWarm",
+                                            intensity=20, enabled=False, extra={"v": 42}))
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(path.parent.glob("*.bak")), [existing])
+        with patch.object(os, "fsync", side_effect=OSError("backup failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertIn("backup failed", app.notice.get_text())
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.tone.get_active_id(), "LightWarm")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(path.parent.glob("*.bak")), [existing])
+        app.retry.clicked()
+        self.assertFalse(app.retry.get_visible())
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(existing.read_bytes(), b"previous")
+        self.assertCountEqual([p.read_bytes() for p in path.parent.glob("*.bak")], [original, b"previous"])
+        app.panel.destroy()
+        subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                        "LinuxDesktop.check_repaired_restart"], check=True)
+
+    def check_repaired_restart(self):
+        app = self.open_panel(notice=False)
+        self.assertEqual(json.loads(app.path.read_bytes()), app.settings)
+        self.assertEqual(app.settings, dict(texture="ClassicMatte", tone="WarmPaper",
+                                            intensity=20, enabled=False, extra={"v": 42}))
+        app.enabled.set_active(True)
+        self.assertTrue(json.loads(app.path.read_bytes())["enabled"])
+        self.assertEqual(len(list(app.path.parent.glob("*.bak"))), 2)
+
+    def check_replaced(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        with patch.object(module["rename_api"], "renameat2", side_effect=OSError("write failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertEqual(app.path.read_bytes(), original)
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.tone.get_active_id(), "LightWarm")
+
+        replacement = b'{"texture":"RicePaper","intensity":15}'
+        other = app.path.with_suffix(".new")
+        other.write_bytes(replacement)
+        other.replace(app.path)
+        app.retry.clicked()
+        self.assertTrue(app.notice.get_visible())
+        self.assertEqual(app.path.read_bytes(), replacement)
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+
+    def check_replaced_during_backup(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        replacement = b'{"texture":"RicePaper","intensity":15}'
+        other = app.path.with_suffix(".new")
+        other.write_bytes(replacement)
+        with patch.object(os, "fsync", side_effect=lambda _: other.replace(app.path)):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.path.read_bytes(), replacement)
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+
+    def check_last_write(self):
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"
+        original = module["read_document"](path)
+        damaged = original is not None and bool(module["decode"](original)[1])
+        app = self.open_panel(notice=damaged)
+        previous = app.settings.copy()
+        surface = app.surface
+
+        def write_external():
+            if damaged:
+                path.write_bytes(EXTERNAL)
+            else:
+                other = path.with_suffix(".new")
+                other.write_bytes(EXTERNAL)
+                other.replace(path)
+
+        with at_commit(write_external):
+            app.tone.set_active_id("WarmPaper")
+        self.assertEqual(path.read_bytes(), EXTERNAL)
+        self.assertFalse(list(path.parent.glob("*.conflict")))
+        self.assertTrue(app.notice.get_visible())
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.settings, previous)
+        self.assertIs(app.surface, surface)
+        self.assertEqual(app.tone.get_active_id(), previous["tone"])
+        app.retry.clicked()
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(path.read_bytes(), EXTERNAL)
+        self.assertEqual([p.read_bytes() for p in path.parent.glob("*.bak")], [original] if damaged else [])
+        app.panel.destroy()
+        subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                        "LinuxDesktop.check_external_restart"], check=True)
+
+    def check_external_restart(self):
+        app = self.open_panel(notice=False)
+        self.assertEqual(app.path.read_bytes(), EXTERNAL)
+        self.assertEqual(app.slider.get_value(), 50)
+        app.tone.set_active_id("WarmPaper")
+        saved = json.loads(app.path.read_bytes())
+        self.assertEqual(saved["tone"], "WarmPaper")
+        self.assertEqual(saved["intensity"], 15)
+        self.assertEqual(saved["extra"], {"v": 99})
+        self.assertEqual(saved["paperFinishes"], json.loads(EXTERNAL)["paperFinishes"])
+
+    def check_create_retry(self):
+        app = self.open_panel(notice=False)
+        with patch.object(module["rename_api"], "renameat2", side_effect=OSError("create failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        self.assertFalse(list(app.path.parent.iterdir()))
+        app.retry.clicked()
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(list(app.path.parent.iterdir()), [app.path])
+        self.assertEqual(json.loads(app.path.read_bytes())["tone"], "WarmPaper")
+
+    def check_commit_retry(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+
+        def unsupported(*_):
+            ctypes.set_errno(errno.EOPNOTSUPP)
+            return -1
+
+        with patch.object(module["rename_api"], "renameat2", unsupported):
+            app.tone.set_active_id("WarmPaper")
+            app.retry.clicked()
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.path.read_bytes(), original)
+        self.assertIn("renameat2", app.notice.get_text())
+        self.assertEqual(len(list(app.path.parent.iterdir())), 2)
+        app.panel.destroy()
+        subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                        "LinuxDesktop.check_retry_restart"], check=True)
+
+    def check_retry_restart(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        with patch.object(module["rename_api"], "renameat2", side_effect=OSError("write failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        app.retry.clicked()
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(json.loads(app.path.read_bytes())["tone"], "WarmPaper")
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+
+    def check_missing_at_commit(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+
+        with at_commit(app.path.unlink):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        app.retry.clicked()
+        self.assertFalse(app.path.exists())
+        self.assertEqual([p.read_bytes() for p in app.path.parent.iterdir()], [original])
+
+    def check_rollback_race(self):
+        self.rollback_conflict(fail=False)
+
+    def check_rollback_failure(self):
+        self.rollback_conflict(fail=True)
+
+    def rollback_conflict(self, fail):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        third = b'{"intensity":7,"external":3}'
+
+        def interrupt_rollback():
+            if fail:
+                raise OSError("rollback failed")
+            app.path.write_bytes(third)  # Same inode as our candidate.
+
+        with at_commit(lambda: app.path.write_bytes(EXTERNAL), interrupt_rollback):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        conflict, = app.path.parent.glob("*.conflict")
+        self.assertIn(conflict.name, app.notice.get_text())
+        self.assertEqual(conflict.read_bytes(), EXTERNAL if fail else third)
+        if not fail:
+            self.assertEqual(app.path.read_bytes(), EXTERNAL)
+        app.retry.clicked()
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(conflict.read_bytes(), EXTERNAL if fail else third)
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
 
     def check_damaged(self):
         path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"
@@ -202,7 +555,8 @@ class LinuxDesktop(unittest.TestCase):
         app.path.chmod(0o444)
         original = app.path.read_bytes()
         app.retry.clicked()
-        self.assertFalse(app.notice.get_visible())
+        self.assertTrue(app.notice.get_visible())
+        self.assertIn("texture", app.notice.get_text())
         self.assertFalse(app.enabled.get_active())
         self.assertEqual(app.tone.get_active_id(), "WarmPaper")
         self.assertTrue(app.papers["ClassicMatte"].get_active())
@@ -219,6 +573,7 @@ class LinuxDesktop(unittest.TestCase):
         self.assertEqual(saved["extra"], {"v": 42})
         self.assertEqual(saved["intensity"], 20)
         self.assertTrue(saved["enabled"])
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
         app.path.parent.chmod(0o500)
         try:
             app.slider.set_value(50)
