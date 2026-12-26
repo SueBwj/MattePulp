@@ -1085,6 +1085,167 @@ async function stopWorker(extensionId, sw) {
   await waitForWorker(extensionId, workers => !workers.some(w => w.targetId === sw.targetId), 'Stop extension worker');
 }
 
+// Only intercept the worker's storage calls. The extension page used for
+// observation still sees native Chrome storage, even while a save is paused.
+function injectFinishFault(key, fault) {
+  const {session, local} = chrome.storage;
+  const reached = Promise.withResolvers();
+  globalThis.faultReached = reached.promise;
+  const trace = globalThis.finishTrace = [];
+  const get = session.get.bind(session);
+  const stage = session.set.bind(session);
+  const commit = local.set.bind(local);
+  if (['Escape', 'cancel', 'disconnect', 'save'].includes(fault)) {
+    session.get = async () => {
+      session.get = get;
+      trace.push('get rejected');
+      reached.resolve();
+      throw Error('Injected session read failure');
+    };
+    return;
+  }
+  session.set = async data => {
+    if (!data[key]) return stage(data);
+    if (fault === 'stage' || trace.length) {
+      trace.push('session rejected');
+      throw Error('Injected session write failure');
+    }
+    await stage(data);
+    trace.push('session written');
+  };
+  local.set = async data => {
+    if (!data.paperFinishes) return commit(data);
+    if (fault === 'rollback') {
+      trace.push('local rejected');
+      throw Error('Injected local write failure');
+    }
+    if (['cleanup','committed'].includes(fault)) {
+      await commit(data);
+      trace.push('local written');
+      if (fault === 'cleanup') return;
+    }
+    trace.push('paused');
+    reached.resolve();
+    await new Promise(() => {});
+  };
+}
+
+async function checkFinishFaults(extensionId, url, worker) {
+  const failures = [];
+  for (const fault of ['Escape','cancel','disconnect','save','stage','rollback','interrupted','reopen','committed','cleanup']) {
+    const storage = {texture:'ClassicMatte', intensity:20.2, tone:'LightWarm',
+      paperFinishes:{ClassicMatte:{preset:'original', appearance:'auto'}, RicePaper:{preset:'fiber'}}};
+    await evalIn(worker, `chrome.storage.local.set(${JSON.stringify(storage)})`);
+    const {page, id} = await pageFor(url);
+    let popup = await trackedPopup(extensionId);
+    await clickInPopup(popup, '#toggle-btn');
+    assert.ok((await evalIn(popup, 'lastResponse')).ok);
+    const tabId = await evalIn(worker, 'chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.id)');
+    const key = 'active-tab-' + tabId;
+    const live = async () => {
+      const state = await evalIn(worker, `chrome.runtime.sendMessage({type:'get-state',tabId:${tabId}})`);
+      assert.equal(state.intensity, 20.2);
+      assert.equal(state.tone, 'LightWarm');
+      return state.finish.preset;
+    };
+    const session = () => evalIn(worker, `chrome.storage.session.get('${key}').then(s => s['${key}'])`);
+    assert.equal(await live(), 'original');
+    await selectFinish(popup, 'coarse');
+    assert.ok((await evalIn(popup, 'lastResponse')).ok);
+    assert.equal(await live(), 'coarse');
+    const sw = await extensionWorker(extensionId);
+    const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+    const background = expression => browser.call('Runtime.evaluate',
+      {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+    await background(`(${injectFinishFault})('${key}', '${fault}')`);
+    const interrupted = ['interrupted','reopen','committed'].includes(fault);
+    if (fault === 'Escape') await sendKey(popup, 'Escape', 'Escape', 27);
+    else if (fault === 'disconnect') {
+      await closePopup(extensionId, popup);
+      popup = null;
+    } else await clickInPopup(popup, fault === 'cancel' ? '#finish-cancel' : '#finish-save');
+    if (interrupted || !popup) await within(background('faultReached'), fault);
+    else {
+      const response = await within(evalIn(popup, 'lastResponse'), fault);
+      if (!['Escape','cancel'].includes(fault)) {
+        assert.equal(response.ok, fault === 'cleanup');
+        assert.equal(await evalIn(popup, "document.querySelector('#finish-status').dataset.error"), String(!response.ok));
+      }
+    }
+    const trace = await background('finishTrace');
+    const expectedTrace = {
+      stage:['session rejected'],
+      rollback:['session written','local rejected','session rejected'],
+      cleanup:['session written','local written','session rejected'],
+      interrupted:['session written','paused'],
+      reopen:['session written','paused'],
+      committed:['session written','local written','paused'],
+    };
+    assert.deepEqual(trace, expectedTrace[fault] ?? ['get rejected']);
+    if (!popup) {
+      // Disconnect has no response. Wait for the asynchronous page injection.
+      const end = Date.now() + 2000;
+      while (await live() !== 'original' && Date.now() < end) await new Promise(r => setTimeout(r, 30));
+    }
+    const before = await live();
+    const raw = await session();
+    const local = await readStorage(worker);
+    assert.deepEqual(local.paperFinishes.RicePaper, storage.paperFinishes.RicePaper);
+    const expected = ['committed', 'cleanup'].includes(fault) ? 'coarse' : 'original';
+    assert.equal(local.paperFinishes.ClassicMatte.preset, expected);
+    if (popup) await closePopup(extensionId, popup);
+    await browser.call('Target.detachFromTarget', {sessionId});
+    const reload = async () => {
+      const loaded = page.event('Page.loadEventFired');
+      await page.call('Page.reload');
+      await within(loaded, 'Reload after ' + fault);
+      await waitOverlayState(page, true);
+      return live();
+    };
+    if (!interrupted && await reload() !== expected) failures.push(fault + ' reload');
+    await stopWorker(extensionId, sw);
+    if (fault === 'reopen') {
+      const reopened = await trackedPopup(extensionId);
+      const choice = await evalIn(reopened, "document.querySelector('#finish').value");
+      console.log('Popup on interrupted document', choice);
+      assert.equal(choice, 'original');
+      await closePopup(extensionId, reopened);
+    }
+    if (fault === 'cleanup' || fault === 'rollback') {
+      // A different tab can commit the same paper while this one still has
+      // a pending record. Its preference must neither confirm nor erase ours.
+      const other = await pageFor(url);
+      const second = await trackedPopup(extensionId);
+      await clickInPopup(second, '#toggle-btn');
+      assert.ok((await evalIn(second, 'lastResponse')).ok);
+      await selectFinish(second, fault === 'cleanup' ? 'fiber' : 'coarse', true);
+      assert.ok((await evalIn(second, 'lastResponse')).ok);
+      await closePopup(extensionId, second);
+      other.page.close();
+      await browser.call('Target.closeTarget', {targetId:other.id});
+      await browser.call('Target.activateTarget', {targetId:id});
+    }
+    const after = await reload();
+    assert.notEqual((await extensionWorker(extensionId)).targetId, sw.targetId);
+    console.log('Finish fault', fault, JSON.stringify({trace, before, session:raw.finish.preset,
+      local:local.paperFinishes.ClassicMatte.preset, after}));
+    if ((!interrupted && before !== expected) || after !== expected) failures.push(fault);
+    popup = await trackedPopup(extensionId);
+    assert.equal(await evalIn(popup, "document.querySelector('#finish').value"), after);
+    await selectFinish(popup, 'fine', true);
+    assert.ok((await evalIn(popup, 'lastResponse')).ok);
+    assert.equal(await live(), 'fine');
+    assert.equal((await readStorage(worker)).paperFinishes.ClassicMatte.preset, 'fine');
+    await closePopup(extensionId, popup);
+    await stopWorker(extensionId, await extensionWorker(extensionId));
+    assert.equal(await reload(), 'fine');
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+    await evalIn(worker, 'chrome.storage.local.clear()');
+  }
+  assert.deepEqual(failures, [], 'Finish must match the last committed choice');
+}
+
 // Runs in the service worker. Gate the actual mutation by default. In the
 // reopen case hold only its result, after the native call has finished.
 function delayFinish(tabId, phase, action) {
@@ -1113,13 +1274,20 @@ function delayFinish(tabId, phase, action) {
       throw Error('Injected finish preference failure');
     };
   }
-  const cancel = phase === 'cancel';
+  const cancel = phase === 'cancel' || phase === 'cancel-read-failure';
+  if (phase === 'cancel-read-failure') {
+    const get = session.get.bind(session);
+    session.get = async () => {
+      session.get = get;
+      throw Error('Injected cancellation read failure');
+    };
+  }
   const api = cancel ? chrome.scripting : session;
   const method = cancel ? 'executeScript' : 'set';
   const original = api[method].bind(api);
   api[method] = async data => {
     const matches = cancel ? data.target.tabId === tabId && data.func.name === 'setOverlayIntensity'
-      : data[key] && (data[key].finish?.preset === 'coarse') === (phase === 'save');
+      : data[key] && Boolean(data[key].pending) === (phase === 'save');
     if (!matches) return original(data);
     api[method] = original;
     const callbackOnly = action === 'reopen';
@@ -1136,7 +1304,8 @@ function delayFinish(tabId, phase, action) {
 }
 
 async function checkFinishRaces(extensionId, url, worker) {
-  for (const phase of ['save','rollback','cancel']) {
+  for (const phase of ['save','rollback','cancel','cancel-read-failure']) {
+    const cancel = phase.startsWith('cancel');
     for (const action of ['close','denied','tab','paper','finish','disconnect','reload','reopen']) {
       await evalIn(worker, "chrome.storage.local.set({texture:'ClassicMatte', intensity:20.2, tone:'LightWarm'})");
       const {page, id} = await pageFor(url);
@@ -1150,17 +1319,17 @@ async function checkFinishRaces(extensionId, url, worker) {
       const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
       const background = expression => browser.call('Runtime.evaluate',
         {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
-      if (phase === 'cancel') {
+      if (cancel) {
         await selectFinish(popup, 'coarse');
         assert.equal((await evalIn(popup, 'lastResponse')).ok, true);
       }
       await background(`(${delayFinish})(${tabId}, '${phase}', '${action}')`);
-      if (phase !== 'cancel') {
+      if (!cancel) {
         await selectFinish(popup, 'coarse', true);
         await within(background('gate.started'), phase);
       }
       await closePopup(extensionId, popup);
-      if (phase === 'cancel') await within(background('gate.started'), 'Port disconnect cancellation');
+      if (cancel) await within(background('gate.started'), 'Port disconnect cancellation');
       popup = null;
       if (action === 'tab') {
         await browser.call('Target.closeTarget', {targetId:id});
@@ -1182,7 +1351,7 @@ async function checkFinishRaces(extensionId, url, worker) {
         await within(background('gate.observed'), 'New action ' + action);
         // A queued save blocks competing session writes. A delayed page injection
         // does not, so finish the newer action before releasing that injection.
-        if (phase === 'cancel' && popup) await within(evalIn(popup, 'lastResponse'), action);
+        if (cancel && popup) await within(evalIn(popup, 'lastResponse'), action);
         else await new Promise(resolve => setTimeout(resolve, 180));
       }
       await within(background('gate.release(); gate.done'), phase + ' released');
@@ -1530,6 +1699,7 @@ try {
   assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting', 'storage']);
   assert.deepEqual(permissions.origins, []);
 
+  await checkFinishFaults(extension.id, readingUrl, worker);
   await checkFinishes(extension.id, readingUrl, worker);
   await checkFinishDrag(extension.id, readingUrl, worker);
   await checkFinishRaces(extension.id, readingUrl, worker);
