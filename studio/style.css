@@ -36,10 +36,11 @@ label { margin:0 }
 output { font-weight:600; font-variant-numeric:tabular-nums }
 #intensity { accent-color:var(--green); width:100%; margin:12px 0 0 }
 .ends { font-size:12px; margin-bottom:20px }
-.files { display:flex; gap:10px; border-top:1px solid var(--line); margin-top:26px; padding-top:22px }
+.files { display:grid; grid-template-columns:auto 1fr; gap:10px; border-top:1px solid var(--line); margin-top:26px; padding-top:22px }
 .files button { padding:11px 16px; border-color:var(--line) }
-#save { background:var(--green); color:white; flex:1 }
-#save:hover { background:#163c30 }
+#save { grid-column:1 / -1; background:var(--green); color:white }
+#save:disabled { background:#e6e9df; color:var(--muted); cursor:not-allowed }
+#save:enabled:hover { background:#163c30 }
 #note { line-height:1.7; margin-bottom:0 }
 @media(max-width:910px) {
   body { padding:0 18px 26px }
@@ -61,4 +62,26 @@ output { font-weight:600; font-variant-numeric:tabular-nums }
   .bottom { display:none }
   #hills { margin-bottom:8px }
   .caption { font-size:12px }
+}
+#finish-editor {
+  --surface: #fafbf6;
+  --border: var(--line);
+  --accent: var(--green);
+  --accent-fill: var(--green);
+  --danger-fg: #962c20;
+  margin-top: 20px;
+  font-size: 14px;
+}
+#finish-editor > label { font-size: 16px; font-weight: 600 }
+#finish-editor select { font-size: 14px; font-weight: 400 }
+#finish-actions { margin-top: 5px }
+@media(min-width:741px) {
+  main > section { position: sticky; top: 12px; align-self: start }
+}
+@media(max-width:380px) {
+  small { display: none }
+  .group button, .files button { padding-inline: 7px }
+  #cards button { font-size: 12px; gap: 4px }
+  #cards canvas { width: 28px; height: 36px }
+  #cards button[aria-pressed=true]:after { padding: 0 }
 }
