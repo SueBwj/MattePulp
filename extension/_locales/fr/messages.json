@@ -154,5 +154,14 @@
   },
   "finishSaved": {
     "message": "Enregistré"
+  },
+  "tabScope": {
+    "message": "Cet onglet"
+  },
+  "autoSave": {
+    "message": "Enregistrement local automatique"
+  },
+  "finishDraft": {
+    "message": "Aperçu · Enregistrer pour ce papier uniquement"
   }
 }

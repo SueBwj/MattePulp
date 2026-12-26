@@ -366,15 +366,16 @@ async function checkPaperGrid(popup) {
       image.src = 'data:image/png;base64,' + png;
       await image.decode();
       const ref = document.createElement('canvas');
-      ref.width = ref.height = 44;
+      ref.width = 184;
+      ref.height = 48;
       const ctx = ref.getContext('2d');
       ctx.fillStyle = '#f4f0e8';
-      ctx.fillRect(0, 0, 44, 44);
-      for (let pass = 0; pass < 2; pass++) ctx.drawImage(image, 0, 0, 44, 44, 0, 0, 44, 44);
-      const expected = ctx.getImageData(0, 0, 44, 44).data;
-      const actual = sample.getContext('2d').getImageData(0, 0, 44, 44).data;
+      ctx.fillRect(0, 0, 184, 48);
+      for (let pass = 0; pass < 2; pass++) ctx.drawImage(image, 0, 0, 184, 48, 0, 0, 184, 48);
+      const expected = ctx.getImageData(0, 0, 184, 48).data;
+      const actual = sample.getContext('2d').getImageData(0, 0, 184, 48).data;
       return card.dataset.texture === id && card.innerText.trim() === label &&
-        sample.width === 44 && sample.height === 44 && actual.every((v, j) => v === expected[j]);
+        sample.width === 184 && sample.height === 48 && actual.every((v, j) => v === expected[j]);
     }));
   })()`);
   assert.deepEqual(matches, Array(8).fill(true), 'All labels and double-painted 30% crops match');
@@ -397,16 +398,17 @@ async function checkPaperGrid(popup) {
           cards.forEach((card, i) => {
             const [sample, label, check] = [...card.children].map(el => el.getBoundingClientRect());
             const box = card.getBoundingClientRect();
-            const compact = width === 320;
-            const separated = compact
-              ? sample.bottom < label.top && check.bottom < label.top
-              : sample.right < label.left && check.right < label.left;
-            if (Math.abs(box.width / scale - (compact ? 140 : 180)) >= 1 ||
-                Math.abs(sample.width / scale - (compact ? 32 : 44)) >= 1 ||
-                box.top !== cards[i - i % 2].getBoundingClientRect().top ||
-                !separated || check.right >= box.right || label.bottom >= box.bottom ||
+            const pair = cards[i - i % 2].getBoundingClientRect();
+            const grid = document.getElementById('texture-grid').getBoundingClientRect();
+            const minWidth = width === 320 ? 54 : 66;
+            const height = width === 400 ? 48 : card.matches(':lang(de)') ? 32 : 36;
+            if (sample.width / scale < minWidth || sample.width / scale > 184 ||
+                Math.abs(sample.height / scale - height) >= 1 ||
+                box.top !== pair.top || box.left < grid.left || box.right > grid.right ||
+                sample.bottom >= label.top || check.bottom >= label.top ||
+                check.right >= sample.right || check.top <= sample.top || label.bottom >= box.bottom ||
                 card.scrollWidth > card.clientWidth || labels[i].scrollWidth > labels[i].clientWidth) {
-              errors.push({width, scale, overflow: texts[i]});
+              errors.push({width, scale, overflow: texts[i], sample:sample.width / scale, card:box.width / scale});
             }
             const range = document.createRange();
             for (const word of texts[i].matchAll(/[^ ]+/g)) {
@@ -429,6 +431,9 @@ async function checkPaperGrid(popup) {
   const size = await evalIn(popup, '({width: innerWidth, height: innerHeight})');
   assert(Math.abs(size.width - 400) <= 1 && size.height <= 600, JSON.stringify(size));
   const {nodes} = await popup.call('Accessibility.getFullAXTree');
+  const toggle = nodes.find(node => node.role.value === 'switch');
+  assert.equal(toggle.name.value, await evalIn(popup, "chrome.i18n.getMessage('tabScope') + ' ' + chrome.i18n.getMessage('texture')"));
+  assert.equal(toggle.properties.find(p => p.name === 'checked').value.value, 'false');
   const buttons = nodes.filter(node => node.role.value === 'button' && node.properties?.some(p => p.name === 'pressed'));
   // The accessibility tree lists nodes by depth, independent of keyboard order.
   const accessible = buttons.map(node => [node.name.value, node.properties.find(p => p.name === 'pressed').value.value]);
@@ -1521,17 +1526,37 @@ async function checkFinishLocales(popup) {
         });
         await Promise.all([controller.ready, controller.swatchesDone]);
         const editor = panel.querySelector('#finish-editor');
-        editor.querySelector('details').open = true;
-        editor.querySelector('#finish-reset').click();
+        const details = editor.querySelector('details');
         const errors = [];
         for (const width of [320,400]) {
           panel.style.width = width + 'px';
-          for (const el of editor.querySelectorAll('label, button, span, summary')) {
-            if (el.scrollWidth > el.clientWidth + 1) errors.push([width,el.textContent]);
+          for (const zoom of [1,1.25,2]) {
+            panel.style.zoom = zoom;
+            const rect = selector => panel.querySelector(selector).getBoundingClientRect();
+            const samples = [...panel.querySelectorAll('.swatch')].map(el => el.getBoundingClientRect());
+            const rows = new Set(samples.map(r => r.top)).size;
+            if (rows < 2 || (rows !== 2 && ['zh_CN','zh_TW','en','ko'].includes('${locale}'))) {
+              errors.push({width,zoom,rows});
+            }
+            for (const selector of ['#toggle-btn','#texture-grid','#intensity-slider','#tones']) {
+              const r = rect(selector);
+              if (r.top < 0 || r.bottom > 498 * zoom || r.right > width * zoom || r.left < 0) {
+                errors.push({width,zoom,selector,bottom:r.bottom / zoom});
+              }
+            }
+            details.open = true;
+            editor.querySelector('#finish-reset').click();
+            await Promise.resolve();
+            for (const el of panel.querySelectorAll('label, button, span, summary, #finish-draft')) {
+              if (el.scrollWidth > el.clientWidth + 1) errors.push([width,zoom,el.textContent]);
+            }
+            if (panel.scrollWidth > width || !editor.querySelector('#finish-draft').textContent ||
+                rect('#finish-save').top !== rect('#finish-cancel').top) errors.push({width,zoom,actions:true});
+            editor.querySelector('#finish-cancel').click();
+            details.open = false;
+            await Promise.resolve();
           }
-          if (panel.scrollWidth > width) errors.push(width);
         }
-        editor.querySelector('#finish-cancel').click();
         return errors;
       } finally {
         panel.remove();
@@ -1539,7 +1564,7 @@ async function checkFinishLocales(popup) {
     })()`);
     assert.deepEqual(errors, [], locale);
   }
-  console.log('All eight packaged locale catalogs fit the expanded editor at 320px and 400px.');
+  console.log('All eight catalogs: primary controls within 498px and editor fits at 320/400px, 100/125/200% zoom.');
 }
 
 async function checkFinishes(extensionId, url, worker) {
@@ -1598,9 +1623,30 @@ async function checkFinishes(extensionId, url, worker) {
     await evalIn(popup, "document.querySelector('#finish-details').open = true");
     await choose(166, 'finish-scale');
     await waitPopupCondition(popup, "document.querySelector('#finish-details').open", 'Expanded popup');
-    await evalIn(popup, "document.querySelector('#toggle-btn').scrollIntoView({block:'end'})");
+    await waitPopupCondition(popup, `document.querySelector('#finish-draft').textContent === chrome.i18n.getMessage('finishDraft') &&
+      document.querySelector('#finish-save').getBoundingClientRect().bottom <= innerHeight`, 'Draft actions visible');
+    for (const zoom of [2, 1]) {
+      await evalIn(popup, `document.documentElement.style.width = ${zoom} === 2 ? '640px' : '';
+        document.body.style.width = ${zoom} === 2 ? '320px' : '';
+        document.body.style.zoom = ${zoom};
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))`);
+      await evalIn(popup, "document.querySelector('summary').focus()");
+      for (const id of ['appearance','finish-scale','finish-contrast','finish-base','finish-fibers','finish-adapt',
+        'finish-soften','finish-reset','finish-cancel','finish-save']) {
+        await sendKey(popup, 'Tab', 'Tab', 9);
+        assert.equal(await evalIn(popup, `(() => {
+          const el = document.activeElement;
+          const r = el.getBoundingClientRect();
+          const ring = 4 * ${zoom};
+          return el.matches(':focus-visible') && r.top >= ring && r.bottom <= innerHeight - ring &&
+            document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === el && el.id;
+        })()`), id);
+      }
+    }
     await snap(popup, 'finish-advanced.png');
-    await save();
+    await sendKey(popup, 'Enter', 'Enter', 13, '\r');
+    await waitPopupCondition(popup, `document.querySelector('#finish-status').dataset.error === 'false' &&
+      !document.querySelector('#finish-status').hidden && !document.querySelector('#finish-draft').textContent`, 'Keyboard save clears the draft');
     const custom = [166,125,92,65,10,0];
     const entry = {preset:'custom', appearance:'auto', custom};
     assert.deepEqual(await prefs(), {...storage, paperFinishes:{...storage.paperFinishes, ClassicMatte:entry}});
@@ -1912,21 +1958,23 @@ try {
     await sendKey(popup, 'Tab', 'Tab', 9);
     const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.dataset?.tone || document.activeElement?.tagName`);
     focusedIds.push(active);
-    if (i === 0) {
+    if (i <= 1) {
       assert(await evalIn(popup, `document.activeElement.matches(':focus-visible') &&
         getComputedStyle(document.activeElement).outlineWidth === '2px'`));
-      await snap(popup, 'after-popup-focus.png');
+      await snap(popup, i ? 'after-popup-focus.png' : 'after-switch-focus.png');
     }
     if (active === 'intensity-slider') {
       assert.equal(await evalIn(popup, 'getComputedStyle(document.activeElement.parentElement).outlineWidth'), '2px');
       await snap(popup, 'after-popup-slider-focus.png');
     }
   }
-  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'Original', 'LightWarm', 'WarmPaper', 'toggle-btn']);
+  assert.deepEqual(focusedIds, ['toggle-btn', 'ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'Original', 'LightWarm', 'WarmPaper']);
+  await evalIn(popup, "document.querySelector('#toggle-btn').focus()");
 
   await sendKey(popup, 'Enter', 'Enter', 13, '\r');
   await waitOverlayState(reader.page, true);
   await waitPopupCondition(popup, `document.getElementById('status-pill').dataset.state === 'on'`, 'Keyboard toggle ON');
+  assert.equal(await evalIn(popup, "document.querySelector('#toggle-btn').getAttribute('aria-checked')"), 'true');
   const classic15Hash = await snap(reader.page, 'after-reading-classic-15.png');
   assert.notEqual(classic15Hash, offHash);
 

@@ -154,5 +154,14 @@
   },
   "finishSaved": {
     "message": "已保存"
+  },
+  "tabScope": {
+    "message": "当前标签页"
+  },
+  "autoSave": {
+    "message": "即时生效，自动保存到本机"
+  },
+  "finishDraft": {
+    "message": "预览中 · 仅为这张纸保存质感"
   }
 }

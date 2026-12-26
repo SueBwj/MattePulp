@@ -36,6 +36,9 @@ test('All Chrome locales render the popup in the browser language', async () => 
     assert.equal(dom.root.documentElement.lang, resolved.replace('_', '-'));
     assert.equal(dom.root.getElementById('texture-label').textContent, messages.texture.message);
     assert.equal(dom.toggleBtn.textContent, messages.enable.message);
+    assert.equal(dom.toggleBtn.getAttribute('aria-checked'), 'false');
+    assert.equal(dom.root.getElementById('tab-scope').textContent, messages.tabScope.message);
+    assert.equal(dom.root.getElementById('auto-save').textContent, messages.autoSave.message);
     for (const button of dom.toneButtons) {
       assert.equal(button.textContent, messages[button.dataset.tone].message);
       assert.equal(button.disabled, true);
@@ -198,6 +201,8 @@ function popupDomHarness() {
   }));
   const byId = new Map([
     ['texture-label', makeFakeElement('span')],
+    ['tab-scope', makeFakeElement('span')],
+    ['auto-save', makeFakeElement('span')],
     ['tones', makeFakeElement('div')],
     ['intensity-label', makeFakeElement('label')],
     ['status-pill', statusPill],

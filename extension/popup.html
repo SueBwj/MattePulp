@@ -3,14 +3,16 @@
 <head>
   <meta charset="utf-8">
   <title>MattePulp</title>
-  <link rel="stylesheet" href="popup.css">
   <link rel="stylesheet" href="finish-editor.css">
+  <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <main class="panel">
     <header class="header">
       <h1 class="brand">MattePulp</h1>
+      <span id="tab-scope"></span>
       <span id="status-pill" class="status-pill" data-state="loading" role="status" aria-live="polite"></span>
+      <button type="button" id="toggle-btn" class="action-btn" data-state="off" role="switch" aria-checked="false" aria-labelledby="tab-scope texture-label"></button>
     </header>
 
     <div id="notice" class="notice" role="alert" hidden>
@@ -19,8 +21,11 @@
     </div>
 
     <section class="section" aria-labelledby="texture-label">
-      <span id="texture-label" class="section-label"></span>
-      <div id="texture-grid" class="texture-grid" role="group" aria-labelledby="texture-label">
+      <div class="slider-header">
+        <span id="texture-label" class="section-label"></span>
+        <span id="auto-save" class="hint"></span>
+      </div>
+      <div id="texture-grid" class="texture-grid" role="group" aria-labelledby="texture-label" aria-describedby="auto-save">
       </div>
     </section>
 
@@ -49,8 +54,7 @@
       <button type="button" data-tone="WarmPaper"></button>
     </div>
 
-    <section id="finish-editor"></section>
-    <button type="button" id="toggle-btn" class="action-btn" data-state="off"></button>
+    <section id="finish-editor" aria-describedby="finish-draft"></section>
   </main>
   <template id="texture-check">
     <svg aria-hidden="true" class="texture-check" width="14" height="14" viewBox="0 0 14 14">
