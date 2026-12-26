@@ -255,6 +255,7 @@ function installChromeProxy(t, impl) {
       local: {
         get: impl.storageGet ?? (async () => ({})),
         set: impl.storageSet ?? (async () => {}),
+        remove: impl.storageRemove ?? (async () => {}),
       },
     },
   }, {
@@ -731,12 +732,12 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
   nextResponse = {
     ok: false, supported: true, errorCode: 'storage-save-failed', rolledBack: true,
     active: false, texture: 'Parchment', intensity: 22,
-    retry: {texture: 'Parchment', intensity: 27, persist: true},
+    retry: {texture: 'Parchment', intensity: 27, persist: true, fields: ['intensity']},
   };
   dom.slider.dispatch('change');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent.at(-1), {
-    type: 'apply', tabId: 99, tone: 'Original', texture: 'Parchment', intensity: 27, persist: true,
+    type: 'apply', tabId: 99, fields: ['intensity'], tone: 'Original', texture: 'Parchment', intensity: 27, persist: true,
   });
   assert.equal(dom.statusPill.textContent, '未开启');
   assert.equal(dom.slider.value, '73');
@@ -1136,7 +1137,196 @@ test('Changing tone keeps the underlying legacy opacity throughout rollback and 
     dom.retryBtn.dispatch('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(dom.toneButtons[2].getAttribute('aria-pressed'), 'true');
-    const expected = {type:'apply', tabId:42, texture:'RicePaper', intensity, tone:'WarmPaper', persist:true};
+    const expected = {type:'apply', tabId:42, fields:['tone'], texture:'RicePaper', intensity, tone:'WarmPaper', persist:true};
     assert.deepEqual(requests, [expected, expected]);
   }
+});
+
+for (const statuses of [['complete'], ['loading'], ['loading', 'complete'], ['complete', 'loading']]) {
+  test(`Manual close during session removal wins over ${statuses.join(' then ')}`, async t => {
+    const {nodes} = documentHarness(t);
+    const tabId = 904;
+    const session = {'active-tab-904': {texture:'Parchment', intensity:20.2}};
+    const removing = Promise.withResolvers(), release = Promise.withResolvers();
+    installChromeProxy(t, {
+      session: {
+        get: async key => ({[key]:session[key]}),
+        remove: async key => { removing.resolve(); await release.promise; delete session[key]; },
+      },
+      executeScript: async ({func, args}) => [{result:await func(...(args ?? []))}],
+    });
+    const {handleMessage} = await import(`./background.js?close=${statuses.join('-')}`);
+    await chromeHooks.updated(tabId, {status:'complete'});
+    assert.equal(nodes.size, 1);
+    const dom = popupDomHarness();
+    let response;
+    const popup = initPopup(dom.root, {
+      i18n, tabs:{query:async () => [{id:tabId}]},
+      runtime:{sendMessage:message => response = handleMessage(message)},
+    });
+    await popup.ready;
+    assert.equal(dom.statusPill.dataset.state, 'on');
+    dom.toggleBtn.dispatch('click');
+    await removing.promise;
+    const navigation = statuses.map(status => chromeHooks.updated(tabId, {status}));
+    release.resolve();
+    const closed = await response;
+    await Promise.all(navigation);
+    await chromeHooks.updated(tabId, {status:'complete'});
+    assert.deepEqual({ui:dom.statusPill.dataset.state, layers:nodes.size, session, ok:closed.ok},
+      {ui:'off', layers:0, session:{}, ok:true});
+  });
+}
+
+for (const mode of ['same worker', 'local write failed', 'worker restart']) {
+  test(`Revoked tab stays off after failed remove and overwrite (${mode})`, async t => {
+    const paper = {texture:'Parchment', intensity:20.2, tone:'WarmPaper'};
+    const session = {'active-tab-905':paper, 'active-tab-906':paper};
+    const local = {...paper, future:42};
+    const drawn = [];
+    let denied = true;
+    installChromeProxy(t, {
+      session: {
+        get: async key => ({[key]:session[key]}),
+        remove: async key => { if (denied) throw Error('remove failed'); delete session[key]; },
+        set: async values => { if (denied) throw Error('overwrite failed'); Object.assign(session, values); },
+      },
+      storageGet: async key => Array.isArray(key) ? {...local} : {[key]:local[key]},
+      storageSet: async values => {
+        if (mode === 'local write failed') throw Error('Local storage unavailable');
+        Object.assign(local, values);
+      },
+      storageRemove: async key => { delete local[key]; },
+      executeScript: async ({func, target:{tabId}}) => {
+        if (func === inspectOverlay) return [{result:{active:false}}];
+        if (denied && tabId === 905) throw Error('Access revoked');
+        drawn.push(tabId);
+        return [{result:{status:'shown'}}];
+      },
+    });
+    let worker = await import(`./background.js?denied=${mode}`);
+    const complete = tabId => chromeHooks.updated(tabId, {status:'complete'});
+    await complete(905);
+    assert.deepEqual(session['active-tab-905'], paper);
+    denied = false;
+    if (mode === 'worker restart') worker = await import('./background.js?restarted');
+    await worker.handleMessage({type:'get-state', tabId:905});
+    await Promise.all([complete(905), complete(906)]);
+    await complete(905);
+    assert.deepEqual(drawn, [906]);
+    const next = {...paper, tone:'LightWarm'};
+    const enabled = await worker.handleMessage({type:'apply', tabId:905, ...next, persist:false});
+    assert.equal(enabled.ok, true);
+    await complete(905);
+    assert.deepEqual(drawn, [906,905,905]);
+    assert.deepEqual(session, {'active-tab-905':next, 'active-tab-906':paper});
+    assert.deepEqual(local, {...paper, future:42});
+  });
+}
+
+test('Failed preference reads allow retry without committing defaults or stale fields', async t => {
+  const stored = {texture:'Parchment', intensity:20.2, tone:'WarmPaper', future:{keep:true}};
+  const writes = [];
+  let fail = true;
+  let applied;
+  installChromeProxy(t, {
+    storageGet: async () => {
+      if (fail) throw Error('Preferences unavailable');
+      return {...stored};
+    },
+    storageSet: async patch => { writes.push(patch); Object.assign(stored, patch); },
+    executeScript: async ({func, args}) => {
+      if (func === inspectOverlay) return [{result:{active:false}}];
+      if (func === closeOverlay) return [{result:{status:'closed'}}];
+      const [texture, , intensity, tone] = args;
+      applied = {texture, intensity, tone};
+      return [{result:{status:'shown'}}];
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const dom = popupDomHarness();
+  const popup = initPopup(dom.root, {
+    i18n, tabs:{query:async () => [{id:907}]},
+    runtime:{sendMessage:handleMessage},
+  });
+  await popup.ready;
+  dom.toneButtons[1].dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.retryBtn.hidden, false);
+  assert.equal(applied, undefined);
+  assert.deepEqual(writes, []);
+  fail = false;
+  dom.retryBtn.dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [{tone:'LightWarm'}]);
+  assert.deepEqual(applied, {texture:'Parchment', intensity:20.2, tone:'LightWarm'});
+  assert.deepEqual(stored, {...applied, future:{keep:true}});
+  assert.equal(dom.notice.hidden, true);
+  assert.equal(popup.state.intensity, 20.2);
+});
+
+test('Overlapping texture and tone edits preserve a concurrent intensity change from another tab', async t => {
+  const stored = {texture:'Parchment', intensity:20.2, tone:'WarmPaper', future:42};
+  const rendering = Promise.withResolvers(), release = Promise.withResolvers();
+  const writes = [];
+  installChromeProxy(t, {
+    storageGet: async () => ({...stored}),
+    storageSet: async patch => { writes.push(patch); Object.assign(stored, patch); },
+    executeScript: async ({func, target, args}) => {
+      if (func === inspectOverlay) return [{result:{active:false}}];
+      if (target.tabId === 908 && args[3] === 'WarmPaper') {
+        rendering.resolve();
+        await release.promise;
+      }
+      return [{result:{status:'shown'}}];
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const dom = popupDomHarness();
+  const requests = [];
+  await initPopup(dom.root, {
+    i18n, tabs:{query:async () => [{id:908}]},
+    runtime:{sendMessage:message => {
+      const response = handleMessage(message);
+      requests.push(response);
+      return response;
+    }},
+  }).ready;
+  dom.textureButtons[0].dispatch('click');
+  await rendering.promise;
+  await handleMessage({type:'apply', tabId:909, ...stored, intensity:18.9, persist:true, fields:['intensity']});
+  dom.toneButtons[1].dispatch('click');
+  const latest = await requests.at(-1);
+  release.resolve();
+  assert.equal((await requests[1]).cancelled, true);
+  assert.equal(latest.intensity, 18.9);
+  assert.deepEqual(writes, [{intensity:18.9}, {texture:'ClassicMatte', tone:'LightWarm'}]);
+  assert.deepEqual(stored, {texture:'ClassicMatte', tone:'LightWarm', intensity:18.9, future:42});
+});
+
+test('An already dispatched navigation render cannot bring paper back after close', async t => {
+  const {nodes} = documentHarness(t);
+  const start = Promise.withResolvers(), deliver = Promise.withResolvers();
+  const tabId = 910;
+  const session = {'active-tab-910':{texture:'Parchment', intensity:20.2}};
+  installChromeProxy(t, {
+    session: {
+      get: async key => ({[key]:session[key]}),
+      remove: async key => { delete session[key]; },
+    },
+    executeScript: async ({func, args}) => {
+      if (func === applyOverlay) { start.resolve(); await deliver.promise; }
+      return [{result:await func(...(args ?? []))}];
+    },
+  });
+  const {handleMessage} = await import('./background.js?late-render');
+  const restoring = chromeHooks.updated(tabId, {status:'complete'});
+  await start.promise;
+  assert.equal((await handleMessage({type:'close', tabId})).ok, true);
+  await chromeHooks.updated(tabId, {status:'loading'});
+  await chromeHooks.updated(tabId, {status:'complete'});
+  deliver.resolve();
+  await restoring;
+  assert.equal(nodes.size, 0);
+  assert.deepEqual(session, {});
 });

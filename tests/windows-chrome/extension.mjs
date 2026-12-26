@@ -717,16 +717,45 @@ async function checkStudioSettings(page) {
 }
 
 async function checkCancellation(extensionId, url, worker) {
-  await evalIn(worker, "chrome.storage.local.set({texture:'ClassicMatte',intensity:20})");
   const {page, id} = await pageFor(url);
   await browser.call('Target.activateTarget', {targetId:id});
-  const popup = await openPopup(extensionId);
+  // Wait for the worker to handle a message before instrumenting its storage API.
+  await closePopup(extensionId, await openPopup(extensionId));
   const {targetInfos} = await browser.call('Target.getTargets');
   const sw = targetInfos.find(t => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
   const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
   const background = expression => browser.call('Runtime.evaluate',
     {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
   try {
+    await background(`(async () => {
+      const local = chrome.storage.local;
+      await local.set({texture:'Parchment', intensity:20.2, tone:'WarmPaper', future:{keep:true}});
+      const get = local.get.bind(local);
+      local.get = keys => {
+        local.get = get;
+        return Promise.reject(Error('Injected preference read failure'));
+      };
+    })()`);
+    const recovery = await openPopup(extensionId);
+    assert.equal((await popupState(recovery)).noticeHidden, false);
+    await evalIn(recovery, `(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = msg => window.lastResponse = send(msg);
+    })()`);
+    await clickInPopup(recovery, '[data-tone=LightWarm]');
+    assert.equal(await evalIn(recovery, 'window.lastResponse.then(response => response.ok)'), true);
+    assert.deepEqual(await readStorage(worker),
+      {texture:'Parchment', intensity:20.2, tone:'LightWarm', future:{keep:true}});
+    assert.equal((await popupState(recovery)).selectedTexture, 'Parchment');
+    await waitOverlayState(page, true);
+    await clickInPopup(recovery, '#toggle-btn');
+    await evalIn(recovery, 'window.lastResponse');
+    await waitOverlayState(page, false);
+    await closePopup(extensionId, recovery);
+    await background("chrome.storage.local.remove(['tone','future'])");
+    await background("chrome.storage.local.set({texture:'ClassicMatte',intensity:20})");
+    console.log('Tone-only edit recovered Parchment at 20.2 after a failed preference read.');
+    const popup = await openPopup(extensionId);
     await background(`(() => {
       const execute = chrome.scripting.executeScript.bind(chrome.scripting);
       const ready = Promise.withResolvers(), release = Promise.withResolvers();
@@ -765,13 +794,26 @@ async function checkCancellation(extensionId, url, worker) {
     await waitOverlayState(page, true);
     await background(`(() => {
       const remove = chrome.storage.session.remove.bind(chrome.storage.session);
-      chrome.storage.session.remove = () => {
+      const pending = Promise.withResolvers();
+      globalThis.removing = pending.promise;
+      chrome.storage.session.remove = async key => {
         chrome.storage.session.remove = remove;
-        return Promise.reject(Error('Injected remove failure'));
+        await new Promise(resolve => {
+          const listener = (tabId, change) => {
+            if (key !== 'active-tab-' + tabId || change.status !== 'complete') return;
+            chrome.tabs.onUpdated.removeListener(listener);
+            resolve();
+          };
+          chrome.tabs.onUpdated.addListener(listener);
+          pending.resolve();
+        });
+        throw Error('Injected remove failure');
       };
     })()`);
     await clickInPopup(popup, '#toggle-btn');
-    assert.equal(await evalIn(popup, 'window.closeResult.then(response => response.ok)'), true);
+    await within(background('removing'), 'Session removal started');
+    await page.call('Page.reload');
+    assert.equal(await within(evalIn(popup, 'window.closeResult.then(response => response.ok)'), 'Close during navigation'), true);
     assert.equal(await evalIn(worker, 'chrome.storage.session.get(null).then(data => Object.values(data).some(Boolean))'), false);
     await waitOverlayState(page, false);
     await closePopup(extensionId, popup);
@@ -779,10 +821,45 @@ async function checkCancellation(extensionId, url, worker) {
     await page.call('Page.reload');
     await within(loaded, 'Reload after close');
     assert.equal(await evalIn(page, overlay), false);
-    await evalIn(worker, "chrome.storage.local.remove(['texture', 'intensity', 'tone'])");
-    console.log('Delayed preview cancelled and failed session removal survived reload.');
-  } finally {
+    console.log('Manual close won over reload during failed session removal.');
+
+    const enabled = await openPopup(extensionId);
+    await clickInPopup(enabled, '#toggle-btn');
+    await status(worker, 'shown');
+    await closePopup(extensionId, enabled);
+    const tabId = await background(`(async () => {
+      const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+      chrome.scripting.executeScript = async () => { throw Error('Injected access denial'); };
+      chrome.storage.session.remove = chrome.storage.session.set = async () => { throw Error('Session read only'); };
+      return tab.id;
+    })()`);
+    await page.call('Page.reload');
+    assert.equal((await status(worker, 'blocked')).badge, '!');
+    assert.ok(await background(`chrome.storage.session.get('active-tab-${tabId}').then(s => s['active-tab-${tabId}'])`));
     await browser.call('Target.detachFromTarget', {sessionId});
+    await browser.call('Target.closeTarget', {targetId:sw.targetId});
+    await waitForWorker(extensionId, workers => !workers.some(w => w.targetId === sw.targetId), 'Stop denied worker');
+
+    // Re-grant access with the toolbar. Opening the popup alone must not revoke the block.
+    await closePopup(extensionId, await openPopup(extensionId));
+    const reloaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(reloaded, 'Reload with stale session after worker restart');
+    const manual = await openPopup(extensionId);
+    assert.equal((await popupState(manual)).statusState, 'off');
+    assert.equal(await evalIn(page, overlay), false);
+    await clickInPopup(manual, '#toggle-btn');
+    await status(worker, 'shown');
+    await closePopup(extensionId, manual);
+    const restored = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(restored, 'Reload after manual enable');
+    await waitOverlayState(page, true);
+    assert.deepEqual(await readStorage(worker), {texture:'ClassicMatte', intensity:20, tone:'LightWarm'});
+    await evalIn(worker, "chrome.storage.local.remove(['texture', 'intensity', 'tone'])");
+    console.log('Stale session blocked after worker restart until manual enable.');
+  } finally {
+    await browser.call('Target.detachFromTarget', {sessionId}).catch(() => {});
     page.close();
     await browser.call('Target.closeTarget', {targetId:id});
   }
@@ -1078,8 +1155,9 @@ try {
   assert.equal(new Set(textureHashes).size, 8, 'All eight textures must render distinct pixels');
 
   await dragSlider(popup, 1);
+  await waitPopupCondition(popup, "chrome.storage.local.get('intensity').then(s => s.intensity === 30)", 'Commit Mulberry intensity');
   for (const [i, tone] of ['Original', 'LightWarm', 'WarmPaper'].entries()) {
-    if (i) await clickInPopup(popup, `[data-tone="${tone}"]`);
+    await clickInPopup(popup, `[data-tone="${tone}"]`);
     await waitPopupCondition(popup, `(async () => {
       const prefs = await chrome.storage.local.get(null);
       return prefs.tone === '${tone}' && prefs.intensity === 30;

@@ -187,8 +187,8 @@ export function initPopup(root = document, api = chrome) {
       state.retry = null;
       return;
     }
-    if (response.errorCode === 'storage-save-failed') {
-      state.noticeMessage = message('saveFailed');
+    if (response.errorCode === 'storage-save-failed' || response.errorCode === 'storage-load-failed') {
+      state.noticeMessage = message(response.errorCode === 'storage-save-failed' ? 'saveFailed' : 'loadFailed');
       state.retry = response.retry ?? null;
       return;
     }
@@ -205,7 +205,11 @@ export function initPopup(root = document, api = chrome) {
     }
   }
 
-  async function commitApply(texture, intensity, persist, tone = state.tone) {
+  // A later edit may cancel an in-flight render. Carry only the user's unconfirmed edits forward.
+  const pendingFields = new Set();
+  async function commitApply(texture, intensity, edits = [], tone = state.tone) {
+    for (const key of edits) pendingFields.add(key);
+    const fields = pendingFields.size ? [...pendingFields] : undefined;
     const seq = ++uiSeq;
     state.texture = texture;
     state.tone = tone;
@@ -215,8 +219,9 @@ export function initPopup(root = document, api = chrome) {
     state.retry = null;
     render();
 
-    const response = await send({type: 'apply', texture, intensity, persist, tone});
+    const response = await send({type: 'apply', texture, intensity, tone, fields, persist: Boolean(fields)});
     if (seq !== uiSeq || response?.cancelled) return;
+    pendingFields.clear();
     applyServerState(response ?? {});
     if (response?.ok) {
       state.noticeMessage = '';
@@ -252,7 +257,7 @@ export function initPopup(root = document, api = chrome) {
       const texture = button.dataset.texture;
       if (!isValidTextureId(texture)) return;
       const changed = texture !== state.texture;
-      void commitApply(texture, state.intensity, true);
+      void commitApply(texture, state.intensity, ['texture']);
       if (changed && reducedMotion && !reducedMotion.matches) {
         animateSelection(button);
       }
@@ -262,7 +267,7 @@ export function initPopup(root = document, api = chrome) {
   for (const button of toneButtons) {
     button.addEventListener('click', () => {
       if (!state.ready || !state.supported) return;
-      void commitApply(state.texture, state.intensity, true, button.dataset.tone);
+      void commitApply(state.texture, state.intensity, ['tone'], button.dataset.tone);
     });
   }
 
@@ -288,7 +293,7 @@ export function initPopup(root = document, api = chrome) {
     dragPreviewed = false;
     const value = sliderIntensity(slider);
     if (!isValidIntensity(value)) return;
-    void commitApply(state.texture, value, true);
+    void commitApply(state.texture, value, ['intensity']);
   });
 
   slider.addEventListener('pointerup', () => {
@@ -303,7 +308,7 @@ export function initPopup(root = document, api = chrome) {
       const current = sliderIntensity(slider);
       if (!wasPreviewed || !isValidIntensity(current) || Number(slider.value) !== startValue) return;
       if (!startActive) {
-        void commitApply(state.texture, dragStartValue, true);
+        void commitApply(state.texture, dragStartValue, ['intensity']);
       } else {
         void cancelPreview();
       }
@@ -332,10 +337,11 @@ export function initPopup(root = document, api = chrome) {
   toggleBtn.addEventListener('click', () => {
     if (!state.ready || !state.supported) return;
     if (!state.active) {
-      void commitApply(state.texture, state.intensity, false);
+      void commitApply(state.texture, state.intensity);
       return;
     }
     const seq = ++uiSeq;
+    pendingFields.clear();
     state.active = false;
     state.noticeMessage = '';
     state.retry = null;
@@ -351,8 +357,8 @@ export function initPopup(root = document, api = chrome) {
 
   retryBtn.addEventListener('click', () => {
     if (!state.ready || !state.supported || !state.retry) return;
-    const {texture, intensity, persist} = state.retry;
-    void commitApply(texture, intensity, Boolean(persist), state.retry.tone);
+    const {texture, intensity, fields, tone} = state.retry;
+    void commitApply(texture, intensity, fields, tone);
   });
 
   render();
