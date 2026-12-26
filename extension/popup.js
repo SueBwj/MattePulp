@@ -5,6 +5,7 @@ import {
   TEXTURES,
   isValidIntensity,
   isValidTextureId,
+  isValidTone,
 } from './textures.js';
 
 // Match PaperButton's sin² lift over the first 78% of the selection.
@@ -88,6 +89,9 @@ export function initPopup(root = document, api = chrome) {
       return button;
     }));
   }
+  root.getElementById('tones').setAttribute('aria-label', message('tone'));
+  const toneButtons = Array.from(root.querySelectorAll('[data-tone]'));
+  for (const button of toneButtons) button.textContent = message(button.dataset.tone);
   const textureButtons = Array.from(root.querySelectorAll('.texture-card'));
   const slider = root.getElementById('intensity-slider');
   const intensityValue = root.getElementById('intensity-value');
@@ -99,6 +103,7 @@ export function initPopup(root = document, api = chrome) {
     supported: false,
     active: false,
     texture: DEFAULT_TEXTURE,
+    tone: 'Original',
     intensity: DEFAULT_INTENSITY,
     retry: null,
     noticeMessage: '',
@@ -139,6 +144,10 @@ export function initPopup(root = document, api = chrome) {
       button.setAttribute('aria-pressed', String(button.dataset.texture === state.texture));
     }
 
+    for (const button of toneButtons) {
+      button.disabled = disabled;
+      button.setAttribute('aria-pressed', String(button.dataset.tone === state.tone));
+    }
     slider.disabled = disabled;
     const percent = Math.round(state.intensity * 100 / MAX_INTENSITY);
     slider.value = String(percent);
@@ -166,6 +175,7 @@ export function initPopup(root = document, api = chrome) {
     if (typeof response.supported === 'boolean') state.supported = response.supported;
     if (typeof response.active === 'boolean') state.active = response.active;
     if (isValidTextureId(response.texture)) state.texture = response.texture;
+    if (isValidTone(response.tone)) state.tone = response.tone;
     if (isValidIntensity(response.intensity)) state.intensity = response.intensity;
   }
 
@@ -195,16 +205,17 @@ export function initPopup(root = document, api = chrome) {
     }
   }
 
-  async function commitApply(texture, intensity, persist) {
+  async function commitApply(texture, intensity, persist, tone = state.tone) {
     const seq = ++uiSeq;
     state.texture = texture;
+    state.tone = tone;
     state.intensity = intensity;
     state.active = true;
     state.noticeMessage = '';
     state.retry = null;
     render();
 
-    const response = await send({type: 'apply', texture, intensity, persist});
+    const response = await send({type: 'apply', texture, intensity, persist, tone});
     if (seq !== uiSeq || response?.cancelled) return;
     applyServerState(response ?? {});
     if (response?.ok) {
@@ -224,7 +235,7 @@ export function initPopup(root = document, api = chrome) {
     state.retry = null;
     render();
 
-    const response = await send({type: 'preview-intensity', texture: state.texture, intensity});
+    const response = await send({type: 'preview-intensity', texture: state.texture, intensity, tone: state.tone});
     if (seq !== uiSeq || response?.cancelled) return;
     if (response?.ok) {
       applyServerState(response);
@@ -248,10 +259,17 @@ export function initPopup(root = document, api = chrome) {
     });
   }
 
+  for (const button of toneButtons) {
+    button.addEventListener('click', () => {
+      if (!state.ready || !state.supported) return;
+      void commitApply(state.texture, state.intensity, true, button.dataset.tone);
+    });
+  }
+
   slider.addEventListener('pointerdown', () => {
     if (!state.ready || !state.supported) return;
     pointerDragging = true;
-    dragStartValue = sliderIntensity(slider);
+    dragStartValue = state.intensity;
     dragStartActive = state.active;
     dragPreviewed = false;
   });
@@ -276,37 +294,39 @@ export function initPopup(root = document, api = chrome) {
   slider.addEventListener('pointerup', () => {
     if (!pointerDragging) return;
     const wasPreviewed = dragPreviewed;
-    const startValue = dragStartValue;
+    const startValue = Math.round(dragStartValue * 100 / MAX_INTENSITY);
     const startActive = dragStartActive;
     queueMicrotask(() => {
       if (!pointerDragging) return;
       pointerDragging = false;
       dragPreviewed = false;
       const current = sliderIntensity(slider);
-      if (!wasPreviewed || !isValidIntensity(current) || current !== startValue) return;
+      if (!wasPreviewed || !isValidIntensity(current) || Number(slider.value) !== startValue) return;
       if (!startActive) {
-        void commitApply(state.texture, current, true);
+        void commitApply(state.texture, dragStartValue, true);
       } else {
-        void send({type: 'cancel-preview'}).then(response => {
-          if (response?.ok && typeof response.active === 'boolean') {
-            applyServerState(response);
-            render();
-          }
-        });
+        void cancelPreview();
       }
     });
   });
 
+  async function cancelPreview() {
+    const seq = ++uiSeq;
+    state.active = dragStartActive;
+    state.intensity = dragStartValue;
+    render();
+    const response = await send({type: 'cancel-preview'});
+    if (seq !== uiSeq || response?.cancelled) return;
+    applyServerState(response ?? {});
+    if (!response?.ok) applyErrorNotice(response ?? {});
+    render();
+  }
+
   slider.addEventListener('pointercancel', () => {
     if (!pointerDragging) return;
     pointerDragging = false;
+    if (dragPreviewed) void cancelPreview();
     dragPreviewed = false;
-    const seq = ++uiSeq;
-    void send({type: 'cancel-preview'}).then(response => {
-      if (seq !== uiSeq || !response?.ok) return;
-      applyServerState(response);
-      render();
-    });
   });
 
   toggleBtn.addEventListener('click', () => {
@@ -332,7 +352,7 @@ export function initPopup(root = document, api = chrome) {
   retryBtn.addEventListener('click', () => {
     if (!state.ready || !state.supported || !state.retry) return;
     const {texture, intensity, persist} = state.retry;
-    void commitApply(texture, intensity, Boolean(persist));
+    void commitApply(texture, intensity, Boolean(persist), state.retry.tone);
   });
 
   render();

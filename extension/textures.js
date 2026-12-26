@@ -38,9 +38,14 @@ export function normalizeIntensity(value) {
   return isValidIntensity(value) ? value : DEFAULT_INTENSITY;
 }
 
+export function isValidTone(value) {
+  return value === 'Original' || value === 'LightWarm' || value === 'WarmPaper';
+}
+
 export function normalizePreferences(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   return {
+    tone: isValidTone(source.tone) ? source.tone : 'Original',
     texture: normalizeTextureId(source.texture),
     intensity: normalizeIntensity(source.intensity),
   };

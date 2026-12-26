@@ -76,5 +76,17 @@
   },
   "Mulberry": {
     "message": "桑皮纸"
+  },
+  "tone": {
+    "message": "色调"
+  },
+  "Original": {
+    "message": "原色"
+  },
+  "LightWarm": {
+    "message": "浅暖"
+  },
+  "WarmPaper": {
+    "message": "暖纸"
   }
 }

@@ -2,6 +2,7 @@ import {
   TEXTURE_BY_ID,
   isValidIntensity,
   isValidTextureId,
+  isValidTone,
   normalizePreferences,
 } from './textures.js';
 import {
@@ -18,6 +19,7 @@ const TITLE_UNAVAILABLE = chrome.i18n.getMessage('blocked');
 
 let nextAction = 0;
 const latest = new Map();
+const previews = new Map();
 const baselines = new Map();
 const renderedTexture = new Map();
 const sessionWrites = new Map();
@@ -31,7 +33,8 @@ function writeSession(tabId, value) {
   const previous = sessionWrites.get(tabId) ?? Promise.resolve();
   const write = previous.catch(() => {}).then(() => value
     ? chrome.storage.session.set({[key]: value})
-    : chrome.storage.session.remove(key));
+    // If removal fails, overwrite the stale restore record in the same write queue.
+    : chrome.storage.session.remove(key).catch(() => chrome.storage.session.set({[key]: null})));
   sessionWrites.set(tabId, write);
   return write.finally(() => {
     if (sessionWrites.get(tabId) === write) sessionWrites.delete(tabId);
@@ -58,7 +61,7 @@ async function setActionIndicator(tabId, badge, title, token) {
 
 async function readPreferences() {
   try {
-    const stored = await chrome.storage.local.get(['texture', 'intensity']);
+    const stored = await chrome.storage.local.get(['texture', 'intensity', 'tone']);
     return {prefs: normalizePreferences(stored), loadFailed: false};
   } catch {
     return {prefs: normalizePreferences(null), loadFailed: true};
@@ -75,21 +78,22 @@ async function runInTopFrame(tabId, func, args) {
 async function inspectTab(tabId) {
   const result = await runInTopFrame(tabId, inspectOverlay);
   if (result?.active && isValidTextureId(result.textureId) && isValidIntensity(result.intensity)) {
-    return {active: true, texture: result.textureId, intensity: result.intensity};
+    return {active: true, ...normalizePreferences({...result, texture: result.textureId})};
   }
   return {active: false};
 }
 
-async function renderToTab(tabId, texture, intensity, tryFastPath) {
+async function renderToTab(tabId, {texture, intensity, tone = 'Original'}, tryFastPath, token) {
   if (tryFastPath) {
-    const fast = await runInTopFrame(tabId, setOverlayIntensity, [texture, intensity]);
+    const fast = await runInTopFrame(tabId, setOverlayIntensity, [texture, intensity, tone]);
+    if (token !== undefined && latest.get(tabId) !== token) return {status: 'cancelled'};
     if (fast?.status === 'shown') {
       renderedTexture.set(tabId, texture);
       return fast;
     }
   }
   const entry = TEXTURE_BY_ID.get(texture);
-  const applied = await runInTopFrame(tabId, applyOverlay, [texture, entry.png, intensity]);
+  const applied = await runInTopFrame(tabId, applyOverlay, [texture, entry.png, intensity, tone]);
   if (applied?.status === 'shown') renderedTexture.set(tabId, texture);
   return applied;
 }
@@ -97,13 +101,24 @@ async function renderToTab(tabId, texture, intensity, tryFastPath) {
 async function restoreBaseline(tabId, baseline) {
   if (baseline?.active && isValidTextureId(baseline.texture) && isValidIntensity(baseline.intensity)) {
     const tryFast = renderedTexture.get(tabId) === baseline.texture;
-    await renderToTab(tabId, baseline.texture, baseline.intensity, tryFast);
+    await renderToTab(tabId, baseline, tryFast);
     await setActionIndicator(tabId, '', TITLE_SHOWN);
     return;
   }
   await runInTopFrame(tabId, closeOverlay);
   renderedTexture.delete(tabId);
   await setActionIndicator(tabId, '', TITLE_DEFAULT);
+}
+
+function appearance(prefs, current = prefs) {
+  return {
+    texture: current.texture,
+    intensity: current.intensity,
+    tone: current.tone,
+    savedTexture: prefs.texture,
+    savedIntensity: prefs.intensity,
+    savedTone: prefs.tone,
+  };
 }
 
 async function handleGetState(tabId) {
@@ -117,10 +132,7 @@ async function handleGetState(tabId) {
         ok: true,
         supported: true,
         active: true,
-        texture: live.texture,
-        intensity: live.intensity,
-        savedTexture: prefs.texture,
-        savedIntensity: prefs.intensity,
+        ...appearance(prefs, live),
         storageLoadFailed: loadFailed,
       };
     }
@@ -130,10 +142,7 @@ async function handleGetState(tabId) {
       ok: true,
       supported: true,
       active: false,
-      texture: prefs.texture,
-      intensity: prefs.intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs),
       storageLoadFailed: loadFailed,
     };
   } catch {
@@ -142,21 +151,16 @@ async function handleGetState(tabId) {
       ok: true,
       supported: false,
       active: false,
-      texture: prefs.texture,
-      intensity: prefs.intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs),
       storageLoadFailed: loadFailed,
     };
   }
 }
 
-async function handlePreview(tabId, texture, intensity) {
-  if (!isValidTextureId(texture) || !isValidIntensity(intensity)) {
-    return {ok: false, errorCode: 'invalid-input'};
-  }
+async function handlePreview(tabId, paper) {
   const token = ++nextAction;
   latest.set(tabId, token);
+  previews.set(tabId, token);
   try {
     if (!baselines.has(tabId)) {
       const baseline = await inspectTab(tabId);
@@ -165,26 +169,24 @@ async function handlePreview(tabId, texture, intensity) {
       if (baseline.active) renderedTexture.set(tabId, baseline.texture);
       else renderedTexture.delete(tabId);
     }
-    const tryFast = renderedTexture.get(tabId) === texture;
-    const result = await renderToTab(tabId, texture, intensity, tryFast);
+    const tryFast = renderedTexture.get(tabId) === paper.texture;
+    const result = await renderToTab(tabId, paper, tryFast, token);
     if (latest.get(tabId) !== token || result?.status === 'cancelled') {
       return {ok: false, cancelled: true};
     }
     if (result?.status !== 'shown') throw new Error('Paper unavailable');
-    await setActionIndicator(tabId, '', TITLE_SHOWN);
-    return {ok: true, supported: true, active: true, texture, intensity};
+    if (!await setActionIndicator(tabId, '', TITLE_SHOWN, token)) return {ok: false, cancelled: true};
+    return {ok: true, supported: true, active: true, ...paper};
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     return await handleApplyFailure(tabId, token);
   } finally {
+    if (previews.get(tabId) === token) previews.delete(tabId);
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
 }
 
-async function handleApply(tabId, texture, intensity, persist) {
-  if (!isValidTextureId(texture) || !isValidIntensity(intensity)) {
-    return {ok: false, errorCode: 'invalid-input'};
-  }
+async function handleApply(tabId, paper, persist) {
   const token = ++nextAction;
   latest.set(tabId, token);
   try {
@@ -196,15 +198,15 @@ async function handleApply(tabId, texture, intensity, persist) {
       if (baseline.active) renderedTexture.set(tabId, baseline.texture);
       else renderedTexture.delete(tabId);
     }
-    const tryFast = renderedTexture.get(tabId) === texture;
-    const result = await renderToTab(tabId, texture, intensity, tryFast);
+    const tryFast = renderedTexture.get(tabId) === paper.texture;
+    const result = await renderToTab(tabId, paper, tryFast, token);
     if (latest.get(tabId) !== token || result?.status === 'cancelled') {
       return {ok: false, cancelled: true};
     }
     if (result?.status !== 'shown') throw new Error('Paper unavailable');
     if (persist) {
       try {
-        await chrome.storage.local.set({texture, intensity});
+        await chrome.storage.local.set(paper);
       } catch {
         if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
         baselines.delete(tabId);
@@ -221,32 +223,26 @@ async function handleApply(tabId, texture, intensity, persist) {
           errorCode: 'storage-save-failed',
           rolledBack: rollbackSucceeded,
           active: baseline.active,
-          texture: baseline.active ? baseline.texture : prefs.texture,
-          intensity: baseline.active ? baseline.intensity : prefs.intensity,
-          savedTexture: prefs.texture,
-          savedIntensity: prefs.intensity,
-          retry: {texture, intensity, persist: true},
+          ...appearance(prefs, baseline.active ? baseline : prefs),
+          retry: {...paper, persist: true},
         };
       }
       if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     }
-    await writeSession(tabId, {texture, intensity});
+    await writeSession(tabId, paper);
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     baselines.delete(tabId);
     await setActionIndicator(tabId, '', TITLE_SHOWN);
-    const {prefs} = persist ? {prefs: {texture, intensity}} : await readPreferences();
+    const {prefs} = persist ? {prefs: paper} : await readPreferences();
     return {
       ok: true,
       supported: true,
       active: true,
-      texture,
-      intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs, paper),
     };
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
-    return await handleApplyFailure(tabId, token, {texture, intensity, persist: Boolean(persist)});
+    return await handleApplyFailure(tabId, token, {...paper, persist: Boolean(persist)});
   } finally {
     if (latest.get(tabId) === token) latest.delete(tabId);
   }
@@ -266,10 +262,7 @@ async function handleApplyFailure(tabId, token, retry) {
         supported: true,
         errorCode: 'apply-failed',
         active: true,
-        texture: live.texture,
-        intensity: live.intensity,
-        savedTexture: prefs.texture,
-        savedIntensity: prefs.intensity,
+        ...appearance(prefs, live),
         retry,
       };
     }
@@ -279,10 +272,7 @@ async function handleApplyFailure(tabId, token, retry) {
       supported: true,
       errorCode: 'apply-failed',
       active: false,
-      texture: prefs.texture,
-      intensity: prefs.intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs),
       retry,
     };
   } catch {
@@ -293,17 +283,18 @@ async function handleApplyFailure(tabId, token, retry) {
       supported: false,
       errorCode: 'page-unavailable',
       active: false,
-      texture: prefs.texture,
-      intensity: prefs.intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs),
     };
   }
 }
 
 async function handleCancelPreview(tabId) {
   const baseline = baselines.get(tabId);
-  if (!baseline) return {ok: true, cancelled: false};
+  if (!baseline) {
+    // The first preview may still be waiting for inspectTab. Leave newer actions alone.
+    if (previews.has(tabId) && previews.get(tabId) === latest.get(tabId)) latest.delete(tabId);
+    return {ok: true, cancelled: false};
+  }
   const token = ++nextAction;
   latest.set(tabId, token);
   baselines.delete(tabId);
@@ -315,10 +306,7 @@ async function handleCancelPreview(tabId) {
       ok: true,
       supported: true,
       active: baseline.active,
-      texture: baseline.active ? baseline.texture : prefs.texture,
-      intensity: baseline.active ? baseline.intensity : prefs.intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs, baseline.active ? baseline : prefs),
     };
   } catch {
     return {ok: false, errorCode: 'cancel-failed'};
@@ -335,8 +323,12 @@ async function handleClose(tabId) {
   try {
     const cleared = await writeSession(tabId, null).then(() => true, () => false);
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
+    if (!cleared) {
+      // Keep the live state consistent with storage and let the user try closing again.
+      const live = await handleGetState(tabId);
+      return {...live, ok: false, errorCode: 'apply-failed'};
+    }
     await runInTopFrame(tabId, closeOverlay);
-    if (!cleared) throw new Error('Unable to clear session state');
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
     await setActionIndicator(tabId, '', TITLE_CLOSED);
     const {prefs} = await readPreferences();
@@ -344,10 +336,7 @@ async function handleClose(tabId) {
       ok: true,
       supported: true,
       active: false,
-      texture: prefs.texture,
-      intensity: prefs.intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs),
     };
   } catch {
     if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
@@ -358,10 +347,7 @@ async function handleClose(tabId) {
       supported: false,
       errorCode: 'page-unavailable',
       active: false,
-      texture: prefs.texture,
-      intensity: prefs.intensity,
-      savedTexture: prefs.texture,
-      savedIntensity: prefs.intensity,
+      ...appearance(prefs),
     };
   } finally {
     if (latest.get(tabId) === token) latest.delete(tabId);
@@ -375,9 +361,16 @@ export async function handleMessage(message) {
     case 'get-state':
       return handleGetState(tabId);
     case 'preview-intensity':
-      return handlePreview(tabId, message.texture, message.intensity);
-    case 'apply':
-      return handleApply(tabId, message.texture, message.intensity, Boolean(message.persist));
+    case 'apply': {
+      const {texture, intensity, tone = 'Original'} = message;
+      if (!isValidTextureId(texture) || !isValidIntensity(intensity) || !isValidTone(tone)) {
+        return {ok: false, errorCode: 'invalid-input'};
+      }
+      const paper = {texture, intensity, tone};
+      return message.type === 'apply'
+        ? handleApply(tabId, paper, Boolean(message.persist))
+        : handlePreview(tabId, paper);
+    }
     case 'cancel-preview':
       return handleCancelPreview(tabId);
     case 'close':
@@ -397,7 +390,7 @@ async function restoreAfterNavigation(tabId) {
       await writeSession(tabId, null);
       return;
     }
-    const result = await renderToTab(tabId, saved.texture, saved.intensity, false);
+    const result = await renderToTab(tabId, normalizePreferences(saved), false);
     if (latest.get(tabId) !== token) return;
     if (result?.status !== 'shown') throw new Error('Paper unavailable');
     await setActionIndicator(tabId, '', TITLE_SHOWN, token);

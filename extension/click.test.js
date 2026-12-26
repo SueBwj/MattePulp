@@ -36,6 +36,10 @@ test('All Chrome locales render the popup in the browser language', async () => 
     assert.equal(dom.root.documentElement.lang, resolved.replace('_', '-'));
     assert.equal(dom.root.getElementById('texture-label').textContent, messages.texture.message);
     assert.equal(dom.toggleBtn.textContent, messages.enable.message);
+    for (const button of dom.toneButtons) {
+      assert.equal(button.textContent, messages[button.dataset.tone].message);
+      assert.equal(button.disabled, true);
+    }
     assert.equal(dom.noticeText.textContent, messages.blocked.message);
     assert.deepEqual(Object.keys(messages).sort(), Object.keys(chinese).sort());
     for (const key of [...Object.keys(messages), ...TEXTURES.map(item => item.id)]) {
@@ -185,12 +189,15 @@ function popupDomHarness() {
   const slider = makeFakeElement('input', {id: 'intensity-slider', value: '50'});
   const intensityValue = makeFakeElement('output', {id: 'intensity-value', textContent: '50%'});
   const toggleBtn = makeFakeElement('button', {id: 'toggle-btn', dataset: {state: 'off'}, textContent: '开启纸层'});
+  const toneButtons = ['Original', 'LightWarm', 'WarmPaper'].map(tone =>
+    makeFakeElement('button', {dataset: {tone}}));
   const textureButtons = TEXTURES.map(item => makeFakeElement('button', {
     dataset: {texture: item.id},
     attrs: {'aria-pressed': 'false'},
   }));
   const byId = new Map([
     ['texture-label', makeFakeElement('span')],
+    ['tones', makeFakeElement('div')],
     ['intensity-label', makeFakeElement('label')],
     ['status-pill', statusPill],
     ['notice', notice],
@@ -203,10 +210,13 @@ function popupDomHarness() {
   const root = {
     documentElement: {},
     getElementById: id => byId.get(id) ?? null,
-    querySelectorAll: selector => (selector === '.texture-card' ? textureButtons : []),
+    querySelectorAll: selector => {
+      if (selector === '[data-tone]') return toneButtons;
+      return selector === '.texture-card' ? textureButtons : [];
+    },
     querySelector: () => null,
   };
-  return {root, statusPill, notice, noticeText, retryBtn, slider, intensityValue, toggleBtn, textureButtons};
+  return {root, statusPill, notice, noticeText, retryBtn, slider, intensityValue, toggleBtn, textureButtons, toneButtons};
 }
 
 let backgroundModulePromise;
@@ -272,12 +282,12 @@ test('Navigation persistence: inspect, apply, close, and same-document navigatio
   assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
     status: 'shown', textureId: 'ClassicMatte', intensity: 15,
   });
-  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 15});
+  assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 15});
   assert.equal(nodes.size, 1);
 
   listeners.get('nav:currententrychange')?.({navigationType: 'push'});
   assert.equal(nodes.size, 1);
-  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 15});
+  assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 15});
 
   assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 20), {
     status: 'shown', textureId: 'ClassicMatte', intensity: 20,
@@ -438,14 +448,14 @@ test('Approved texture switching: four textures replace the layer and a failure 
   const failure = t.mock.method(globalThis, 'createImageBitmap', () => Promise.reject(Error('decode failed')));
   await assert.rejects(applyOverlay('Parchment', parchmentPng, 18), /decode failed/);
   assert.deepEqual([...nodes], [classic]);
-  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 18});
+  assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 18});
   failure.mock.restore();
 
   for (const [id, png] of [['WhisperWeave', weavePng], ['Parchment', parchmentPng], ['VellumMist', vellumPng]]) {
     assert.deepEqual(await applyOverlay(id, png, 22), {status: 'shown', textureId: id, intensity: 22});
     assert.equal(nodes.size, 1);
     assert.notEqual([...nodes][0], classic);
-    assert.deepEqual(inspectOverlay(), {active: true, textureId: id, intensity: 22});
+    assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: id, intensity: 22});
   }
   assert.deepEqual(closeOverlay(), {status: 'closed'});
   assert.equal(nodes.size, 0);
@@ -482,19 +492,19 @@ test('Approved replacement: a queued old resize cannot remove the current paper'
 
 test('Approved local preferences: whitelist sanitizes invalid values field by field', () => {
   assert.deepEqual(normalizePreferences(undefined), {
-    texture: DEFAULT_TEXTURE, intensity: DEFAULT_INTENSITY,
+    tone: 'Original', texture: DEFAULT_TEXTURE, intensity: DEFAULT_INTENSITY,
   });
-  assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 24}), {
-    texture: 'Parchment', intensity: 24,
+  assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 24, tone:'LightWarm'}), {
+    tone: 'LightWarm', texture: 'Parchment', intensity: 24,
   });
   assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 99}), {
-    texture: 'Parchment', intensity: DEFAULT_INTENSITY,
+    tone: 'Original', texture: 'Parchment', intensity: DEFAULT_INTENSITY,
   });
-  assert.deepEqual(normalizePreferences({texture: 'Unknown', intensity: 27}), {
-    texture: DEFAULT_TEXTURE, intensity: 27,
+  assert.deepEqual(normalizePreferences({texture: 'Unknown', intensity: 27, tone:'toString'}), {
+    tone: 'Original', texture: DEFAULT_TEXTURE, intensity: 27,
   });
   assert.deepEqual(normalizePreferences({texture: 'ClassicMatte', intensity: 20.55}), {
-    texture: 'ClassicMatte', intensity: DEFAULT_INTENSITY,
+    tone: 'Original', texture: 'ClassicMatte', intensity: DEFAULT_INTENSITY,
   });
 });
 
@@ -510,7 +520,7 @@ test('Approved background coordinator: preview avoids storage writes, fast-paths
     setBadgeText: async value => badges.push(value),
     setTitle: async () => {},
     storageGet: async keys => {
-      assert.deepEqual(keys, ['texture', 'intensity']);
+      assert.deepEqual(keys, ['texture', 'intensity', 'tone']);
       return {...storage};
     },
     storageSet: async value => {
@@ -569,7 +579,7 @@ test('Approved background coordinator: preview avoids storage writes, fast-paths
   assert.equal(failedCommit.rolledBack, true);
   assert.equal(failedCommit.intensity, 15);
   assert.deepEqual(pageState, {active: true, textureId: 'ClassicMatte', intensity: 15});
-  assert.deepEqual(failedCommit.retry, {texture: 'ClassicMatte', intensity: 26, persist: true});
+  assert.deepEqual(failedCommit.retry, {tone: 'Original', texture: 'ClassicMatte', intensity: 26, persist: true});
 
   await handleMessage({type: 'close', tabId: 42});
   assert.equal(pageState.active, false);
@@ -583,7 +593,7 @@ test('Approved background coordinator: preview avoids storage writes, fast-paths
   const retried = await handleMessage({type: 'apply', tabId: 42, ...failedFromOff.retry});
   assert.equal(retried.ok, true);
   assert.equal(retried.active, true);
-  assert.deepEqual(storage, {texture: 'Parchment', intensity: 24});
+  assert.deepEqual(storage, {tone: 'Original', texture: 'Parchment', intensity: 24});
   assert.deepEqual(pageState, {active: true, textureId: 'Parchment', intensity: 24});
   assert.equal(badges.at(-1).text, '');
 });
@@ -620,7 +630,7 @@ test('Approved background coordinator: rapid overlapping actions cancel stale op
   assert.deepEqual(await first, {ok: false, cancelled: true});
   const secondResult = await second;
   assert.equal(secondResult.ok, true);
-  assert.deepEqual(storage, {texture: 'VellumMist', intensity: 28});
+  assert.deepEqual(storage, {tone: 'Original', texture: 'VellumMist', intensity: 28});
 
   rejectAll = true;
   const restricted = await handleMessage({type: 'get-state', tabId: 88});
@@ -715,7 +725,7 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
   dom.slider.dispatch('input');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent.at(-1), {
-    type: 'preview-intensity', tabId: 99, texture: 'Parchment', intensity: 27,
+    type: 'preview-intensity', tabId: 99, tone: 'Original', texture: 'Parchment', intensity: 27,
   });
 
   nextResponse = {
@@ -726,7 +736,7 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
   dom.slider.dispatch('change');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent.at(-1), {
-    type: 'apply', tabId: 99, texture: 'Parchment', intensity: 27, persist: true,
+    type: 'apply', tabId: 99, tone: 'Original', texture: 'Parchment', intensity: 27, persist: true,
   });
   assert.equal(dom.statusPill.textContent, '未开启');
   assert.equal(dom.slider.value, '73');
@@ -808,7 +818,7 @@ test('Approved regression E6: completion order and close cannot revive obsolete 
           }
         }
         assert.deepEqual(inspectOverlay(), closeAfter === null
-          ? {active: true, textureId: 'Parchment', intensity: 24}
+          ? {active: true, tone: 'Original', textureId: 'Parchment', intensity: 24}
           : {active: false});
         assert.equal(nodes.size, closeAfter === null ? 1 : 0);
       });
@@ -842,7 +852,7 @@ test('Approved regression E7: old resize callbacks cannot alter a replacement or
       old.clientHeight = 300;
       resizeCallbacks[0]();
       assert.deepEqual([...nodes], [current]);
-      assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+      assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'Parchment', intensity: 24});
       assert.equal(current.width, 1200);
       assert.equal(current.height, 800);
       assert.equal(paints.length, count);
@@ -865,7 +875,7 @@ test('Approved regression E2: first render and replacement failures preserve the
         await assert.rejects(applyOverlay('Parchment', parchmentPng, 24), /blocked/);
         assert.deepEqual([...nodes], previous);
         assert.deepEqual(inspectOverlay(), initial === 'shown'
-          ? {active: true, textureId: 'ClassicMatte', intensity: 18}
+          ? {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 18}
           : {active: false});
         failed?.mock.restore();
         setFailPaint(false);
@@ -873,7 +883,7 @@ test('Approved regression E2: first render and replacement failures preserve the
           status: 'shown', textureId: 'Parchment', intensity: 24,
         });
         assert.equal(nodes.size, 1);
-        assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+        assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'Parchment', intensity: 24});
       });
     }
   }
@@ -892,7 +902,7 @@ test('Navigation persistence: same-document changes retain the active layer and 
         const retained = initial === 'shown' && navigation !== 'pagehide';
         assert.equal(nodes.size, retained ? 1 : 0);
         assert.deepEqual(inspectOverlay(), retained
-          ? {active: true, textureId: 'ClassicMatte', intensity: 15}
+          ? {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 15}
           : {active: false});
       });
     }
@@ -933,7 +943,7 @@ test('Approved render-failure fix: apply and preview report the last visible sta
         assert.equal(failed.texture, 'ClassicMatte');
         assert.equal(failed.intensity, 18);
         assert.equal(badges.at(-1).text, initial === 'shown' ? '' : '!');
-        if (type === 'apply') assert.deepEqual(failed.retry, {texture: 'Parchment', intensity: 24, persist: false});
+        if (type === 'apply') assert.deepEqual(failed.retry, {tone: 'Original', texture: 'Parchment', intensity: 24, persist: false});
         assert.equal(writes, 0);
         fail = false;
         const recovered = await handleMessage(message);
@@ -1075,4 +1085,58 @@ test('Navigation recovery: denied access clears the tab state rather than retryi
   await chromeHooks.updated(902, {status: 'complete'});
   assert.equal(attempts, 1);
   assert.deepEqual(session, {});
+});
+
+test('Closing stays retryable if both session removal and overwrite fail', async t => {
+  let blocked = true;
+  let closed = false;
+  installChromeProxy(t, {
+    session: {
+      remove: async () => { if (blocked) throw Error('remove failed'); },
+      set: async () => { throw Error('set failed'); },
+    },
+    executeScript: async ({func}) => {
+      if (func === inspectOverlay) return [{result: {active:true, textureId:'Parchment', intensity:20}}];
+      if (func === closeOverlay) closed = true;
+      return [{result: {status:'closed'}}];
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const close = () => handleMessage({type:'close', tabId:903});
+  const failed = await close();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.supported, true);
+  assert.equal(failed.active, true);
+  assert.equal(closed, false);
+  blocked = false;
+  assert.equal((await close()).ok, true);
+  assert.equal(closed, true);
+});
+
+test('Changing tone keeps the underlying legacy opacity throughout rollback and retry', async () => {
+  for (const [intensity, percent] of [[15, 50], [20, 67], [30, 100]]) {
+    const dom = popupDomHarness();
+    const previous = {texture: 'RicePaper', intensity, tone: 'Original', active: false, supported: true};
+    const desired = {...previous, tone: 'WarmPaper', active: true};
+    const requests = [];
+    await initPopup(dom.root, {
+      i18n,
+      tabs: {query: async () => [{id:42}]},
+      runtime: {sendMessage: async message => {
+        if (message.type === 'get-state') return {...previous, ok:true};
+        requests.push(message);
+        if (requests.length === 1) return {...previous, ok:false, errorCode:'storage-save-failed', retry:message};
+        return {...desired, ok:true};
+      }},
+    }).ready;
+    assert.equal(dom.slider.value, String(percent));
+    dom.toneButtons[2].dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dom.toneButtons[0].getAttribute('aria-pressed'), 'true');
+    dom.retryBtn.dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dom.toneButtons[2].getAttribute('aria-pressed'), 'true');
+    const expected = {type:'apply', tabId:42, texture:'RicePaper', intensity, tone:'WarmPaper', persist:true};
+    assert.deepEqual(requests, [expected, expected]);
+  }
 });
