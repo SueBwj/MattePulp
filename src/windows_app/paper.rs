@@ -1,41 +1,63 @@
 //! Device-independent drawing for the Windows paper buttons. GDI adds the
 //! localized text and keyboard focus cue to the same top-down DIB.
+use std::sync::OnceLock;
 use std::time::Instant;
 use sue_paper::texture::{generate_tile, KINDS, TILE};
+
+pub fn neutral(index: usize) -> &'static [u8] {
+    static TILES: [OnceLock<Vec<u8>>; KINDS.len()] = [const { OnceLock::new() }; KINDS.len()];
+    TILES[index].get_or_init(|| generate_tile(KINDS[index], 30))
+}
 
 const SIZE: usize = 44;
 type Rgb = [u8; 3];
 pub type Swatch = Vec<Rgb>;
 
 pub fn swatches() -> [Swatch; KINDS.len()] {
-    KINDS.map(|kind| {
-        let tile = generate_tile(kind, 30);
-        tile.as_chunks::<{ 4 * TILE }>()
-            .0
-            .iter()
-            .take(SIZE)
-            .flat_map(|row| row.as_chunks::<4>().0.iter().take(SIZE))
-            .map(|pixel| {
-                // The tile is already premultiplied BGRA. Round at each pass.
-                let mut rgb = [244, 240, 232];
-                for _ in 0..2 {
-                    for (i, value) in rgb.iter_mut().enumerate() {
-                        let rest = u16::from(255 - pixel[3]) * u16::from(*value);
-                        *value = pixel[2 - i] + ((rest + 127) / 255) as u8;
-                    }
-                }
-                rgb
-            })
-            .collect()
-    })
+    std::array::from_fn(|i| swatch(neutral(i), TILE))
 }
 
-// The client area is 400 x 336 at 96 DPI. Use a single scale for the
-// raster, text and input bounds, including on short high-DPI displays.
-pub fn layout_dpi(dpi: i32, message_height: i32, width: i32, height: i32) -> i32 {
+pub fn swatch(tile: &[u8], period: usize) -> Swatch {
+    tile.chunks_exact(4 * period)
+        .take(SIZE)
+        .flat_map(|row| row.as_chunks::<4>().0.iter().take(SIZE))
+        .map(|pixel| {
+            // The tile is already premultiplied BGRA. Round at each pass.
+            let mut rgb = [244, 240, 232];
+            for _ in 0..2 {
+                for (i, value) in rgb.iter_mut().enumerate() {
+                    let rest = u16::from(255 - pixel[3]) * u16::from(*value);
+                    *value = pixel[2 - i] + ((rest + 127) / 255) as u8;
+                }
+            }
+            rgb
+        })
+        .collect()
+}
+
+pub fn percent(opacity_tenths: u32) -> u32 {
+    (opacity_tenths + 1) / 3
+}
+
+// Native focus and end-track notifications can repeat the initial position.
+// Keep the exact legacy opacity until the user moves to another step.
+pub fn move_slider(opacity_tenths: &mut u32, position: u32) -> bool {
+    if position > 100 || percent(*opacity_tenths) == position {
+        return false;
+    }
+    *opacity_tenths = position * 3;
+    true
+}
+
+pub const HEIGHT: i32 = 520;
+pub const WIDTH: i32 = 400;
+pub const EXTRA: i32 = 320;
+
+// Scale raster, text and input bounds together on short high-DPI displays.
+pub fn layout_dpi(dpi: i32, message_height: i32, width: i32, height: i32, expanded: bool) -> i32 {
     dpi.max(message_height * 96 / 13)
-        .min(width * 96 / 400)
-        .min(height * 96 / 336)
+        .min(width * 96 / if expanded { WIDTH + EXTRA } else { WIDTH })
+        .min(height * 96 / HEIGHT)
         .max(1)
 }
 
