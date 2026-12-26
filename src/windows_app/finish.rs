@@ -33,10 +33,19 @@ impl Draft {
 
     pub fn store(self, papers: &mut Map<String, Value>) {
         let saved = Self::read(papers);
-        for (i, finish) in self.0.into_iter().enumerate() {
-            if finish != saved.0[i] {
-                finish.store(papers, KINDS[i]);
+        for (i, mut finish) in self.0.into_iter().enumerate() {
+            let previous = saved.0[i];
+            // A slider trial can outlive a preset switch in the draft. Omit
+            // custom so Finish::store leaves the last confirmed array intact.
+            if finish.preset != Preset::Custom {
+                if finish.preset == previous.preset && finish.appearance == previous.appearance {
+                    continue;
+                }
+                finish.custom = None;
+            } else if finish == previous {
+                continue;
             }
+            finish.store(papers, KINDS[i]);
         }
     }
 

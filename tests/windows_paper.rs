@@ -165,6 +165,7 @@ fn draft_restores_only_this_paper_and_keeps_custom_on_restart() {
         assert_eq!(draft.0[0].controls()[k], hi);
     }
     let custom = draft.0[0].controls();
+    draft.store(map); // Confirm Custom before exercising the other presets.
     for mode in BACKGROUNDS {
         draft.0[0].appearance = mode;
         for preset in PRESETS {
@@ -187,6 +188,47 @@ fn draft_restores_only_this_paper_and_keeps_custom_on_restart() {
     let mut reopened = Draft::read(map);
     reopened.choose(0, Preset::Custom);
     assert_eq!(reopened.0[0].controls(), custom);
+}
+
+#[test]
+fn only_confirmed_custom_controls_survive_reopening_each_paper() {
+    use finish::Draft;
+    use serde_json::json;
+    use sue_paper::finish::{Appearance, Preset};
+
+    let original = json!({
+        "ClassicMatte": {"preset":"custom", "appearance":"dark",
+            "custom":[115,90,88,24,30,8], "future":true},
+        "RicePaper": {"preset":"custom", "custom":[130,125,92,65,10,0]}
+    });
+    for preset in [Preset::Fine, Preset::Original, Preset::Custom] {
+        let mut papers = original.clone();
+        let map = papers.as_object_mut().unwrap();
+        let saved = Draft::read(map);
+        let mut draft = saved;
+        draft.adjust(0, 0, 155);
+        draft.adjust(4, 1, 140);
+        draft.choose(4, Preset::Fiber);
+        if preset == Preset::Original {
+            draft.restore(0);
+        } else {
+            draft.choose(0, preset);
+        }
+        assert_eq!(Draft::read(map), saved);
+        draft.store(map);
+        let mut reopened =
+            Draft::read(&serde_json::from_slice(&serde_json::to_vec(map).unwrap()).unwrap());
+        assert_eq!(reopened.0[0].preset, preset);
+        if preset == Preset::Original {
+            assert_eq!(reopened.0[0].appearance, Appearance::Auto);
+        }
+        assert_eq!(map["ClassicMatte"]["future"], true);
+        reopened.choose(0, Preset::Custom);
+        reopened.choose(4, Preset::Custom);
+        let scale = if preset == Preset::Custom { 155 } else { 115 };
+        assert_eq!(reopened.0[0].controls(), [scale, 90, 88, 24, 30, 8]);
+        assert_eq!(reopened.0[4].controls(), [130, 125, 92, 65, 10, 0]);
+    }
 }
 
 #[test]
