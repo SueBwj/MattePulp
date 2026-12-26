@@ -20,10 +20,10 @@ fn swatches_match_two_passes_of_the_original_top_left_crop() {
     ];
     assert_eq!(KINDS, expected);
     for (kind, swatch) in expected.into_iter().zip(paper::swatches()) {
-        assert_eq!(swatch.len(), 44 * 44);
+        assert_eq!(swatch.len(), 108 * 48);
         let tile = generate_tile(kind, 30);
         for (index, rgb) in swatch.iter().enumerate() {
-            let offset = 4 * (index / 44 * TILE + index % 44);
+            let offset = 4 * (index / 108 * TILE + index % 108);
             let remainder = 1. - f64::from(tile[offset + 3]) / 255.;
             for (channel, base) in [244., 240., 232.].into_iter().enumerate() {
                 let over = |under: f64| {
@@ -55,38 +55,76 @@ fn restore_reduce_motion_and_rapid_changes_use_one_clock() {
 
 #[test]
 fn selected_border_lift_and_two_strokes_at_desktop_scales() {
-    for palette in [LIGHT, DARK] {
+    let contrast = paper::Palette {
+        background: [0; 3],
+        surface: [0; 3],
+        ink: [255; 3],
+        text: [255; 3],
+        edge: [255; 3],
+        high_contrast: true,
+    };
+    for palette in [LIGHT, DARK, contrast] {
         assert_ne!(palette.text, palette.background);
         let bgra = |[r, g, b]: [u8; 3]| [b, g, r, 255];
-        for (w, h) in [(180, 58), (225, 73), (360, 116)] {
-            let swatch = vec![[211, 202, 190]; 44 * 44];
-            let render = |progress, selected| {
+        for dpi in [96, 120, 144, 168, 192] {
+            let w = paper::CARD_WIDTH as usize * dpi / 96;
+            let h = paper::CARD_HEIGHT as usize * dpi / 96;
+            let swatch = vec![[211, 202, 190]; 108 * 48];
+            let render_state = |progress, selected, hovered, pressed| {
                 let mut pixels = vec![[0; 4]; w * h];
                 Button {
                     palette,
                     selected,
-                    pressed: false,
+                    hovered,
+                    pressed,
                     progress,
                 }
-                .draw(&mut pixels, w, Some(&swatch));
+                .draw(&mut pixels, w, dpi as f32 / 96., Some(&swatch));
                 pixels
             };
-            let at = |x: usize, y: usize| (y * h / 58) * w + x * w / 180;
+            let render = |p, s| render_state(p, s, false, false);
+            let at = |x: usize, y: usize| (y * h / 100) * w + x * w / 120;
             let rest = render(1., true);
             let lift = render(0.39, true);
-            assert_eq!(rest[at(80, 0)], bgra(palette.ink));
+            assert_eq!(rest[at(60, 0)], bgra(palette.ink));
+            assert_eq!(rest[at(60, 1)], bgra(palette.ink));
             assert_eq!(rest[at(25, 20)], bgra(swatch[0]));
-            assert_ne!(rest[at(40, 4)], lift[at(40, 4)]);
-            assert_eq!(lift[at(40, 4)], bgra(swatch[0]));
+            assert_ne!(rest[at(94, 4)], lift[at(94, 4)]);
+            assert_eq!(lift[at(94, 4)], bgra(swatch[0]));
             assert_ne!(lift[at(15, 4)], bgra(swatch[0]));
-            assert_eq!(render(0.39, false), render(1., false));
+            let normal = render(1., false);
+            assert_eq!(render(0.39, false), normal);
             let start = render(0.32, true);
             let down = render(0.52, true);
-            assert_ne!(start[at(162, 31)], down[at(162, 31)]);
-            assert_eq!(start[at(168, 27)], down[at(168, 27)]);
-            assert_ne!(down[at(168, 27)], rest[at(168, 27)]);
-            assert_eq!(render(0.78, true)[at(40, 4)], rest[at(40, 4)]);
+            assert_ne!(start[at(97, 21)], down[at(97, 21)]);
+            assert_eq!(start[at(102, 19)], down[at(102, 19)]);
+            assert_ne!(down[at(102, 19)], rest[at(102, 19)]);
+            assert_eq!(render(0.78, true)[at(94, 4)], rest[at(94, 4)]);
+            let hover = render_state(1., false, true, false);
+            let press = render_state(1., false, true, true);
+            assert_ne!(hover[at(60, 5)], normal[at(60, 5)]);
+            if palette.high_contrast {
+                assert_eq!(hover[at(60, 55)], bgra(palette.ink));
+                assert_eq!(normal[at(60, 55)], bgra(palette.background));
+            }
+            assert_ne!(press[at(60, 7)], normal[at(60, 7)]);
+            assert_eq!(hover[at(100, 20)], bgra(swatch[0]));
+            assert_ne!(hover[at(100, 20)], rest[at(100, 20)]);
+            assert_eq!(
+                render_state(1., true, true, false)[at(100, 20)],
+                rest[at(100, 20)]
+            );
         }
+    }
+}
+
+#[test]
+fn paper_grid_has_two_rows_of_four_complete_hit_targets() {
+    for i in 0..8 {
+        let (x, y) = paper::card_origin(i);
+        assert_eq!((x, y), (16 + (i % 4) * 128, 40 + (i / 4) * 108));
+        assert!(x + paper::CARD_WIDTH <= paper::WIDTH - 16);
+        assert!(y + paper::CARD_HEIGHT <= 248);
     }
 }
 
@@ -99,7 +137,7 @@ fn layout_fits_short_work_areas_and_follows_larger_system_text() {
     let dpi = paper::layout_dpi(192, 26, 1248, 562, false);
     assert!(dpi < 192);
     assert!((paper::HEIGHT * dpi + 48) / 96 <= 562);
-    assert!((400 * dpi + 48) / 96 <= 1248);
+    assert!((paper::WIDTH * dpi + 48) / 96 <= 1248);
 }
 
 #[test]
