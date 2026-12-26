@@ -229,6 +229,13 @@ unsafe fn apply(
             "设置已在外部更改，未保存。请重启柔纸以重新加载。",
             "Settings changed on disk. Restart MattePulp to reload.",
         ),
+        Err(SettingsError::RecoveryRequired(path)) => {
+            super::recovery_notice(language, &path);
+            t(
+                "设置冲突，请检查保留的原文件。",
+                "Conflict. Check the preserved settings.",
+            )
+        }
         Err(SettingsError::Io(_)) => t("保存失败。请重试。", "Could not save. Try again."),
         Ok(()) if invalid_time => t(
             "请输入不同的开始和结束时间，格式为 HH:mm。",
@@ -351,6 +358,22 @@ pub unsafe fn refresh(
 }
 
 #[cfg(test)]
+pub(crate) unsafe fn test_panel(
+    language: Language,
+    rules: &ScheduleSettings,
+) -> (HWND, impl Fn() -> String) {
+    let hwnd = create(HWND::default(), language, rules).unwrap();
+    PANEL.with(|panel| {
+        *panel.borrow_mut() = Some(Panel {
+            hwnd,
+            language,
+            preview: None,
+        })
+    });
+    (hwnd, move || get_text(hwnd, STATUS))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
@@ -370,19 +393,12 @@ mod tests {
             next_minute: 0,
         };
         unsafe {
-            let hwnd = create(HWND::default(), Language::En, &rules).unwrap();
-            PANEL.with(|panel| {
-                *panel.borrow_mut() = Some(Panel {
-                    hwnd,
-                    language: Language::En,
-                    preview: None,
-                })
-            });
+            let (hwnd, status) = test_panel(Language::En, &rules);
             for (strength, expected) in [(0, "Intensity is 0%"), (1, "Paper texture visible")] {
                 let visibility =
                     Visibility::resolve(true, false, false, evaluation.visible != 0, strength);
                 refresh(evaluation, &rules, &clock, visibility);
-                let status = get_text(hwnd, STATUS);
+                let status = status();
                 assert!(status.contains(expected), "{status}");
                 assert!(status.contains("Schedule within hours"), "{status}");
             }

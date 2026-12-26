@@ -1,14 +1,21 @@
 //! 设置持久化：%APPDATA%/Sue-Paper/settings.json
 
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sue_paper::tone::Tone;
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_READ, HANDLE,
+};
 use windows::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    FileDispositionInfo, MoveFileExW, ReplaceFileW, SetFileInformationByHandle, DELETE,
+    FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_WRITE_THROUGH,
 };
 
 use crate::locale::{self, Language};
@@ -18,6 +25,7 @@ use crate::texture::TextureKind;
 #[derive(Debug)]
 pub enum SettingsError {
     ChangedOnDisk,
+    RecoveryRequired(PathBuf),
     Io(io::Error),
 }
 
@@ -58,6 +66,30 @@ fn serialize_opacity<S: serde::Serializer>(tenths: &u32, serializer: S) -> Resul
     }
 }
 
+// Work from the JSON token. A rounded f64 cannot tell 20 apart from
+// 20.000000000000000001. Accept equivalent decimals and exponents exactly.
+fn exact_tenths(value: &serde_json::Value) -> Option<u32> {
+    let number = value.as_number()?.as_str();
+    let (mantissa, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_end_matches('0');
+    if significant.is_empty() || significant == "-" {
+        return Some(0);
+    }
+    let shift = exponent
+        .parse::<i64>()
+        .ok()?
+        .checked_sub(fraction.len() as i64)?
+        .checked_add((digits.len() - significant.len()) as i64 + 1)?;
+    let factor = 10u32.checked_pow(shift.try_into().ok()?)?;
+    significant
+        .parse::<u32>()
+        .ok()?
+        .checked_mul(factor)
+        .filter(|v| *v <= 300)
+}
+
 impl<'de> Deserialize<'de> for Settings {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
@@ -74,13 +106,8 @@ impl<'de> Deserialize<'de> for Settings {
         {
             settings.texture = value;
         }
-        if let Some(value) = fields
-            .get("intensity")
-            .and_then(|v| v.as_f64())
-            .map(|opacity| opacity * 10.0)
-            .filter(|v| (0.0..=300.0).contains(v) && v.fract() == 0.0)
-        {
-            settings.opacity_tenths = value as u32;
+        if let Some(value) = fields.get("intensity").and_then(exact_tenths) {
+            settings.opacity_tenths = value;
         }
         if let Some(value) = fields
             .get("tone")
@@ -120,11 +147,26 @@ impl Default for Settings {
     }
 }
 
+#[cfg(not(test))]
+fn app_data() -> PathBuf {
+    std::env::var("APPDATA")
+        .unwrap_or_else(|_| ".".to_string())
+        .into()
+}
+
+#[cfg(test)]
+fn app_data() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "mattepulp-test-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ))
+}
+
 /// 现有设置目录：%APPDATA%/Sue-Paper（APPDATA 缺失时相对当前目录）。
 /// 单实例锁也以该目录为身份，与 settings.json 的解析保持一致。
 pub(crate) fn settings_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(base).join("Sue-Paper")
+    app_data().join("Sue-Paper")
 }
 
 fn settings_path() -> PathBuf {
@@ -132,10 +174,7 @@ fn settings_path() -> PathBuf {
 }
 
 fn legacy_settings_path() -> PathBuf {
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(base)
-        .join("paperman-rs")
-        .join("settings.json")
+    app_data().join("paperman-rs").join("settings.json")
 }
 
 impl Settings {
@@ -207,19 +246,15 @@ impl Settings {
             file.sync_all()?;
             drop(file);
 
-            let mut flags = MOVEFILE_WRITE_THROUGH;
-            if self.original.is_some() {
-                flags |= MOVEFILE_REPLACE_EXISTING;
-            }
-            let from: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
-            let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // Recheck after the backup and temp file have been flushed.
             self.check_original(path)?;
-            unsafe {
-                MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags)
-                    .map_err(io::Error::other)?;
+            #[cfg(test)]
+            if let Some(inject) = BEFORE_INSTALL.take() {
+                inject(path);
             }
-            Ok(())
+            match &self.original {
+                None => install_new(&temp, path),
+                Some(expected) => replace_existing(path, &temp, expected, &text),
+            }
         })();
 
         if result.is_ok() {
@@ -260,6 +295,139 @@ impl Settings {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_INSTALL: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static BEFORE_RESTORE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+// Reserve an empty directory: ReplaceFileW may overwrite a pre-existing
+// backup name. Never reuse a recovery left by a failed or interrupted save.
+fn replace_existing(
+    path: &Path,
+    temp: &Path,
+    expected: &[u8],
+    candidate: &[u8],
+) -> Result<(), SettingsError> {
+    for index in 1u64.. {
+        let dir = path.with_extension(format!("recovery-{index}"));
+        match fs::create_dir(&dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+        let backup = dir.join("settings.json");
+        let result = replace_and_check(path, temp, &backup, expected, candidate);
+        // Only remove an empty directory. A displaced file may be the sole copy.
+        let _ = fs::remove_dir(dir);
+        return result;
+    }
+    unreachable!()
+}
+
+fn replace_and_check(
+    path: &Path,
+    temp: &Path,
+    backup: &Path,
+    expected: &[u8],
+    candidate: &[u8],
+) -> Result<(), SettingsError> {
+    let recovery = || SettingsError::RecoveryRequired(backup.into());
+    if let Err(error) = replace_file(path, temp, backup) {
+        // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 can leave just the backup.
+        if backup.try_exists().map_err(|_| recovery())? {
+            install_new(backup, path).map_err(|_| recovery())?;
+        }
+        return Err(error);
+    }
+    // Compare the file actually displaced, not another preflight read.
+    if remove_if_matching(backup, expected).map_err(|_| recovery())? {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if let Some(inject) = BEFORE_RESTORE.take() {
+        inject(path);
+    }
+    // A third writer may already own the name. Only withdraw our own
+    // bytes, then restore without replacing anything created in the gap.
+    if !remove_if_matching(path, candidate).map_err(|_| recovery())? {
+        return Err(recovery());
+    }
+    install_new(backup, path).map_err(|_| recovery())?;
+    Err(SettingsError::ChangedOnDisk)
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+fn install_new(from: &Path, to: &Path) -> Result<(), SettingsError> {
+    unsafe {
+        MoveFileExW(
+            PCWSTR(wide(from).as_ptr()),
+            PCWSTR(wide(to).as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|e| {
+        if e.code() == ERROR_ALREADY_EXISTS.to_hresult()
+            || e.code() == ERROR_FILE_EXISTS.to_hresult()
+        {
+            SettingsError::ChangedOnDisk
+        } else {
+            SettingsError::Io(io::Error::other(e))
+        }
+    })
+}
+
+fn replace_file(path: &Path, temp: &Path, backup: &Path) -> Result<(), SettingsError> {
+    unsafe {
+        ReplaceFileW(
+            PCWSTR(wide(path).as_ptr()),
+            PCWSTR(wide(temp).as_ptr()),
+            PCWSTR(wide(backup).as_ptr()),
+            Default::default(),
+            None,
+            None,
+        )
+    }
+    .map_err(|e| {
+        if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
+            SettingsError::ChangedOnDisk
+        } else {
+            SettingsError::Io(io::Error::other(e))
+        }
+    })
+}
+
+// Read and mark for deletion on the same exclusive handle. A path-based
+// remove after a read would reintroduce the race during rollback.
+fn remove_if_matching(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    let mut file = fs::OpenOptions::new()
+        .access_mode(GENERIC_READ.0 | DELETE.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .share_mode(0)
+        .open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if bytes != expected {
+        return Ok(false);
+    }
+    let delete = FILE_DISPOSITION_INFO {
+        DeleteFile: true.into(),
+    };
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            std::ptr::from_ref(&delete).cast(),
+            std::mem::size_of_val(&delete) as u32,
+        )
+    }
+    .map_err(io::Error::other)?;
+    Ok(true)
+}
+
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -277,7 +445,7 @@ fn decode(bytes: &[u8]) -> (Settings, bool) {
     let settings: Settings = serde_json::from_value(fields.clone().into()).unwrap_or_default();
     let clean = serde_json::to_value(&settings).unwrap_or_default();
     let repaired = fields.iter().any(|(key, value)| match key.as_str() {
-        "intensity" => value.as_f64() != clean[key].as_f64(),
+        "intensity" => exact_tenths(value).is_none(),
         "schedule" => value.as_object().is_none_or(|rules| {
             rules
                 .iter()
@@ -314,6 +482,132 @@ fn preserve_original(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::locale::Language;
+
+    const RESTORED: &[u8] = b"{\r\n  \"enabled\": false, \"intensity\": 15.7\r\n}\r\n";
+
+    fn restore_external(path: &Path) {
+        let external = path.with_extension("external");
+        fs::write(&external, RESTORED).unwrap();
+        fs::rename(external, path).unwrap();
+    }
+
+    #[test]
+    fn commit_boundary_rejects_replacement_creation_and_deletion_then_retries() {
+        fs::create_dir_all(settings_dir()).unwrap();
+        let path = settings_path();
+        for (exists, removed) in [(true, false), (false, false), (true, true)] {
+            if exists {
+                fs::write(&path, b"{}").unwrap();
+            }
+            let (mut settings, _) = Settings::load().unwrap();
+            let saved = settings.clone();
+            BEFORE_INSTALL.set(Some(if removed {
+                |path| fs::remove_file(path).unwrap()
+            } else {
+                restore_external
+            }));
+            assert!(matches!(
+                settings.update(|s| s.tone = Tone::LightWarm),
+                Err(SettingsError::ChangedOnDisk)
+            ));
+            assert_eq!(settings, saved);
+            assert_eq!(
+                read_optional(&path).unwrap().as_deref(),
+                (!removed).then_some(RESTORED)
+            );
+            assert_eq!(
+                fs::read_dir(settings_dir()).unwrap().count(),
+                usize::from(!removed)
+            );
+            let (mut reloaded, repaired) = Settings::load().unwrap();
+            assert!(!repaired);
+            assert!(reloaded.update(|s| s.tone = Tone::LightWarm).unwrap());
+            assert_eq!(reloaded.enabled, removed);
+            assert_eq!(Settings::load().unwrap(), (reloaded, false));
+            fs::remove_file(&path).unwrap();
+            assert_eq!(fs::read_dir(settings_dir()).unwrap().count(), 0);
+        }
+        fs::remove_dir_all(app_data()).unwrap();
+    }
+
+    #[test]
+    fn blocked_replacement_cleans_up_and_retries_without_reloading() {
+        fs::create_dir_all(settings_dir()).unwrap();
+        let path = settings_path();
+        fs::write(&path, RESTORED).unwrap();
+        let (mut settings, _) = Settings::load().unwrap();
+        let saved = settings.clone();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(
+            settings.update(|s| s.tone = Tone::WarmPaper),
+            Err(SettingsError::Io(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), RESTORED);
+        assert_eq!(fs::read_dir(settings_dir()).unwrap().count(), 1);
+        assert_eq!(settings, saved);
+        drop(lock);
+        assert!(settings.update(|s| s.tone = Tone::WarmPaper).unwrap());
+        assert_eq!(Settings::load().unwrap(), (settings, false));
+        fs::remove_dir_all(app_data()).unwrap();
+    }
+
+    #[test]
+    fn rollback_keeps_a_third_version_and_the_displaced_original() {
+        fs::create_dir_all(settings_dir()).unwrap();
+        let path = settings_path();
+        fs::write(&path, b"{}").unwrap();
+        let (mut settings, _) = Settings::load().unwrap();
+        BEFORE_INSTALL.set(Some(restore_external));
+        const THIRD: &[u8] = br#"{"intensity":7}"#;
+        BEFORE_RESTORE.set(Some(|path| fs::write(path, THIRD).unwrap()));
+        let Err(SettingsError::RecoveryRequired(original)) = settings.update(|s| s.enabled = false)
+        else {
+            panic!("expected recovery notice with the original path");
+        };
+        assert!(settings.enabled);
+        assert_eq!(fs::read(&path).unwrap(), THIRD);
+        assert_eq!(fs::read(&original).unwrap(), RESTORED);
+        let (mut reloaded, _) = Settings::load().unwrap();
+        assert!(reloaded.update(|s| s.tone = Tone::WarmPaper).unwrap());
+        assert_eq!(fs::read(original).unwrap(), RESTORED);
+        assert_eq!(fs::read_dir(settings_dir()).unwrap().count(), 2);
+        fs::remove_dir_all(app_data()).unwrap();
+    }
+
+    #[test]
+    fn restart_after_precision_conflict_preserves_bytes_only_when_needed() {
+        fs::create_dir_all(settings_dir()).unwrap();
+        let path = settings_path();
+        for number in ["20", "20.0", "2.000e1", "157e-1", "0.3", "30.00", "-0.0"] {
+            fs::write(&path, format!(r#"{{"intensity":{number}}}"#)).unwrap();
+            let (mut settings, repaired) = Settings::load().unwrap();
+            assert!(!repaired, "{number}");
+            settings.update(|s| s.tone = Tone::WarmPaper).unwrap();
+            assert_eq!(fs::read_dir(settings_dir()).unwrap().count(), 1, "{number}");
+        }
+        let (mut settings, _) = Settings::load().unwrap();
+        let precise = br#"{"intensity":20.000000000000000001,"enabled":false}"#;
+        fs::write(&path, precise).unwrap();
+        assert!(matches!(
+            settings.update(|s| s.tone = Tone::LightWarm),
+            Err(SettingsError::ChangedOnDisk)
+        ));
+        let (mut reloaded, repaired) = Settings::load().unwrap();
+        assert!(repaired);
+        assert!(reloaded.update(|s| s.tone = Tone::LightWarm).unwrap());
+        assert!(!reloaded.enabled);
+        assert_eq!(Settings::load().unwrap(), (reloaded, false));
+        assert_eq!(
+            fs::read(path.with_extension("recovery-1.json")).unwrap(),
+            precise
+        );
+        assert_eq!(fs::read_dir(settings_dir()).unwrap().count(), 2);
+        fs::remove_dir_all(app_data()).unwrap();
+    }
 
     #[test]
     fn external_restore_blocks_stale_tone_change() {

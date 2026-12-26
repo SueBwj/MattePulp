@@ -104,6 +104,12 @@ fn settings_notice(language: locale::Language, zh: &str, en: &str) {
     }
 }
 
+pub(crate) fn recovery_notice(language: locale::Language, path: &std::path::Path) {
+    settings_notice(language,
+        &format!("设置文件发生冲突。请在重启前检查当前设置和保留的原文件。\n{}", path.display()),
+        &format!("Settings conflict. Check the current settings and the preserved original before restarting.\n{}", path.display()));
+}
+
 fn reload_notice(language: locale::Language) {
     settings_notice(
         language,
@@ -120,6 +126,13 @@ fn report_save(result: Result<bool, SettingsError>) -> bool {
         Err(SettingsError::ChangedOnDisk) => {
             reload_notice(
                 APP.with(|app| locale::effective_language(app.borrow().settings.language)),
+            );
+            false
+        }
+        Err(SettingsError::RecoveryRequired(path)) => {
+            recovery_notice(
+                APP.with(|app| locale::effective_language(app.borrow().settings.language)),
+                &path,
             );
             false
         }
@@ -272,7 +285,7 @@ fn refresh_textures(rebuild_tile: bool) {
 
 fn apply_visibility() {
     let clock = Clock::now();
-    APP.with(|app| {
+    let visibility = APP.with(|app| {
         let mut app = app.borrow_mut();
         let manual = app.settings.enabled;
         let snoozed = app.snoozed;
@@ -295,7 +308,9 @@ fn apply_visibility() {
                 unsafe { overlay::set_visible(o, visible) };
             }
         }
+        visibility
     });
+    tray::refresh_visibility(visibility);
 }
 
 fn ensure_overlays_topmost() {
@@ -626,6 +641,10 @@ pub(crate) fn run() -> windows::core::Result<()> {
                 reload_notice(locale::system_language());
                 return Ok(());
             }
+            Err(SettingsError::RecoveryRequired(path)) => {
+                recovery_notice(locale::system_language(), &path);
+                return Ok(());
+            }
             Err(SettingsError::Io(error)) => {
                 settings_notice(locale::system_language(),
                     &format!("无法读取或迁移设置。请检查目录权限后重新启动。\n{}\n{error}", settings::settings_dir().display()),
@@ -743,6 +762,91 @@ mod tests {
             assert_eq!(app.settings, saved);
             assert_eq!(app.texture_tile, generate_tile(saved.texture, 30));
         });
+    }
+
+    #[test]
+    fn open_tray_tracks_zero_preview_cancel_commit_and_return_to_nonzero() {
+        use locale::{Language, MenuRequest, Visibility::*};
+        let language = Language::En;
+        unsafe {
+            let (panel, status) =
+                schedule_window::test_panel(language, &ScheduleSettings::default());
+            apply_visibility();
+            for (strength, commit, expected) in [
+                (0, false, Visible),
+                (0, true, ZeroIntensity),
+                (17, false, ZeroIntensity),
+                (17, true, Visible),
+            ] {
+                let (settings, _) = Settings::load().unwrap();
+                let request = MenuRequest {
+                    language: Some(language),
+                    schedule_visible: true,
+                    enabled: true,
+                    texture_index: 0,
+                    opacity_tenths: settings.opacity_tenths,
+                    tone: settings.tone,
+                    foreground: None,
+                    snoozed: false,
+                    foreground_excluded: false,
+                    login_item: login_item::State::Off,
+                    login_change_failed: false,
+                };
+                let check = |state: Visibility| {
+                    assert!(status().starts_with(state.label(language)));
+                    APP.with(|app| {
+                        assert_eq!(app.borrow().applied_visibility, Some(state == Visible))
+                    });
+                };
+                let command = ID_INT_BASE + strength;
+                let result = tray::with_menu(&request, |root| {
+                    let row = || {
+                        let mut text = [0; 64];
+                        let id = u32::from(ID_VISIBILITY);
+                        assert_ne!(GetMenuState(root, id, MF_BYCOMMAND) & MF_GRAYED.0, 0);
+                        let len = GetMenuStringW(root, id, Some(&mut text), MF_BYCOMMAND);
+                        String::from_utf16_lossy(&text[..len as usize])
+                    };
+                    assert_eq!(row(), request.visibility().label(language));
+                    wndproc(
+                        HWND::default(),
+                        WM_MENUSELECT,
+                        WPARAM(usize::from(command)),
+                        LPARAM(0),
+                    );
+                    let preview = if strength == 0 {
+                        ZeroIntensity
+                    } else {
+                        Visible
+                    };
+                    check(preview);
+                    assert_eq!(row(), preview.label(language));
+                    assert_eq!(Settings::load().unwrap().0, settings);
+                    wndproc(
+                        HWND::default(),
+                        WM_MENUSELECT,
+                        WPARAM(0xffff0000),
+                        LPARAM(0),
+                    );
+                    assert_eq!(row(), preview.label(language));
+                    if commit {
+                        u32::from(command)
+                    } else {
+                        0
+                    }
+                });
+                assert_eq!(result, if commit { u32::from(command) } else { 0 });
+                assert_eq!(
+                    commit_paper(Paper::from(&settings).select(result as u16)).unwrap(),
+                    commit
+                );
+                check(expected);
+                let saved = Settings::load().unwrap().0;
+                APP.with(|app| assert_eq!(app.borrow().settings, saved));
+            }
+            SendMessageW(panel, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        std::fs::remove_dir_all(settings::settings_dir()).unwrap();
     }
 
     #[test]
