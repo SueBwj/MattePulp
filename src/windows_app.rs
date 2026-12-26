@@ -19,8 +19,9 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Shell::{NINF_KEY, NIN_SELECT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use locale::Visibility;
 use schedule_clock::{Clock, ScheduleSettings};
-use settings::Settings;
+use settings::{Settings, SettingsError};
 use texture::{generate_tile, TextureKind, KINDS};
 
 pub const ID_TOGGLE: u16 = 1001;
@@ -103,12 +104,26 @@ fn settings_notice(language: locale::Language, zh: &str, en: &str) {
     }
 }
 
+fn reload_notice(language: locale::Language) {
+    settings_notice(
+        language,
+        "设置文件已在外部更改。本次更改未保存。请重启柔纸以重新加载设置。",
+        "Settings changed on disk. Your edit was not saved. Restart MattePulp to reload settings.",
+    );
+}
+
 // MessageBox runs a nested message loop. Release APP and roll back any
 // outstanding preview before showing it.
-fn report_save(result: std::io::Result<bool>) -> bool {
+fn report_save(result: Result<bool, SettingsError>) -> bool {
     match result {
         Ok(changed) => changed,
-        Err(error) => {
+        Err(SettingsError::ChangedOnDisk) => {
+            reload_notice(
+                APP.with(|app| locale::effective_language(app.borrow().settings.language)),
+            );
+            false
+        }
+        Err(SettingsError::Io(error)) => {
             let language =
                 APP.with(|app| locale::effective_language(app.borrow().settings.language));
             settings_notice(language,
@@ -202,7 +217,7 @@ fn preview_paper(choice: Option<Paper>) {
     refresh_paper(before, after);
 }
 
-fn commit_paper(choice: Option<Paper>) -> std::io::Result<bool> {
+fn commit_paper(choice: Option<Paper>) -> Result<bool, SettingsError> {
     let (before, after, result) = APP.with(|app| {
         let mut app = app.borrow_mut();
         let before = app
@@ -225,6 +240,9 @@ fn commit_paper(choice: Option<Paper>) -> std::io::Result<bool> {
 fn refresh_paper(before: Paper, after: Paper) {
     if before != after {
         refresh_textures(before.texture != after.texture || before.tone != after.tone);
+        if (before.opacity_tenths == 0) != (after.opacity_tenths == 0) {
+            apply_visibility();
+        }
     }
 }
 
@@ -260,9 +278,17 @@ fn apply_visibility() {
         let snoozed = app.snoozed;
         let excluded = app.hidden_by_exclusion;
         let rules = &app.settings.schedule;
-        let result = rules.evaluate(&clock, manual, snoozed || excluded, false);
-        let visible = result.visible != 0;
-        unsafe { schedule_window::refresh(result, rules, &clock, manual, snoozed, excluded) };
+        let result = rules.evaluate(&clock, true, false, false);
+        let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
+        let visibility = Visibility::resolve(
+            manual,
+            snoozed,
+            excluded,
+            result.visible != 0,
+            paper.opacity_tenths,
+        );
+        let visible = visibility == Visibility::Visible;
+        unsafe { schedule_window::refresh(result, rules, &clock, visibility) };
         if app.applied_visibility != Some(visible) {
             app.applied_visibility = Some(visible);
             for o in &app.overlays {
@@ -344,15 +370,11 @@ fn rebuild_overlays() {
     }
 }
 
-pub(crate) fn save_schedule(rules: ScheduleSettings) -> bool {
+pub(crate) fn save_schedule(rules: ScheduleSettings) -> Result<(), SettingsError> {
     // The schedule dialog reports errors inline and keeps its draft.
-    let saved = APP
-        .with(|app| app.borrow_mut().settings.update(|s| s.schedule = rules))
-        .is_ok();
-    if saved {
-        poll_exclusion();
-    }
-    saved
+    APP.with(|app| app.borrow_mut().settings.update(|s| s.schedule = rules))?;
+    poll_exclusion();
+    Ok(())
 }
 
 fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
@@ -600,7 +622,11 @@ pub(crate) fn run() -> windows::core::Result<()> {
 
         let (loaded, repaired) = match Settings::load() {
             Ok(loaded) => loaded,
-            Err(error) => {
+            Err(SettingsError::ChangedOnDisk) => {
+                reload_notice(locale::system_language());
+                return Ok(());
+            }
+            Err(SettingsError::Io(error)) => {
                 settings_notice(locale::system_language(),
                     &format!("无法读取或迁移设置。请检查目录权限后重新启动。\n{}\n{error}", settings::settings_dir().display()),
                     &format!("Cannot read or migrate settings. Check folder permissions and restart.\n{}\n{error}", settings::settings_dir().display()));
@@ -700,9 +726,12 @@ mod tests {
         APP.with(|app| assert_eq!(app.borrow().preview.unwrap().texture, TextureKind::Mulberry));
         show_choice(ID_INT_BASE, false);
         APP.with(|app| {
-            let preview = app.borrow().preview.unwrap();
+            let app = app.borrow();
+            let preview = app.preview.unwrap();
             assert_eq!(preview.texture, saved.texture);
             assert_eq!(preview.alpha(), 0);
+            assert_eq!(app.applied_visibility, Some(false));
+            assert_eq!(app.settings, saved);
         });
         show_choice(ID_TONE_BASE + 1, false);
         APP.with(|app| assert_eq!(app.borrow().preview.unwrap().tone, Tone::LightWarm));
@@ -710,6 +739,7 @@ mod tests {
         APP.with(|app| {
             let app = app.borrow();
             assert_eq!(app.preview, None);
+            assert_eq!(app.applied_visibility, Some(true));
             assert_eq!(app.settings, saved);
             assert_eq!(app.texture_tile, generate_tile(saved.texture, 30));
         });

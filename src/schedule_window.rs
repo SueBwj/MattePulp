@@ -6,8 +6,9 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::locale::Language;
+use crate::locale::{Language, Visibility};
 use crate::schedule_clock::{Clock, ScheduleSettings};
+use crate::settings::SettingsError;
 
 const TIMED: u16 = 101;
 const START: u16 = 102;
@@ -203,7 +204,11 @@ unsafe fn get_text(hwnd: HWND, id: u16) -> String {
     String::from_utf16_lossy(&buffer[..length])
 }
 
-unsafe fn apply(hwnd: HWND, language: Language, save: impl FnOnce(ScheduleSettings) -> bool) {
+unsafe fn apply(
+    hwnd: HWND,
+    language: Language,
+    save: impl FnOnce(ScheduleSettings) -> Result<(), SettingsError>,
+) {
     let checked = |id| {
         GetDlgItem(hwnd, id)
             .is_ok_and(|button| SendMessageW(button, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1)
@@ -219,20 +224,21 @@ unsafe fn apply(hwnd: HWND, language: Language, save: impl FnOnce(ScheduleSettin
     let t = |zh, en| localized(language, zh, en);
     let invalid_time = draft.timed && !draft.valid_time();
     let invalid_location = draft.sunset && !draft.blank_location() && !draft.valid_location();
-    let message = if !save(draft) {
-        t("保存失败。请重试。", "Could not save. Try again.")
-    } else if invalid_time {
-        t(
+    let message = match save(draft) {
+        Err(SettingsError::ChangedOnDisk) => t(
+            "设置已在外部更改，未保存。请重启柔纸以重新加载。",
+            "Settings changed on disk. Restart MattePulp to reload.",
+        ),
+        Err(SettingsError::Io(_)) => t("保存失败。请重试。", "Could not save. Try again."),
+        Ok(()) if invalid_time => t(
             "请输入不同的开始和结束时间，格式为 HH:mm。",
             "Enter two different times in HH:mm format.",
-        )
-    } else if invalid_location {
-        t(
+        ),
+        Ok(()) if invalid_location => t(
             "纬度须为 −90 至 90，经度须为 −180 至 180，或清空两项。",
             "Latitude −90 to 90, longitude −180 to 180, or clear both.",
-        )
-    } else {
-        ""
+        ),
+        Ok(()) => "",
     };
     set_text(hwnd, MESSAGE, message);
 }
@@ -274,25 +280,13 @@ pub unsafe fn refresh(
     result: Evaluation,
     settings: &ScheduleSettings,
     clock: &Clock,
-    manual: bool,
-    snoozed: bool,
-    excluded: bool,
+    visibility: Visibility,
 ) {
     PANEL.with(|panel| {
         let mut panel = panel.borrow_mut();
         let Some(panel) = panel.as_mut() else { return };
         let t = |zh, en| localized(panel.language, zh, en);
-        let current = if !manual {
-            t("手动关闭", "Manually disabled")
-        } else if snoozed {
-            t("打盹中", "Snoozed")
-        } else if excluded {
-            t("前台应用已排除", "Frontmost app is excluded")
-        } else if result.visible != 0 {
-            t("覆盖已开启", "Coverage on")
-        } else {
-            t("覆盖已关闭", "Coverage off")
-        };
+        let current = visibility.label(panel.language);
         let rule_status = |code| match code {
             UNAVAILABLE => t("不可用", "unavailable"),
             INACTIVE => t("时段外", "outside hours"),
@@ -334,7 +328,7 @@ pub unsafe fn refresh(
             })
         {
             panel.preview = Some((clock.clone(), settings.clone()));
-            let preview = settings.evaluate(clock, manual, false, true);
+            let preview = settings.evaluate(clock, true, false, true);
             let next = if preview.has_next != 0 {
                 clock.format_local(preview.next_minute)
             } else {
@@ -362,6 +356,41 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn zero_intensity_hides_the_overlay_without_disabling_an_active_rule() {
+        let rules = ScheduleSettings {
+            timed: true,
+            ..ScheduleSettings::default()
+        };
+        let clock = Clock::now();
+        let evaluation = sue_paper::schedule::Evaluation {
+            timed: ACTIVE,
+            sunset: sue_paper::schedule::OFF,
+            visible: 1,
+            has_next: 0,
+            next_minute: 0,
+        };
+        unsafe {
+            let hwnd = create(HWND::default(), Language::En, &rules).unwrap();
+            PANEL.with(|panel| {
+                *panel.borrow_mut() = Some(Panel {
+                    hwnd,
+                    language: Language::En,
+                    preview: None,
+                })
+            });
+            for (strength, expected) in [(0, "Intensity is 0%"), (1, "Paper texture visible")] {
+                let visibility =
+                    Visibility::resolve(true, false, false, evaluation.visible != 0, strength);
+                refresh(evaluation, &rules, &clock, visibility);
+                let status = get_text(hwnd, STATUS);
+                assert!(status.contains(expected), "{status}");
+                assert!(status.contains("Schedule within hours"), "{status}");
+            }
+            SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    #[test]
     fn native_dialog_edits_independent_rules_and_retries_same_draft() {
         unsafe {
             let hwnd = create(HWND::default(), Language::En, &ScheduleSettings::default()).unwrap();
@@ -376,7 +405,11 @@ mod tests {
                 assert!(draft.valid_time());
                 assert_eq!(draft.latitude, "invalid");
                 attempts.set(attempts.get() + 1);
-                attempts.get() > 1
+                if attempts.get() == 1 {
+                    Err(SettingsError::Io(std::io::Error::other("test failure")))
+                } else {
+                    Ok(())
+                }
             };
             apply(hwnd, Language::En, save);
             assert_eq!(get_text(hwnd, MESSAGE), "Could not save. Try again.");
@@ -387,9 +420,12 @@ mod tests {
             apply(hwnd, Language::En, |draft| {
                 assert!(draft.timed && draft.sunset);
                 assert!(!draft.valid_location());
-                true
+                Ok(())
             });
             assert!(get_text(hwnd, MESSAGE).contains("clear both"));
+            apply(hwnd, Language::En, |_| Err(SettingsError::ChangedOnDisk));
+            assert!(get_text(hwnd, MESSAGE).contains("Restart MattePulp"));
+            assert_eq!(get_text(hwnd, LATITUDE), "invalid");
             SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             assert!(!IsWindow(hwnd).as_bool());
         }

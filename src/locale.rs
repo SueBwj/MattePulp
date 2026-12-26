@@ -241,28 +241,68 @@ pub struct MenuRequest<'a> {
     pub login_change_failed: bool,
 }
 
-impl MenuRequest<'_> {
-    fn visibility_label(&self, language: Language) -> &'static str {
-        let (zh, en) = if !self.enabled {
-            ("已隐藏 · 手动关闭", "Hidden · Manually disabled")
-        } else if self.snoozed {
-            ("已隐藏 · 打盹中", "Hidden · Snoozed")
-        } else if self.foreground_excluded {
-            ("已隐藏 · 前台应用已排除", "Hidden · Current app excluded")
-        } else if !self.schedule_visible {
-            (
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Disabled,
+    Snoozed,
+    Excluded,
+    OutsideHours,
+    ZeroIntensity,
+    Visible,
+}
+
+impl Visibility {
+    pub fn resolve(
+        enabled: bool,
+        snoozed: bool,
+        excluded: bool,
+        schedule_visible: bool,
+        opacity_tenths: u32,
+    ) -> Self {
+        if !enabled {
+            Self::Disabled
+        } else if snoozed {
+            Self::Snoozed
+        } else if excluded {
+            Self::Excluded
+        } else if !schedule_visible {
+            Self::OutsideHours
+        } else if opacity_tenths == 0 {
+            Self::ZeroIntensity
+        } else {
+            Self::Visible
+        }
+    }
+
+    pub fn label(self, language: Language) -> &'static str {
+        let (zh, en) = match self {
+            Self::Disabled => ("已隐藏 · 手动关闭", "Hidden · Manually disabled"),
+            Self::Snoozed => ("已隐藏 · 打盹中", "Hidden · Snoozed"),
+            Self::Excluded => ("已隐藏 · 前台应用已排除", "Hidden · Current app excluded"),
+            Self::OutsideHours => (
                 "已隐藏 · 不在定时或日落时段内",
                 "Hidden · Outside scheduled hours",
-            )
-        } else if self.opacity_tenths == 0 {
-            ("已隐藏 · 强度为 0%", "Hidden · Intensity is 0%")
-        } else {
-            ("纸张纹理显示中", "Paper texture visible")
+            ),
+            Self::ZeroIntensity => ("已隐藏 · 强度为 0%", "Hidden · Intensity is 0%"),
+            Self::Visible => ("纸张纹理显示中", "Paper texture visible"),
         };
         match language {
             Language::ZhHans => zh,
             Language::En => en,
         }
+    }
+}
+
+impl MenuRequest<'_> {
+    fn visibility_label(&self, language: Language) -> &'static str {
+        Visibility::resolve(
+            self.enabled,
+            self.snoozed,
+            self.foreground_excluded,
+            self.schedule_visible,
+            self.opacity_tenths,
+        )
+        .label(language)
     }
 }
 
