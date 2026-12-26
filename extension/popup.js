@@ -1,3 +1,4 @@
+import {finishEditor} from './finish-editor.js';
 import {
   DEFAULT_INTENSITY,
   DEFAULT_TEXTURE,
@@ -5,6 +6,7 @@ import {
   TEXTURES,
   isValidIntensity,
   isValidTextureId,
+  isValidTone,
 } from './textures.js';
 
 // Match PaperButton's sin² lift over the first 78% of the selection.
@@ -88,6 +90,9 @@ export function initPopup(root = document, api = chrome) {
       return button;
     }));
   }
+  root.getElementById('tones').setAttribute('aria-label', message('tone'));
+  const toneButtons = Array.from(root.querySelectorAll('[data-tone]'));
+  for (const button of toneButtons) button.textContent = message(button.dataset.tone);
   const textureButtons = Array.from(root.querySelectorAll('.texture-card'));
   const slider = root.getElementById('intensity-slider');
   const intensityValue = root.getElementById('intensity-value');
@@ -99,6 +104,7 @@ export function initPopup(root = document, api = chrome) {
     supported: false,
     active: false,
     texture: DEFAULT_TEXTURE,
+    tone: 'Original',
     intensity: DEFAULT_INTENSITY,
     retry: null,
     noticeMessage: '',
@@ -106,6 +112,7 @@ export function initPopup(root = document, api = chrome) {
 
   let uiSeq = 0;
   let pointerDragging = false;
+  let dragCancelled = false;
   let dragStartValue = DEFAULT_INTENSITY;
   let dragStartActive = false;
   let dragPreviewed = false;
@@ -115,6 +122,58 @@ export function initPopup(root = document, api = chrome) {
     for (const animation of grid.getAnimations({subtree: true})) animation.cancel();
   }
   reducedMotion?.addEventListener('change', stopSelection);
+
+  const container = root.getElementById('finish-editor');
+  let applying = false;
+  let previewPort;
+  function endPreview() {
+    if (!previewPort) return;
+    try {
+      previewPort.postMessage('done');
+    } catch {
+      // A suspended worker may already have closed the port.
+    }
+    previewPort.disconnect();
+    previewPort = null;
+  }
+  function beginPreview(kind) {
+    if (previewPort?.name.startsWith(kind + '/')) return;
+    endPreview();
+    const port = api.runtime.connect({name:kind + '/' + state.tabId + '/' + state.texture});
+    previewPort = port;
+    port.onDisconnect.addListener(() => {
+      if (previewPort !== port) return;
+      previewPort = null;
+      // The popup outlived its worker. Withdraw the draft through the new worker.
+      if (kind === 'finish') editor.dismiss();
+      else cancelDrag(true);
+    });
+  }
+  async function updateFinish(type, finish) {
+    const seq = ++uiSeq;
+    if (type === 'preview-finish') beginPreview('finish');
+    else endPreview();
+    if (type === 'save-finish') render();
+    const response = await send({type, texture:state.texture, finish});
+    if (seq !== uiSeq) return false;
+    if (response?.ok) {
+      if (type === 'save-finish') state.finish = response.finish;
+      state.noticeMessage = '';
+    } else if (type !== 'save-finish') {
+      state.noticeMessage = message('applyFailed');
+    }
+    render();
+    return Boolean(response?.ok);
+  }
+  const editor = container && finishEditor(container, message, {
+    preview: entry => updateFinish('preview-finish', entry),
+    cancel: () => updateFinish('cancel-finish'),
+    save: entry => updateFinish('save-finish', entry),
+    settled: render,
+  });
+  container?.querySelector('details').addEventListener('toggle', event => {
+    if (event.target.open) requestAnimationFrame(() => toggleBtn.scrollIntoView({block:'nearest'}));
+  });
 
   function render() {
     if (!state.ready) {
@@ -131,7 +190,8 @@ export function initPopup(root = document, api = chrome) {
       statusPill.textContent = message('off');
     }
 
-    const disabled = !state.ready || !state.supported;
+    const disabled = !state.ready || !state.supported || Boolean(editor?.busy);
+    editor?.update(state.finish, !state.ready || !state.supported || !state.active || applying);
     if (grid && (disabled || renderedTexture !== state.texture)) stopSelection();
     renderedTexture = state.texture;
     for (const button of textureButtons) {
@@ -139,6 +199,10 @@ export function initPopup(root = document, api = chrome) {
       button.setAttribute('aria-pressed', String(button.dataset.texture === state.texture));
     }
 
+    for (const button of toneButtons) {
+      button.disabled = disabled;
+      button.setAttribute('aria-pressed', String(button.dataset.tone === state.tone));
+    }
     slider.disabled = disabled;
     const percent = Math.round(state.intensity * 100 / MAX_INTENSITY);
     slider.value = String(percent);
@@ -166,6 +230,8 @@ export function initPopup(root = document, api = chrome) {
     if (typeof response.supported === 'boolean') state.supported = response.supported;
     if (typeof response.active === 'boolean') state.active = response.active;
     if (isValidTextureId(response.texture)) state.texture = response.texture;
+    if ('finish' in response) state.finish = response.finish;
+    if (isValidTone(response.tone)) state.tone = response.tone;
     if (isValidIntensity(response.intensity)) state.intensity = response.intensity;
   }
 
@@ -177,8 +243,8 @@ export function initPopup(root = document, api = chrome) {
       state.retry = null;
       return;
     }
-    if (response.errorCode === 'storage-save-failed') {
-      state.noticeMessage = message('saveFailed');
+    if (response.errorCode === 'storage-save-failed' || response.errorCode === 'storage-load-failed') {
+      state.noticeMessage = message(response.errorCode === 'storage-save-failed' ? 'saveFailed' : 'loadFailed');
       state.retry = response.retry ?? null;
       return;
     }
@@ -195,17 +261,28 @@ export function initPopup(root = document, api = chrome) {
     }
   }
 
-  async function commitApply(texture, intensity, persist) {
+  // A later edit may cancel an in-flight render. Carry only the user's unconfirmed edits forward.
+  const pendingFields = new Set();
+  async function commitApply(texture, intensity, edits = [], tone = state.tone) {
+    endPreview();
+    editor?.discard();
+    applying = true;
+    for (const key of edits) pendingFields.add(key);
+    const fields = pendingFields.size ? [...pendingFields] : undefined;
     const seq = ++uiSeq;
     state.texture = texture;
+    state.tone = tone;
     state.intensity = intensity;
     state.active = true;
     state.noticeMessage = '';
     state.retry = null;
     render();
 
-    const response = await send({type: 'apply', texture, intensity, persist});
+    const response = await send({type: 'apply', texture, intensity, tone, fields, persist: Boolean(fields),
+      ...(!fields && state.finish && {finish:state.finish})});
+    applying = false;
     if (seq !== uiSeq || response?.cancelled) return;
+    pendingFields.clear();
     applyServerState(response ?? {});
     if (response?.ok) {
       state.noticeMessage = '';
@@ -217,6 +294,9 @@ export function initPopup(root = document, api = chrome) {
   }
 
   async function previewIntensity(intensity) {
+    if (pointerDragging) beginPreview('intensity');
+    else endPreview();
+    editor?.discard();
     const seq = ++uiSeq;
     state.intensity = intensity;
     state.active = true;
@@ -224,7 +304,8 @@ export function initPopup(root = document, api = chrome) {
     state.retry = null;
     render();
 
-    const response = await send({type: 'preview-intensity', texture: state.texture, intensity});
+    const response = await send({type: 'preview-intensity', texture: state.texture, intensity, tone: state.tone,
+      ...(state.finish && {finish:state.finish})});
     if (seq !== uiSeq || response?.cancelled) return;
     if (response?.ok) {
       applyServerState(response);
@@ -241,22 +322,32 @@ export function initPopup(root = document, api = chrome) {
       const texture = button.dataset.texture;
       if (!isValidTextureId(texture)) return;
       const changed = texture !== state.texture;
-      void commitApply(texture, state.intensity, true);
+      void commitApply(texture, state.intensity, ['texture']);
       if (changed && reducedMotion && !reducedMotion.matches) {
         animateSelection(button);
       }
     });
   }
 
+  for (const button of toneButtons) {
+    button.addEventListener('click', () => {
+      if (!state.ready || !state.supported) return;
+      void commitApply(state.texture, state.intensity, ['tone'], button.dataset.tone);
+    });
+  }
+
   slider.addEventListener('pointerdown', () => {
     if (!state.ready || !state.supported) return;
+    dragCancelled = false;
     pointerDragging = true;
-    dragStartValue = sliderIntensity(slider);
+    dragStartValue = state.intensity;
     dragStartActive = state.active;
     dragPreviewed = false;
   });
 
+  slider.addEventListener('keydown', () => { dragCancelled = false; });
   slider.addEventListener('input', () => {
+    if (dragCancelled) return render();
     if (!state.ready || !state.supported) return;
     const value = sliderIntensity(slider);
     if (!isValidIntensity(value)) return;
@@ -265,57 +356,69 @@ export function initPopup(root = document, api = chrome) {
   });
 
   slider.addEventListener('change', () => {
-    if (!state.ready || !state.supported) return;
-    pointerDragging = false;
-    dragPreviewed = false;
+    // Chrome can dispatch change on popup teardown without a pointerup.
+    if (!state.ready || !state.supported || pointerDragging || dragCancelled) return;
     const value = sliderIntensity(slider);
     if (!isValidIntensity(value)) return;
-    void commitApply(state.texture, value, true);
+    void commitApply(state.texture, value, ['intensity']);
   });
 
   slider.addEventListener('pointerup', () => {
     if (!pointerDragging) return;
     const wasPreviewed = dragPreviewed;
-    const startValue = dragStartValue;
+    const startValue = Math.round(dragStartValue * 100 / MAX_INTENSITY);
     const startActive = dragStartActive;
     queueMicrotask(() => {
       if (!pointerDragging) return;
       pointerDragging = false;
       dragPreviewed = false;
       const current = sliderIntensity(slider);
-      if (!wasPreviewed || !isValidIntensity(current) || current !== startValue) return;
+      if (!wasPreviewed || !isValidIntensity(current) || Number(slider.value) !== startValue) return;
       if (!startActive) {
-        void commitApply(state.texture, current, true);
+        void commitApply(state.texture, dragStartValue, ['intensity']);
       } else {
-        void send({type: 'cancel-preview'}).then(response => {
-          if (response?.ok && typeof response.active === 'boolean') {
-            applyServerState(response);
-            render();
-          }
-        });
+        void cancelPreview();
       }
     });
   });
 
-  slider.addEventListener('pointercancel', () => {
+  async function cancelPreview(reconnect = false) {
+    endPreview();
+    const seq = ++uiSeq;
+    state.active = dragStartActive;
+    state.intensity = dragStartValue;
+    render();
+    const response = await send({type: 'cancel-preview', reconnect});
+    if (seq !== uiSeq || response?.cancelled) return;
+    applyServerState(response ?? {});
+    if (!response?.ok) applyErrorNotice(response ?? {});
+    render();
+  }
+
+  function cancelDrag(reconnect = false) {
     if (!pointerDragging) return;
     pointerDragging = false;
+    dragCancelled = true;
+    if (dragPreviewed) void cancelPreview(reconnect);
     dragPreviewed = false;
-    const seq = ++uiSeq;
-    void send({type: 'cancel-preview'}).then(response => {
-      if (seq !== uiSeq || !response?.ok) return;
-      applyServerState(response);
-      render();
-    });
+  }
+  slider.addEventListener('pointercancel', () => cancelDrag());
+  root.defaultView?.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !pointerDragging || !dragPreviewed) return;
+    event.preventDefault();
+    cancelDrag();
   });
 
   toggleBtn.addEventListener('click', () => {
     if (!state.ready || !state.supported) return;
     if (!state.active) {
-      void commitApply(state.texture, state.intensity, false);
+      void commitApply(state.texture, state.intensity);
       return;
     }
     const seq = ++uiSeq;
+    pendingFields.clear();
+    endPreview();
+    editor?.discard();
     state.active = false;
     state.noticeMessage = '';
     state.retry = null;
@@ -329,10 +432,33 @@ export function initPopup(root = document, api = chrome) {
     });
   });
 
+  async function loadState() {
+    const seq = ++uiSeq;
+    const response = await send({type: 'get-state'});
+    if (seq !== uiSeq) return;
+    state.ready = true;
+    state.noticeMessage = '';
+    state.retry = null;
+    if (response?.ok) applyServerState(response);
+    if (!response?.ok || !state.supported) {
+      state.supported = false;
+      state.noticeMessage = message('blocked');
+    } else if (response.storageLoadFailed) {
+      state.noticeMessage = message('loadFailed');
+      state.retry = {type:'get-state'};
+    }
+    render();
+  }
+
   retryBtn.addEventListener('click', () => {
     if (!state.ready || !state.supported || !state.retry) return;
-    const {texture, intensity, persist} = state.retry;
-    void commitApply(texture, intensity, Boolean(persist));
+    if (state.retry.type === 'get-state') {
+      retryBtn.disabled = true;
+      void loadState();
+      return;
+    }
+    const {texture, intensity, fields, tone} = state.retry;
+    void commitApply(texture, intensity, fields, tone);
   });
 
   render();
@@ -349,20 +475,7 @@ export function initPopup(root = document, api = chrome) {
         return;
       }
       state.tabId = tabId;
-      const response = await send({type: 'get-state'});
-      state.ready = true;
-      if (response?.ok) {
-        applyServerState(response);
-        if (!response.supported) {
-          state.noticeMessage = message('blocked');
-        } else if (response.storageLoadFailed) {
-          state.noticeMessage = message('loadFailed');
-        }
-      } else {
-        state.supported = false;
-        state.noticeMessage = message('blocked');
-      }
-      render();
+      await loadState();
     } catch {
       state.ready = true;
       state.supported = false;

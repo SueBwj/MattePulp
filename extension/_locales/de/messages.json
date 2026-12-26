@@ -45,7 +45,7 @@
     "message": "Papierstruktur konnte nicht aktualisiert werden."
   },
   "loadFailed": {
-    "message": "Einstellungen nicht lesbar. Standardwerte werden verwendet."
+    "message": "Gespeicherte Einstellungen konnten nicht geladen werden."
   },
   "shown": {
     "message": "Papierstruktur auf dieser Seite aktiviert."
@@ -76,5 +76,83 @@
   },
   "Mulberry": {
     "message": "Maulbeerpapier"
+  },
+  "tone": {
+    "message": "Farbton"
+  },
+  "Original": {
+    "message": "Original"
+  },
+  "LightWarm": {
+    "message": "Leicht warm"
+  },
+  "WarmPaper": {
+    "message": "Warmes Papier"
+  },
+  "finishLabel": {
+    "message": "Struktur"
+  },
+  "finish_original": {
+    "message": "Original"
+  },
+  "finish_adaptive": {
+    "message": "Adaptiv"
+  },
+  "finish_fine": {
+    "message": "Fein und rauscharm"
+  },
+  "finish_coarse": {
+    "message": "Grobes Korn"
+  },
+  "finish_fiber": {
+    "message": "Natürliche Langfasern"
+  },
+  "finish_custom": {
+    "message": "Individuell"
+  },
+  "advanced": {
+    "message": "Feineinstellung"
+  },
+  "backgroundLabel": {
+    "message": "Hintergrund"
+  },
+  "finish_auto": {
+    "message": "Automatisch"
+  },
+  "finish_light": {
+    "message": "Hell"
+  },
+  "finish_dark": {
+    "message": "Dunkel"
+  },
+  "finish_scale": {
+    "message": "Texturgröße"
+  },
+  "finish_contrast": {
+    "message": "Kornkontrast"
+  },
+  "finish_base": {
+    "message": "Deckkraft"
+  },
+  "finish_fibers": {
+    "message": "Faserdichte"
+  },
+  "finish_adapt": {
+    "message": "Anpassung"
+  },
+  "finish_soften": {
+    "message": "Kornweichheit"
+  },
+  "resetFinish": {
+    "message": "Original wiederherstellen"
+  },
+  "cancelFinish": {
+    "message": "Abbrechen"
+  },
+  "saveFinish": {
+    "message": "Speichern"
+  },
+  "finishSaved": {
+    "message": "Gespeichert"
   }
 }

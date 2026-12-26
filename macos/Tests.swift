@@ -137,6 +137,23 @@ func settingsTests(_ scratch: URL) throws {
     let decoded = try JSONDecoder().decode(Settings.self, from: data)
     require(decoded == oldTone, "invalid tone preserves every other field")
   }
+  for (key, bad) in [
+    ("enabled", "1"), ("texture", "[]"), ("language", "{}"), ("exclusions", "false"),
+    ("intensity", "-1"), ("tone", "0"), ("schedule", "null"),
+  ] {
+    var expected = Settings()
+    let intact: String
+    if key == "enabled" {
+      intact = #""texture":"RicePaper""#
+      expected.texture = "RicePaper"
+    } else {
+      intact = #""enabled":false"#
+      expected.enabled = false
+    }
+    let data = Data("{\"\(key)\":\(bad),\(intact)}".utf8)
+    let decoded = try JSONDecoder().decode(Settings.self, from: data)
+    require(decoded == expected, "bad \(key) falls back independently")
+  }
   let unknown = try JSONDecoder().decode(
     Settings.self,
     from: Data("{\"enabled\":false,\"intensity\":15,\"language\":\"xx\"}".utf8))
@@ -217,7 +234,7 @@ func settingsTests(_ scratch: URL) throws {
         settings.exclusions = excluded ? ["fixture"] : []
         let visibility = Visibility(snoozeUntil: snoozed ? now.addingTimeInterval(60) : nil)
         require(
-          visibility.isVisible(settings: settings, foreground: "fixture", now: now)
+          visibility.evaluate(settings: settings, foreground: "fixture", now: now).state.isVisible
             == (enabled && !snoozed && !excluded), "visibility truth table")
       }
     }
@@ -225,7 +242,8 @@ func settingsTests(_ scratch: URL) throws {
   settings.enabled = true
   settings.exclusions = []
   require(
-    Visibility(snoozeUntil: now).isVisible(settings: settings, foreground: nil, now: now),
+    Visibility(snoozeUntil: now).evaluate(settings: settings, foreground: nil, now: now).state
+      .isVisible,
     "snooze expires at deadline")
   print(
     "PASS: settings defaults, normalization, atomic replacement, corruption and visibility states")
@@ -539,6 +557,322 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     require(view.percentLabel.stringValue == "\(percent)%", "one-percent slider steps")
   }
   print("PASS: approved reduction native menus and slider")
+}
+
+@MainActor
+func visibilityMenuTests(resources: URL, scratch: URL) throws {
+  let directory = scratch.appendingPathComponent("visibility-menu")
+  let app = try AppController(settingsDirectory: directory, resources: resources)
+  var settings = Settings()
+  settings.language = "en"
+  settings.enabled = false
+  settings.intensity = 0
+  try settings.save(to: app.settingsURL)
+  app.foregroundIdentityProvider = { nil }
+  try app.start(presentUI: false)
+  defer { app.shutdown() }
+  let menu = NSMenu()
+  func check(_ title: String) {
+    app.populateMenu(menu, foreground: nil)
+    let row = menu.item(withTitle: title)
+    require(
+      row != nil && row?.action == nil && row?.accessibilityLabel() == title,
+      "expected native visibility row \(title), got \(menu.items.map(\.title))")
+  }
+  check("Manually disabled")
+  app.snooze(for: 60)
+  check("Manually disabled")
+  menu.performActionForItem(at: 0)
+  check("Snoozed")
+  app.resume()
+  check("Hidden at 0% intensity")
+  app.previewIntensity(1)
+  check("Paper visible")
+  app.cancelIntensityPreview()
+  check("Hidden at 0% intensity")
+  for language in AppLanguage.allCases {
+    let titles = Visibility.State.allCases.map(language.visibilityTitle)
+    require(
+      Set(titles).count == titles.count && !titles.contains(""),
+      "each visibility reason has a distinct localized title")
+  }
+
+  let zone = TimeZone(secondsFromGMT: 0)!
+  let noon = Date(timeIntervalSince1970: 12 * 3600)
+  func state(_ visibility: Visibility = Visibility()) -> Visibility.State {
+    visibility.evaluate(settings: settings, foreground: "fixture", now: noon, zone: zone).state
+  }
+  settings.schedule.timed = true
+  settings.schedule.sunset = true
+  settings.exclusions = ["fixture"]
+  let snoozed = Visibility(snoozeUntil: noon.addingTimeInterval(10))
+  require(state(snoozed) == .disabled, "manual off overrides all suppressors")
+  settings.enabled = true
+  require(state(snoozed) == .snoozed, "snooze overrides exclusion")
+  require(state() == .excluded, "exclusion overrides inactive hours")
+  settings.exclusions = []
+  require(state() == .outsideSchedule, "inactive daily rule with missing sunset beats zero")
+  settings.schedule.start = "11:00"
+  settings.schedule.end = "13:00"
+  require(state() == .zeroIntensity, "active rule cannot show zero opacity")
+  settings.intensity = 1
+  require(state() == .scheduled, "valid active rule wins despite missing sunset")
+  settings.schedule.start = "invalid"
+  require(state() == .visible, "unavailable rules fall back to manual visibility")
+  settings = try JSONDecoder().decode(Settings.self, from: Data(#"{"intensity":0.1}"#.utf8))
+  require(state() == .visible, "positive legacy opacity does not count as zero")
+  print("PASS: visibility precedence, schedule fallback and localized reasons")
+  print("PASS: manual, snooze, zero and live preview status in the native menu")
+}
+
+@MainActor
+func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throws {
+  let fm = FileManager.default
+  for scenario in ["corrupt", "denied"] {
+    let directory = scratch.appendingPathComponent("toggle-\(scenario)")
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("settings.json")
+    var saved = Settings()
+    saved.enabled = false
+    saved.texture = "RicePaper"
+    let original = scenario == "corrupt" ? Data("{".utf8) : try JSONEncoder().encode(saved)
+    try original.write(to: url)
+    if scenario == "denied" {
+      try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+    }
+
+    // Keep the real preview queue and cache. Fail only the coarse finish.
+    let coarse = PaperFinish(entry: .object(["preset": .string("coarse")]))
+    func launch() throws -> AppController {
+      let app = try AppController(settingsDirectory: directory, resources: resources) { key, data in
+        if key == TileKey(texture: key.texture, tone: key.tone, finish: coarse) {
+          throw NSError(domain: "Fixture", code: 3)
+        }
+        return try key.render(data)
+      }
+      app.foregroundIdentityProvider = { "com.example.fixture" }
+      if fixturesOnly { app.screensProvider = { [] } }
+      try app.start()
+      return app
+    }
+    let app = try launch()
+    let menu = app.statusItem!.menu!
+    let text = MenuText.resolved(saved: nil)
+    func check(enabled: Bool, renderFailed: Bool = false) {
+      require(
+        menu.items[0].state == (enabled ? .on : .off),
+        "the current menu reflects the manual switch immediately")
+      app.populateMenu(menu, foreground: nil)
+      let title = text.language.visibilityTitle(enabled ? .visible : .disabled)
+      require(
+        app.settings.enabled == enabled && menu.items[0].title == text.sessionToggle
+          && menu.items[0].state == (enabled ? .on : .off)
+          && menu.item(withTitle: title)?.accessibilityLabel() == title
+          && app.statusItem?.button?.appearsDisabled == !enabled
+          && (fixturesOnly || !app.overlays.isEmpty)
+          && app.overlays.allSatisfy { $0.isVisible == enabled },
+        "\(scenario): manual switch, status, menu and overlays must agree on enabled=\(enabled)")
+      require(
+        app.lastError == .loadFailed && menu.item(withTitle: text.loadFailed) != nil
+          && menu.item(withTitle: text.showSettingsFolder)?.isEnabled == true
+          && menu.item(withTitle: text.showSettingsFolder)?.action
+            == #selector(AppController.showSettingsFolder),
+        "session changes retain the recovery notice and settings folder action")
+      require(
+        (menu.item(withTitle: text.language.finishRenderFailed) != nil) == renderFailed,
+        "the menu reports rendering failures separately until rendering recovers")
+    }
+    check(enabled: true)
+    menu.performActionForItem(at: 0)
+    check(enabled: false)
+    func previewCoarse(_ controller: AppController) -> FinishEditor {
+      controller.presentIntensityPanel = { panel, _ in
+        panel.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        panel.orderBack(nil)
+      }
+      let menu = controller.statusItem!.menu!
+      let title = text.intensityTitle(controller.settings.intensity)
+      let index = menu.indexOfItem(withTitle: title)
+      require(index >= 0, "paper settings available while switched off")
+      menu.performActionForItem(at: index)
+      let editor = controller.intensityPanel!.editor.finishEditor
+      editor.presets.selectItem(at: PaperFinish.Preset.allCases.firstIndex(of: .coarse)!)
+      _ = editor.presets.sendAction(editor.presets.action, to: editor.presets.target)
+      return editor
+    }
+    let editor = previewCoarse(app)
+    let deadline = Date().addingTimeInterval(3)
+    while editor.status.stringValue == text.language.finishPreview && Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    require(
+      editor.status.stringValue == text.language.finishRenderFailed,
+      "the preview callback reports a render error, not a failed save")
+    check(enabled: false, renderFailed: true)
+    editor.cancel.performClick(nil)
+    require(editor.status.stringValue.isEmpty, "cancel clears the failed preview")
+    check(enabled: false)
+    app.intensityPanel?.close()
+    app.previewIntensity(42)
+    app.commitIntensity()
+    require(app.settings.intensity == Settings().intensity, "other edits still roll back")
+    let workspace = NSWorkspace.shared.notificationCenter
+    for name in [
+      NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+      NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+    ] {
+      workspace.post(name: name, object: nil)
+      check(enabled: false)
+    }
+    NotificationCenter.default.post(
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    check(enabled: false)
+    if !fixturesOnly && scenario == "corrupt" {
+      app.presentScheduleWindow = { window in
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderBack(nil)
+      }
+      app.showSchedule()
+      app.snooze(for: 0.05)
+      // Let both the snooze and the two-second schedule refresh fire.
+      RunLoop.main.run(until: Date().addingTimeInterval(2.2))
+      require(app.visibility.snoozeUntil == nil, "snooze expired")
+      check(enabled: false)
+    }
+    menu.performActionForItem(at: 0)
+    check(enabled: true)
+    menu.performActionForItem(at: 0)
+    check(enabled: false)
+    app.shutdown()
+
+    let restarted = try launch()
+    require(
+      restarted.lastError == .loadFailed && restarted.settings.enabled
+        && (fixturesOnly || !restarted.overlays.isEmpty)
+        && restarted.overlays.allSatisfy { $0.isVisible },
+      "temporary off expires on relaunch")
+    restarted.shutdown()
+    if scenario == "denied" {
+      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    require((try? Data(contentsOf: url)) == original, "original bytes survive both launches")
+    if scenario == "corrupt" { try saved.save(to: url) }
+    let recovered = try launch()
+    defer { recovered.shutdown() }
+    require(recovered.lastError == nil && recovered.settings == saved, "repair reloads on launch")
+    recovered.toggle()
+    saved.enabled = true
+    require((try? Settings.load(from: url)) == saved, "repair restores normal persistence")
+    let writable = previewCoarse(recovered)
+    writable.save.performClick(nil)
+    let reopened = recovered.statusItem!.menu!
+    recovered.populateMenu(reopened, foreground: nil)
+    require(
+      writable.status.stringValue == text.language.finishRenderFailed
+        && reopened.item(withTitle: text.language.finishRenderFailed) != nil
+        && reopened.item(withTitle: text.showSettingsFolder) == nil
+        && recovered.lastError == nil && recovered.settings == saved
+        && (try? Settings.load(from: url)) == saved,
+      "rendering during save cannot be mistaken for a settings error")
+    print("PASS: \(scenario) settings, temporary off, failed render, recovery menu and restart")
+  }
+}
+
+@MainActor
+func recoveryTests(resources: URL, scratch: URL) throws {
+  let fm = FileManager.default
+  for scenario in ["mixed", "corrupt", "read", "write"] {
+    let directory = scratch.appendingPathComponent("recovery-\(scenario)")
+    let app = try AppController(settingsDirectory: directory, resources: resources)
+    defer { app.shutdown() }
+    app.foregroundIdentityProvider = { nil }
+    let url = app.settingsURL
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let mixed = """
+      {"enabled":false,"language":"en","texture":"RicePaper","intensity":15,
+       "exclusions":["fixture",5,null,{},["bad"]],"schedule":{"timed":true}}
+      """
+    let source = Data((scenario == "corrupt" ? "{" : mixed).utf8)
+    if scenario == "read" {
+      try fm.createDirectory(at: url, withIntermediateDirectories: false)
+    } else if scenario == "write" {
+      try Settings().save(to: url)
+    } else {
+      try source.write(to: url)
+    }
+    try app.start(presentUI: false)
+    let menu = NSMenu()
+    app.populateMenu(menu, foreground: nil)
+    let before = app.settings
+    if scenario == "write" {
+      try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+    } else if scenario == "read" {
+      try fm.removeItem(at: url)
+      try source.write(to: url)
+    }
+    let text = MenuText.resolved(saved: before.language)
+    menu.item(withTitle: text.toneMenu)!.submenu!.performActionForItem(at: 1)
+    require(!app.firstLaunch, "existing settings never trigger language entry")
+    if scenario == "mixed" {
+      require(
+        !before.enabled && before.opacity == 15 && before.texture == "RicePaper"
+          && before.language == "en" && before.exclusions == ["fixture"] && before.schedule.timed,
+        "valid fields and entries survive a mixed exclusion list")
+      require(
+        menu.item(withTitle: text.notice(.partialSettings)) != nil
+          && app.settings.tone == .lightWarm,
+        "partial recovery warns before the first edit")
+      app.toggle()
+      let files = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+      let originals = files.filter { $0.lastPathComponent.hasPrefix("settings-original-") }
+      require(
+        originals.count == 1 && (try? Data(contentsOf: originals[0])) == source,
+        "first save preserves a byte-exact original once")
+      require((try? Settings.load(from: url)) == app.settings, "recovered settings reopen")
+    } else {
+      app.previewIntensity(12)
+      app.commitIntensity()
+      app.populateMenu(menu, foreground: nil)
+      let notice: MenuNotice = scenario == "write" ? .saveFailed : .loadFailed
+      require(
+        app.settings == before && app.previewIntensity == nil && app.lastError == notice
+          && menu.item(withTitle: text.notice(notice)) != nil
+          && menu.item(withTitle: text.showSettingsFolder)?.action
+            == #selector(AppController.showSettingsFolder),
+        "storage failure rolls back both editing paths and offers recovery")
+      if scenario == "write" {
+        menu.performActionForItem(at: 0)
+        app.populateMenu(menu, foreground: nil)
+        require(
+          app.settings == before && menu.items[0].state == .on && app.lastError == .saveFailed,
+          "a failed save after successful load rolls back the switch")
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        require((try? Settings.load(from: url)) == before, "failed atomic write keeps original")
+        app.toggle()
+        require(app.lastError == nil && !app.settings.enabled, "retry after restoring write access")
+        try source.write(to: url)
+        app.toggle()
+        require(app.lastError == .saveFailed, "external edits require a reload")
+      }
+      require((try? Data(contentsOf: url)) == source, "never overwrite a recovered original")
+    }
+  }
+  for (value, percent) in [(15.0, 50), (20.0, 67), (30.0, 100), (20.2, 67)] {
+    let directory = scratch.appendingPathComponent("opacity-\(value)")
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let app = try AppController(settingsDirectory: directory, resources: resources)
+    defer { app.shutdown() }
+    app.foregroundIdentityProvider = { nil }
+    try Data("{\"intensity\":\(value),\"language\":\"en\"}".utf8).write(to: app.settingsURL)
+    try app.start(presentUI: false)
+    let menu = NSMenu()
+    app.populateMenu(menu, foreground: nil)
+    require(app.settings.intensity == percent && app.lastError == nil, "legacy file loads cleanly")
+    menu.item(withTitle: "Tone")!.submenu!.performActionForItem(at: 2)
+    let saved = try Settings.load(from: app.settingsURL)
+    require(saved.opacity == value && saved.tone == .warmPaper, "tone preserves legacy precision")
+  }
+  print("PASS: partial recovery, original backup, read/write failures and tone-only opacity")
 }
 
 @MainActor
@@ -1097,7 +1431,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       panel!.styleMask.contains(.nonactivatingPanel) && panel!.canBecomeKey
         && !panel!.canBecomeMain,
       "intensity panel is focusable without activating the app")
-    let view = panel!.contentView as! IntensitySliderView
+    let view = panel!.editor
     let slider = view.slider
     require(slider.window === panel, "slider lives in the native panel window")
     require(view.paperButtons[2].state == .on, "panel reflects menu texture")
@@ -1124,21 +1458,66 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       view.percent == 67 && view.percentLabel.stringValue == "67%"
         && slider.accessibilityValueDescription() == "67%" && currentOverlayIntensity() == 67,
       "slider starts synchronized with the persisted intensity")
+    let finish = view.finishEditor
+    let before = controller.paperImage
+    finish.presets.selectItem(at: 4)
+    _ = finish.presets.sendAction(finish.presets.action, to: finish.presets.target)
     let frontmostBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-      require(panel!.firstResponder === slider, "panel routes keyboard responder to the slider")
-      if !self.skipForegroundTests {
-        require(panel!.isKeyWindow, "panel takes keyboard focus on the slider")
-        require(
-          NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostBefore,
-          "opening the panel does not change the frontmost application")
+    waitForFinishChange(from: before) {
+      let preview = self.controller.paperImage
+      require(
+        preview !== before && self.controller.settings.finish.preset == .original,
+        "live finish preview")
+      let workspace = NSWorkspace.shared.notificationCenter
+      for name in [
+        NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+        NSWorkspace.screensDidWakeNotification,
+      ] {
+        workspace.post(name: name, object: nil)
       }
-      self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 68) {
-        self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 69) {
-          self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 68) {
-            self.exerciseAccessibility(view)
+      require(
+        self.controller.overlays.allSatisfy {
+          let tile = $0.contentView as? TextureView
+          return tile?.image === preview && tile?.textureScale == 1.3 && $0.isVisible
+        }, "wake keeps finish and scale")
+      let appearance = NSApp.appearance
+      let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      NSApp.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+      self.waitForFinishChange(from: preview) {
+        require(
+          self.controller.settings.finish.preset == .original, "appearance preview never writes")
+        NSApp.appearance = appearance
+        finish.cancel.performClick(nil)
+        require(self.controller.paperImage === before, "native cancel restores original")
+        print(
+          "PASS: live finish preview, app appearance switch, synthetic sleep/wake notifications and rollback"
+        )
+        require(panel!.firstResponder === slider, "panel routes keyboard responder to the slider")
+        if !self.skipForegroundTests {
+          require(panel!.isKeyWindow, "panel takes keyboard focus on the slider")
+          require(
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostBefore,
+            "opening the panel does not change the frontmost application")
+        }
+        self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 68) {
+          self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 69) {
+            self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 68) {
+              self.exerciseAccessibility(view)
+            }
           }
         }
+      }
+    }
+
+  }
+
+  func waitForFinishChange(from image: CGImage?, attempts: Int = 100, done: @escaping () -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+      if self.controller.paperImage !== image {
+        done()
+      } else {
+        require(attempts > 0, "finish preview did not update after a preset or appearance change")
+        self.waitForFinishChange(from: image, attempts: attempts - 1, done: done)
       }
     }
   }
@@ -1203,6 +1582,10 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Drag from 68 through interior stops (50, 25) to interior 17, then test endpoints 0 and 100.
     exerciseDrag(view, from: 68, through: [50, 25], to: 17) {
       self.exerciseDrag(view, from: 17, through: [14, 9], to: 0) {
+        require(
+          self.controller.overlays.allSatisfy { !$0.isVisible }
+            && self.controller.statusItem?.button?.appearsDisabled == true,
+          "zero strength hides the overlays and dims the menu bar icon")
         // Left arrow at lower endpoint 0 stays clamped at 0.
         self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 0) {
           self.exerciseDrag(view, from: 0, through: [12, 50, 75], to: 100) {
@@ -1398,7 +1781,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let menu = controller.statusItem!.menu!
     controller.menuNeedsUpdate(menu)
     menu.performActionForItem(at: 2)
-    let view = controller.intensityPanel!.contentView as! IntensitySliderView
+    let view = controller.intensityPanel!.editor
     let url = controller.settingsURL
     let backup = url.deletingLastPathComponent().appendingPathComponent("settings-backup.json")
     do {
@@ -1462,8 +1845,15 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let menu = controller.statusItem!.menu!
     controller.menuNeedsUpdate(menu)
     menu.performActionForItem(at: 2)
-    let view = controller.intensityPanel!.contentView as! IntensitySliderView
+    let view = controller.intensityPanel!.editor
+    let finish = view.finishEditor
+    finish.presets.selectItem(at: 1)
+    _ = finish.presets.sendAction(finish.presets.action, to: finish.presets.target)
+    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+      require(
+        self.controller.overlays.allSatisfy { !$0.isVisible },
+        "adaptive wake preview respects snooze")
       self.sliderStep(view, keyCode: 124, characters: "\u{F703}", target: 18) {
         require(
           self.controller.overlays.allSatisfy { !$0.isVisible },
@@ -1479,7 +1869,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           menu.performActionForItem(at: 0)  // disable
           self.controller.menuNeedsUpdate(menu)
           menu.performActionForItem(at: 2)
-          let disabledView = self.controller.intensityPanel!.contentView as! IntensitySliderView
+          let disabledView = self.controller.intensityPanel!.editor
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             self.sliderStep(disabledView, keyCode: 123, characters: "\u{F702}", target: 17) {
               require(
@@ -1586,6 +1976,10 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       controller.overlays.allSatisfy { !$0.isVisible },
       "daily rule remains active when sunset is unavailable")
     require(
+      menu.item(withTitle: "当前不在定时时段内") != nil
+        && fields.contains { $0.stringValue.contains("当前不在定时时段内") },
+      "menu and schedule window agree on inactive hours")
+    require(
       fields.contains { $0.stringValue.contains("请输入坐标") }
         && fields.contains { $0.stringValue.contains("下次自动变化") },
       "native status shows missing location and the next change")
@@ -1664,7 +2058,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
           menu.item(at: 2)!.title == "纸纹设置 - 17%…",
           "restart recovers menu intensity readout")
         menu.performActionForItem(at: 2)
-        let excludedView = controller.intensityPanel!.contentView as! IntensitySliderView
+        let excludedView = controller.intensityPanel!.editor
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
           self.sliderStep(excludedView, keyCode: 124, characters: "\u{F703}", target: 18) {
             require(
@@ -1761,6 +2155,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     menu.performActionForItem(at: index)
     require(
       controller.overlays.allSatisfy { !$0.isVisible }, "menu excludes separate frontmost process")
+    require(menu.item(withTitle: "前台应用已排除") != nil, "live menu explains exclusion")
     // While the excluded fixture remains the frontmost application, the panel must take
     // keyboard focus without activating this app and without unhiding its overlays.
     controller.menuNeedsUpdate(menu)
@@ -1771,7 +2166,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       panel != nil && panel!.isVisible
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == fixturePID,
       "panel opens without stealing frontmost from the excluded application")
-    let excludedView = panel!.contentView as! IntensitySliderView
+    let excludedView = panel!.editor
     // The WindowServer can deliver key status after the menu action returns.
     func awaitFocus(_ attempts: Int) {
       guard panel!.isKeyWindow && panel!.firstResponder === excludedView.slider else {
@@ -1872,12 +2267,207 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   }
 }
 
+@MainActor
+func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) throws {
+  struct Vectors: Decodable {
+    struct Sample: Decodable {
+      let entry: FinishValue
+      let controls: [Int]
+      let tone: PaperTone?
+      let bgra: [String]
+    }
+    let paper: String
+    let points: [[Int]]
+    let cases: [Sample]
+    let fallbacks: [FinishValue]
+  }
+  let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: fixture))
+  let store = try TextureStore(directory: resources.appendingPathComponent("Textures"))
+  let neutral = try store.neutral(vectors.paper)
+  for entry in vectors.fallbacks {
+    require(PaperFinish(entry: entry).preset == .original, "invalid finish falls back locally")
+  }
+  for sample in vectors.cases {
+    let finish = PaperFinish(entry: sample.entry)
+    require(finish.controls == sample.controls, "Swift controls match the lab")
+    for (index, dark) in [false, true].enumerated() {
+      let key = TileKey(
+        texture: vectors.paper, tone: sample.tone ?? .original, finish: finish, systemDark: dark)
+      let image = try key.render(neutral)
+      let pixels = image.dataProvider!.data! as Data
+      let hex = vectors.points.map { point in
+        let offset = 4 * (point[0] + 512 * point[1])
+        return pixels[offset..<(offset + 4)].map { String(format: "%02x", $0) }.joined()
+      }.joined()
+      require(hex == sample.bgra[index], "native finish matches \(finish.preset) dark=\(dark)")
+      if finish.preset == .original { require(pixels == neutral, "original exact bytes") }
+    }
+  }
+  print("PASS: shared finish vectors for both appearances, overrides, tones and damaged entries")
+
+  for language in AppLanguage.allCases {
+    let view = IntensitySliderView(intensity: 67, swatches: store.swatches(), text: .make(language))
+    view.syncPaper(Settings())
+    let small = NSRect(x: 0, y: 0, width: 800, height: 480)
+    let panel = IntensityPanel(view: view, visibleFrame: small)
+    let editor = view.finishEditor
+    require(
+      editor.disclosure.state == .off && editor.sliders.count == 6, "advanced initially closed")
+    require(editor.reset.frame.maxX < editor.cancel.frame.minX, "localized actions fit \(language)")
+    editor.disclosure.performClick(nil)
+    require(
+      panel.frame.height <= small.height - 16 && view.frame.height > 800, "small panel scrolls")
+    panel.makeFirstResponder(editor.sliders.last)
+    require(editor.sliders.last!.visibleRect.height > 0, "last knob reachable")
+    panel.makeFirstResponder(view.paperButtons[0])
+    require(view.paperButtons[0].visibleRect.height > 0, "scroll back to papers")
+    editor.disclosure.performClick(nil)
+    require(view.frame.height == 620, "collapse restores height")
+  }
+
+  let directory = scratch.appendingPathComponent("finish")
+  let app = try AppController(settingsDirectory: directory, resources: resources)
+  try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  let source = Data(
+    """
+    {"enabled":false,"intensity":20,"tone":"LightWarm","language":"zh-Hans",
+     "schedule":{"timed":true,"start":"20:30"},"exclusions":["synthetic"],
+     "paperFinishes":{"ClassicMatte":{"future":[true,null]},"RicePaper":{"preset":"coarse"}}}
+    """.utf8)
+  try source.write(to: app.settingsURL)
+  app.foregroundIdentityProvider = { "synthetic" }
+  try app.start(presentUI: false)
+  defer { app.shutdown() }
+  let baseline = app.settings
+  let original = app.paperImage
+  app.snooze(for: 300)
+  let snooze = app.visibility.snoozeUntil
+  let panel = app.makeIntensityPanel(visibleFrame: NSRect(x: 0, y: 0, width: 1200, height: 1000))
+  let view = panel.editor
+  let editor = view.finishEditor
+  func snapshot(_ name: String, _ appearance: NSAppearance.Name) throws {
+    panel.appearance = NSAppearance(named: appearance)
+    view.wantsLayer = true
+    view.effectiveAppearance.performAsCurrentDrawingAppearance {
+      view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
+    view.layoutSubtreeIfNeeded()
+    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: rep)
+    try rep.representation(using: .png, properties: [:])!.write(
+      to: evidence.appendingPathComponent(name + ".png"))
+  }
+  func select(_ popup: NSPopUpButton, _ index: Int) {
+    popup.selectItem(at: index)
+    _ = popup.sendAction(popup.action, to: popup.target)
+  }
+  select(editor.presets, 4)
+  editor.disclosure.performClick(nil)
+  select(editor.backgrounds, 2)
+  let start = Date()
+  for n in 1...100 {
+    let slider = editor.sliders[3]
+    slider.doubleValue = Double(n)
+    _ = slider.sendAction(slider.action, to: slider.target)
+  }
+  let elapsed = Date().timeIntervalSince(start)
+  let deadline = Date().addingTimeInterval(3)
+  while app.paperImage === original && Date() < deadline {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  let settled = Date().timeIntervalSince(start)
+  let expected = try TileKey(texture: baseline.texture, tone: baseline.tone, finish: editor.draft)
+    .render(neutral)
+  require(
+    app.paperImage!.dataProvider!.data! as Data == expected.dataProvider!.data! as Data,
+    "latest preview wins")
+  require(
+    app.settings == baseline && (try? Data(contentsOf: app.settingsURL)) == source,
+    "preview never writes")
+  let preview = app.paperImage
+  require(editor.sliders[0].accessibilityPerformIncrement(), "accessible one-point scale")
+  require(app.paperImage === preview && editor.draft.controls[0] == 131, "scale reuses the tile")
+  print(
+    "PASS: 100 continuous slider actions in \(elapsed * 1000) ms, settled in \(settled * 1000) ms, final pixels and scale reuse"
+  )
+  try snapshot("finish-preview-dark", .darkAqua)
+  editor.cancel.performClick(nil)
+  require(app.paperImage === original && editor.draft == baseline.finish, "cancel restores pixels")
+  select(editor.presets, 4)
+  select(editor.backgrounds, 1)
+  require(editor.sliders[2].accessibilityPerformDecrement(), "density adjusts")
+  let custom = editor.draft
+  editor.save.performClick(nil)
+  require(
+    app.settings.finish == custom && app.settings.opacity == 20 && view.percent == 67,
+    "save preserves precision")
+  require(editor.status.stringValue == AppLanguage.zhHans.finishSaved, "success is visible")
+  try snapshot("finish-saved-light", .aqua)
+  require(editor.sliders[2].accessibilityPerformDecrement(), "try a different custom value")
+  select(editor.presets, 1)
+  editor.save.performClick(nil)
+  view.paperButtons[4].performClick(nil)
+  require(
+    editor.draft.preset == .coarse && editor.draft.custom == nil, "other paper has its own settings"
+  )
+  view.paperButtons[0].performClick(nil)
+  require(
+    editor.draft.preset == .adaptive && editor.draft.custom == custom.custom,
+    "preset retains custom")
+  select(editor.presets, 5)
+  require(editor.draft == custom, "custom selectable again")
+  editor.reset.performClick(nil)
+  editor.save.performClick(nil)
+  var restored = baseline
+  var finish = PaperFinish()
+  finish.custom = custom.custom
+  restored.finish = finish
+  require(
+    app.settings == restored && app.visibility.snoozeUntil == snooze && app.paperImage === original,
+    "restore is local")
+  let persisted = try Data(contentsOf: app.settingsURL)
+  require(String(decoding: persisted, as: UTF8.self).contains("future"), "unknown fields retained")
+  try source.write(to: app.settingsURL)
+  select(editor.presets, 3)
+  editor.save.performClick(nil)
+  require(
+    app.settings == restored && app.paperImage === original
+      && editor.status.stringValue == AppLanguage.zhHans.finishFailed, "save conflict rolls back")
+  try snapshot("finish-failure", .aqua)
+  try persisted.write(to: app.settingsURL)
+  select(editor.presets, 5)
+  require(
+    editor.draft.appearance == .auto && editor.draft.custom == custom.custom,
+    "reset preserves knobs and clears override")
+  select(editor.backgrounds, 1)
+  editor.save.performClick(nil)
+  require(app.settings.finish == custom, "retry saved custom")
+  panel.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+  panel.orderBack(nil)
+  select(editor.presets, 3)
+  panel.close()
+  RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+  require(
+    app.intensityPanel == nil && app.settings.finish == custom, "closing cancels late preview")
+  let pixels = app.paperImage!.dataProvider!.data! as Data
+  app.shutdown()
+  let reopened = try AppController(settingsDirectory: directory, resources: resources)
+  try reopened.start(presentUI: false)
+  defer { reopened.shutdown() }
+  require(
+    reopened.settings.finish == custom
+      && reopened.paperImage!.dataProvider!.data! as Data == pixels, "restart restores exact tile")
+  print(
+    "PASS: eight localizations, scrolling, per-paper drafts, cancel, reset, save failure, retry and restart"
+  )
+}
+
 @main
 struct Tests {
   @MainActor static func main() throws {
     require(
-      CommandLine.arguments.count == 5 || CommandLine.arguments.last == "--fixtures-only",
-      "tests RESOURCES SCRATCH EVIDENCE ZONE_FIXTURE [--fixtures-only]")
+      CommandLine.arguments.count == 6 || CommandLine.arguments.last == "--fixtures-only",
+      "tests RESOURCES SCRATCH EVIDENCE ZONE_FIXTURE FINISH_FIXTURE [--fixtures-only]")
     let resources = URL(fileURLWithPath: CommandLine.arguments[1])
     let scratch = URL(fileURLWithPath: CommandLine.arguments[2])
     let evidence = URL(fileURLWithPath: CommandLine.arguments[3])
@@ -1894,7 +2484,13 @@ struct Tests {
     try settingsTests(scratch)
     try scheduleTests(fixture: URL(fileURLWithPath: CommandLine.arguments[4]), scratch: scratch)
     try textureTests(resources: resources, evidence: evidence)
+    try finishTests(
+      resources: resources, scratch: scratch, evidence: evidence,
+      fixture: URL(fileURLWithPath: CommandLine.arguments[5]))
     try toneTextureTests(resources: resources, evidence: evidence)
+    try visibilityMenuTests(resources: resources, scratch: scratch)
+    try recoveryTests(resources: resources, scratch: scratch)
+    try readOnlyToggleTests(resources: resources, scratch: scratch, fixturesOnly: fixturesOnly)
     try toneMenuTests(resources: resources, scratch: scratch)
     try nativeMenuTests(resources: resources, scratch: scratch)
     try renderSyntheticLanguagePickerSnapshots(to: evidence)

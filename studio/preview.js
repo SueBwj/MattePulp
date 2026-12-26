@@ -28,15 +28,24 @@ function drawHills(svg) {
 
 // The source image already includes the maximum paper opacity.
 function paperRenderer(sheet, canvas) {
-  let pattern, renderedImage, renderedTone;
-  return function drawPaper(image, tone, opacity) {
+  const finish = createFinishRenderer();
+  let pattern, renderedImage, renderedTone, renderedPixels;
+  return function drawPaper(image, tone, opacity, id, entry, dark) {
     const ctx = canvas.getContext('2d');
-    if (image !== renderedImage || tone !== renderedTone) {
+    const output = finish(id, () => {
+      const neutral = document.createElement('canvas');
+      neutral.width = neutral.height = 512;
+      const brush = neutral.getContext('2d');
+      brush.drawImage(image, 0, 0);
+      return brush.getImageData(0, 0, 512, 512).data;
+    }, tone, entry, dark);
+    if (image !== renderedImage || tone !== renderedTone || output !== renderedPixels) {
       const tile = document.createElement('canvas');
       tile.width = tile.height = 512;
       const brush = tile.getContext('2d');
-      brush.drawImage(image, 0, 0);
-      if (tone !== 'Original') {
+      if (output) brush.putImageData(new ImageData(output, 512), 0, 0);
+      else brush.drawImage(image, 0, 0);
+      if (!output && tone !== 'Original') {
         const pixels = brush.getImageData(0, 0, 512, 512);
         const shifts = tones[tone];
         for (let i = 0; i < pixels.data.length; i += 4) {
@@ -45,6 +54,7 @@ function paperRenderer(sheet, canvas) {
         brush.putImageData(pixels, 0, 0);
       }
       pattern = ctx.createPattern(tile, 'repeat');
+      renderedPixels = output;
       renderedTone = tone;
       renderedImage = image;
     }
@@ -55,6 +65,8 @@ function paperRenderer(sheet, canvas) {
       canvas.height = height;
     }
     ctx.clearRect(0, 0, width, height);
+    const scale = finishControls(entry)[0] / 100;
+    pattern.setTransform({a:scale, d:scale});
     ctx.fillStyle = pattern;
     ctx.globalAlpha = opacity;
     ctx.fillRect(0, 0, width, height);

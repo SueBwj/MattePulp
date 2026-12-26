@@ -45,7 +45,7 @@
     "message": "No se pudo actualizar la textura de papel."
   },
   "loadFailed": {
-    "message": "No se pudieron cargar los ajustes. Se usarán los valores predeterminados."
+    "message": "No se pudieron cargar los ajustes guardados."
   },
   "shown": {
     "message": "Textura de papel activada en esta página."
@@ -76,5 +76,83 @@
   },
   "Mulberry": {
     "message": "Morera"
+  },
+  "tone": {
+    "message": "Tono"
+  },
+  "Original": {
+    "message": "Original"
+  },
+  "LightWarm": {
+    "message": "Cálido suave"
+  },
+  "WarmPaper": {
+    "message": "Papel cálido"
+  },
+  "finishLabel": {
+    "message": "Acabado"
+  },
+  "finish_original": {
+    "message": "Original"
+  },
+  "finish_adaptive": {
+    "message": "Adaptativo"
+  },
+  "finish_fine": {
+    "message": "Fino y suave"
+  },
+  "finish_coarse": {
+    "message": "Grano grueso"
+  },
+  "finish_fiber": {
+    "message": "Fibras largas naturales"
+  },
+  "finish_custom": {
+    "message": "Personalizado"
+  },
+  "advanced": {
+    "message": "Ajustes avanzados"
+  },
+  "backgroundLabel": {
+    "message": "Fondo"
+  },
+  "finish_auto": {
+    "message": "Automático"
+  },
+  "finish_light": {
+    "message": "Claro"
+  },
+  "finish_dark": {
+    "message": "Oscuro"
+  },
+  "finish_scale": {
+    "message": "Escala"
+  },
+  "finish_contrast": {
+    "message": "Contraste del grano"
+  },
+  "finish_base": {
+    "message": "Opacidad del papel"
+  },
+  "finish_fibers": {
+    "message": "Densidad de fibras"
+  },
+  "finish_adapt": {
+    "message": "Adaptación"
+  },
+  "finish_soften": {
+    "message": "Suavidad del grano"
+  },
+  "resetFinish": {
+    "message": "Restaurar original"
+  },
+  "cancelFinish": {
+    "message": "Cancelar"
+  },
+  "saveFinish": {
+    "message": "Guardar"
+  },
+  "finishSaved": {
+    "message": "Guardado"
   }
 }

@@ -45,7 +45,7 @@
     "message": "Could not update the paper overlay."
   },
   "loadFailed": {
-    "message": "Could not load preferences. Using defaults."
+    "message": "Could not load saved settings."
   },
   "shown": {
     "message": "Paper overlay enabled on this page."
@@ -76,5 +76,83 @@
   },
   "Mulberry": {
     "message": "Mulberry"
+  },
+  "tone": {
+    "message": "Tone"
+  },
+  "Original": {
+    "message": "Original"
+  },
+  "LightWarm": {
+    "message": "Light warm"
+  },
+  "WarmPaper": {
+    "message": "Warm paper"
+  },
+  "finishLabel": {
+    "message": "Finish"
+  },
+  "finish_original": {
+    "message": "Original"
+  },
+  "finish_adaptive": {
+    "message": "Adaptive"
+  },
+  "finish_fine": {
+    "message": "Fine, low noise"
+  },
+  "finish_coarse": {
+    "message": "Coarse grain"
+  },
+  "finish_fiber": {
+    "message": "Natural long fibers"
+  },
+  "finish_custom": {
+    "message": "Custom"
+  },
+  "advanced": {
+    "message": "Advanced"
+  },
+  "backgroundLabel": {
+    "message": "Background"
+  },
+  "finish_auto": {
+    "message": "Automatic"
+  },
+  "finish_light": {
+    "message": "Light"
+  },
+  "finish_dark": {
+    "message": "Dark"
+  },
+  "finish_scale": {
+    "message": "Texture scale"
+  },
+  "finish_contrast": {
+    "message": "Grain contrast"
+  },
+  "finish_base": {
+    "message": "Paper opacity"
+  },
+  "finish_fibers": {
+    "message": "Fiber density"
+  },
+  "finish_adapt": {
+    "message": "Adaptation"
+  },
+  "finish_soften": {
+    "message": "Grain softness"
+  },
+  "resetFinish": {
+    "message": "Restore original"
+  },
+  "cancelFinish": {
+    "message": "Cancel"
+  },
+  "saveFinish": {
+    "message": "Save"
+  },
+  "finishSaved": {
+    "message": "Saved"
   }
 }

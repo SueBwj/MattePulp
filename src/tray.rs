@@ -1,15 +1,17 @@
 //! 系统托盘图标 + 右键菜单
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::locale::{menu_model, MenuNode, MenuRequest};
+use crate::locale::{effective_language, menu_model, Language, MenuNode, MenuRequest, Visibility};
+use crate::ID_VISIBILITY;
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_UID: u32 = 1;
@@ -200,32 +202,87 @@ fn append(menu: HMENU, id: u16, text: &str, checked: bool, grayed: bool) {
     }
 }
 
+// WM_MENUSELECT identifies the hovered submenu. Keep the root alive and
+// addressable for the duration of TrackPopupMenu's nested message loop.
+thread_local! {
+    static OPEN_MENU: Cell<Option<(HMENU, Language, Visibility)>> = const { Cell::new(None) };
+}
+
+pub fn refresh_visibility(visibility: Visibility) {
+    let Some((menu, language, previous)) = OPEN_MENU.get() else {
+        return;
+    };
+    if previous == visibility {
+        return;
+    }
+    let mut label = wide(visibility.label(language));
+    let item = MENUITEMINFOW {
+        cbSize: size_of::<MENUITEMINFOW>() as u32,
+        fMask: MIIM_STRING,
+        dwTypeData: PWSTR(label.as_mut_ptr()),
+        ..Default::default()
+    };
+    unsafe {
+        let mut rect = RECT::default();
+        let shown = GetMenuItemRect(None, menu, 0, &mut rect).is_ok();
+        if SetMenuItemInfoW(menu, u32::from(ID_VISIBILITY), false, &item).is_err() {
+            return;
+        }
+        OPEN_MENU.set(Some((menu, language, visibility)));
+        // Redraw the popup itself. DrawMenuBar(owner) targets a window menu bar.
+        if shown {
+            let popup = WindowFromPoint(POINT {
+                x: (rect.left + rect.right) / 2,
+                y: (rect.top + rect.bottom) / 2,
+            });
+            let mut info = MENUBARINFO {
+                cbSize: size_of::<MENUBARINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMenuBarInfo(popup, OBJID_CLIENT, 0, &mut info).is_ok() && info.hMenu == menu {
+                let _ = RedrawWindow(popup, None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+            }
+        }
+    }
+}
+
+pub(crate) unsafe fn with_menu(request: &MenuRequest<'_>, track: impl FnOnce(HMENU) -> u32) -> u32 {
+    let Ok(menu) = CreatePopupMenu() else {
+        return 0;
+    };
+    fill_menu(menu, &menu_model(request));
+    let outer = OPEN_MENU.replace(Some((
+        menu,
+        effective_language(request.language),
+        request.visibility(),
+    )));
+    let cmd = track(menu);
+    OPEN_MENU.set(outer);
+    let _ = DestroyMenu(menu);
+    cmd
+}
+
 /// 弹出托盘菜单，返回用户选择的命令 ID（0 = 未选择）。
 /// `request.foreground` 必须在弹菜单之前捕获（弹菜单会把前台切到本进程）。
 /// 每次弹出都按当前语言整表重建，避免中英标签混在同一菜单里。
 pub unsafe fn show_menu(owner: HWND, request: &MenuRequest<'_>) -> u32 {
-    let menu = match CreatePopupMenu() {
-        Ok(m) => m,
-        Err(_) => return 0,
-    };
-    fill_menu(menu, &menu_model(request));
-
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    // 必须先置前台，菜单才能在点击外部时正常关闭
-    let _ = SetForegroundWindow(owner);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON,
-        pt.x,
-        pt.y,
-        0,
-        owner,
-        None,
-    );
-    let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
-    let _ = DestroyMenu(menu);
-    cmd.0 as u32
+    with_menu(request, |menu| {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        // 必须先置前台，菜单才能在点击外部时正常关闭
+        let _ = SetForegroundWindow(owner);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            0,
+            owner,
+            None,
+        );
+        let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
+        cmd.0 as u32
+    })
 }
 
 #[cfg(test)]
@@ -257,10 +314,11 @@ mod tests {
         ] {
             for tone in Tone::ALL {
                 let nodes = menu_model(&MenuRequest {
-                    language,
+                    language: Some(language),
+                    schedule_visible: true,
                     enabled: true,
                     texture_index: 0,
-                    intensity_index: 1,
+                    opacity_tenths: 3,
                     tone,
                     foreground: None,
                     snoozed: false,

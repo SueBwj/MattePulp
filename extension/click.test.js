@@ -36,6 +36,10 @@ test('All Chrome locales render the popup in the browser language', async () => 
     assert.equal(dom.root.documentElement.lang, resolved.replace('_', '-'));
     assert.equal(dom.root.getElementById('texture-label').textContent, messages.texture.message);
     assert.equal(dom.toggleBtn.textContent, messages.enable.message);
+    for (const button of dom.toneButtons) {
+      assert.equal(button.textContent, messages[button.dataset.tone].message);
+      assert.equal(button.disabled, true);
+    }
     assert.equal(dom.noticeText.textContent, messages.blocked.message);
     assert.deepEqual(Object.keys(messages).sort(), Object.keys(chinese).sort());
     for (const key of [...Object.keys(messages), ...TEXTURES.map(item => item.id)]) {
@@ -123,6 +127,7 @@ function documentHarness(t) {
   Object.defineProperty(globalThis, 'location', {get() { throw Error('unexpected location read'); }});
   t.after(() => {
     globalThis.__mattepulp_overlay_controller__?.remove?.();
+    delete globalThis.__mattepulp_order__;
     for (const [name, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete globalThis[name];
@@ -185,12 +190,15 @@ function popupDomHarness() {
   const slider = makeFakeElement('input', {id: 'intensity-slider', value: '50'});
   const intensityValue = makeFakeElement('output', {id: 'intensity-value', textContent: '50%'});
   const toggleBtn = makeFakeElement('button', {id: 'toggle-btn', dataset: {state: 'off'}, textContent: '开启纸层'});
+  const toneButtons = ['Original', 'LightWarm', 'WarmPaper'].map(tone =>
+    makeFakeElement('button', {dataset: {tone}}));
   const textureButtons = TEXTURES.map(item => makeFakeElement('button', {
     dataset: {texture: item.id},
     attrs: {'aria-pressed': 'false'},
   }));
   const byId = new Map([
     ['texture-label', makeFakeElement('span')],
+    ['tones', makeFakeElement('div')],
     ['intensity-label', makeFakeElement('label')],
     ['status-pill', statusPill],
     ['notice', notice],
@@ -203,10 +211,13 @@ function popupDomHarness() {
   const root = {
     documentElement: {},
     getElementById: id => byId.get(id) ?? null,
-    querySelectorAll: selector => (selector === '.texture-card' ? textureButtons : []),
+    querySelectorAll: selector => {
+      if (selector === '[data-tone]') return toneButtons;
+      return selector === '.texture-card' ? textureButtons : [];
+    },
     querySelector: () => null,
   };
-  return {root, statusPill, notice, noticeText, retryBtn, slider, intensityValue, toggleBtn, textureButtons};
+  return {root, statusPill, notice, noticeText, retryBtn, slider, intensityValue, toggleBtn, textureButtons, toneButtons};
 }
 
 let backgroundModulePromise;
@@ -216,7 +227,15 @@ const chromeHooks = {
 
 function installChromeProxy(t, impl) {
   const saved = globalThis.chrome;
+  const db = globalThis.indexedDB;
+  // Browser tests cover actual transactions. The in-memory harness has no durable fallback.
+  globalThis.indexedDB = {
+    databases: async () => [],
+    open() { throw Error('IndexedDB unavailable'); },
+  };
   t.after(() => {
+    if (db === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = db;
     if (saved === undefined) delete globalThis.chrome;
     else globalThis.chrome = saved;
   });
@@ -245,6 +264,7 @@ function installChromeProxy(t, impl) {
       local: {
         get: impl.storageGet ?? (async () => ({})),
         set: impl.storageSet ?? (async () => {}),
+        remove: impl.storageRemove ?? (async () => {}),
       },
     },
   }, {
@@ -272,12 +292,12 @@ test('Navigation persistence: inspect, apply, close, and same-document navigatio
   assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 15), {
     status: 'shown', textureId: 'ClassicMatte', intensity: 15,
   });
-  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 15});
+  assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 15});
   assert.equal(nodes.size, 1);
 
   listeners.get('nav:currententrychange')?.({navigationType: 'push'});
   assert.equal(nodes.size, 1);
-  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 15});
+  assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 15});
 
   assert.deepEqual(await applyOverlay('ClassicMatte', classicPng, 20), {
     status: 'shown', textureId: 'ClassicMatte', intensity: 20,
@@ -438,14 +458,14 @@ test('Approved texture switching: four textures replace the layer and a failure 
   const failure = t.mock.method(globalThis, 'createImageBitmap', () => Promise.reject(Error('decode failed')));
   await assert.rejects(applyOverlay('Parchment', parchmentPng, 18), /decode failed/);
   assert.deepEqual([...nodes], [classic]);
-  assert.deepEqual(inspectOverlay(), {active: true, textureId: 'ClassicMatte', intensity: 18});
+  assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 18});
   failure.mock.restore();
 
   for (const [id, png] of [['WhisperWeave', weavePng], ['Parchment', parchmentPng], ['VellumMist', vellumPng]]) {
     assert.deepEqual(await applyOverlay(id, png, 22), {status: 'shown', textureId: id, intensity: 22});
     assert.equal(nodes.size, 1);
     assert.notEqual([...nodes][0], classic);
-    assert.deepEqual(inspectOverlay(), {active: true, textureId: id, intensity: 22});
+    assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: id, intensity: 22});
   }
   assert.deepEqual(closeOverlay(), {status: 'closed'});
   assert.equal(nodes.size, 0);
@@ -482,19 +502,19 @@ test('Approved replacement: a queued old resize cannot remove the current paper'
 
 test('Approved local preferences: whitelist sanitizes invalid values field by field', () => {
   assert.deepEqual(normalizePreferences(undefined), {
-    texture: DEFAULT_TEXTURE, intensity: DEFAULT_INTENSITY,
+    tone: 'Original', texture: DEFAULT_TEXTURE, intensity: DEFAULT_INTENSITY,
   });
-  assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 24}), {
-    texture: 'Parchment', intensity: 24,
+  assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 24, tone:'LightWarm'}), {
+    tone: 'LightWarm', texture: 'Parchment', intensity: 24,
   });
   assert.deepEqual(normalizePreferences({texture: 'Parchment', intensity: 99}), {
-    texture: 'Parchment', intensity: DEFAULT_INTENSITY,
+    tone: 'Original', texture: 'Parchment', intensity: DEFAULT_INTENSITY,
   });
-  assert.deepEqual(normalizePreferences({texture: 'Unknown', intensity: 27}), {
-    texture: DEFAULT_TEXTURE, intensity: 27,
+  assert.deepEqual(normalizePreferences({texture: 'Unknown', intensity: 27, tone:'toString'}), {
+    tone: 'Original', texture: DEFAULT_TEXTURE, intensity: 27,
   });
   assert.deepEqual(normalizePreferences({texture: 'ClassicMatte', intensity: 20.55}), {
-    texture: 'ClassicMatte', intensity: DEFAULT_INTENSITY,
+    tone: 'Original', texture: 'ClassicMatte', intensity: DEFAULT_INTENSITY,
   });
 });
 
@@ -510,7 +530,7 @@ test('Approved background coordinator: preview avoids storage writes, fast-paths
     setBadgeText: async value => badges.push(value),
     setTitle: async () => {},
     storageGet: async keys => {
-      assert.deepEqual(keys, ['texture', 'intensity']);
+      assert.deepEqual(keys, ['texture', 'intensity', 'tone', 'paperFinishes']);
       return {...storage};
     },
     storageSet: async value => {
@@ -569,7 +589,7 @@ test('Approved background coordinator: preview avoids storage writes, fast-paths
   assert.equal(failedCommit.rolledBack, true);
   assert.equal(failedCommit.intensity, 15);
   assert.deepEqual(pageState, {active: true, textureId: 'ClassicMatte', intensity: 15});
-  assert.deepEqual(failedCommit.retry, {texture: 'ClassicMatte', intensity: 26, persist: true});
+  assert.deepEqual(failedCommit.retry, {tone: 'Original', texture: 'ClassicMatte', intensity: 26, persist: true});
 
   await handleMessage({type: 'close', tabId: 42});
   assert.equal(pageState.active, false);
@@ -583,7 +603,7 @@ test('Approved background coordinator: preview avoids storage writes, fast-paths
   const retried = await handleMessage({type: 'apply', tabId: 42, ...failedFromOff.retry});
   assert.equal(retried.ok, true);
   assert.equal(retried.active, true);
-  assert.deepEqual(storage, {texture: 'Parchment', intensity: 24});
+  assert.deepEqual(storage, {tone: 'Original', texture: 'Parchment', intensity: 24});
   assert.deepEqual(pageState, {active: true, textureId: 'Parchment', intensity: 24});
   assert.equal(badges.at(-1).text, '');
 });
@@ -620,7 +640,7 @@ test('Approved background coordinator: rapid overlapping actions cancel stale op
   assert.deepEqual(await first, {ok: false, cancelled: true});
   const secondResult = await second;
   assert.equal(secondResult.ok, true);
-  assert.deepEqual(storage, {texture: 'VellumMist', intensity: 28});
+  assert.deepEqual(storage, {tone: 'Original', texture: 'VellumMist', intensity: 28});
 
   rejectAll = true;
   const restricted = await handleMessage({type: 'get-state', tabId: 88});
@@ -715,18 +735,18 @@ test('Approved popup UI: reads only tab ID, opens read-only, previews slider, an
   dom.slider.dispatch('input');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent.at(-1), {
-    type: 'preview-intensity', tabId: 99, texture: 'Parchment', intensity: 27,
+    type: 'preview-intensity', tabId: 99, tone: 'Original', texture: 'Parchment', intensity: 27,
   });
 
   nextResponse = {
     ok: false, supported: true, errorCode: 'storage-save-failed', rolledBack: true,
     active: false, texture: 'Parchment', intensity: 22,
-    retry: {texture: 'Parchment', intensity: 27, persist: true},
+    retry: {texture: 'Parchment', intensity: 27, persist: true, fields: ['intensity']},
   };
   dom.slider.dispatch('change');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent.at(-1), {
-    type: 'apply', tabId: 99, texture: 'Parchment', intensity: 27, persist: true,
+    type: 'apply', tabId: 99, fields: ['intensity'], tone: 'Original', texture: 'Parchment', intensity: 27, persist: true,
   });
   assert.equal(dom.statusPill.textContent, '未开启');
   assert.equal(dom.slider.value, '73');
@@ -808,7 +828,7 @@ test('Approved regression E6: completion order and close cannot revive obsolete 
           }
         }
         assert.deepEqual(inspectOverlay(), closeAfter === null
-          ? {active: true, textureId: 'Parchment', intensity: 24}
+          ? {active: true, tone: 'Original', textureId: 'Parchment', intensity: 24}
           : {active: false});
         assert.equal(nodes.size, closeAfter === null ? 1 : 0);
       });
@@ -842,7 +862,7 @@ test('Approved regression E7: old resize callbacks cannot alter a replacement or
       old.clientHeight = 300;
       resizeCallbacks[0]();
       assert.deepEqual([...nodes], [current]);
-      assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+      assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'Parchment', intensity: 24});
       assert.equal(current.width, 1200);
       assert.equal(current.height, 800);
       assert.equal(paints.length, count);
@@ -865,7 +885,7 @@ test('Approved regression E2: first render and replacement failures preserve the
         await assert.rejects(applyOverlay('Parchment', parchmentPng, 24), /blocked/);
         assert.deepEqual([...nodes], previous);
         assert.deepEqual(inspectOverlay(), initial === 'shown'
-          ? {active: true, textureId: 'ClassicMatte', intensity: 18}
+          ? {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 18}
           : {active: false});
         failed?.mock.restore();
         setFailPaint(false);
@@ -873,7 +893,7 @@ test('Approved regression E2: first render and replacement failures preserve the
           status: 'shown', textureId: 'Parchment', intensity: 24,
         });
         assert.equal(nodes.size, 1);
-        assert.deepEqual(inspectOverlay(), {active: true, textureId: 'Parchment', intensity: 24});
+        assert.deepEqual(inspectOverlay(), {active: true, tone: 'Original', textureId: 'Parchment', intensity: 24});
       });
     }
   }
@@ -892,7 +912,7 @@ test('Navigation persistence: same-document changes retain the active layer and 
         const retained = initial === 'shown' && navigation !== 'pagehide';
         assert.equal(nodes.size, retained ? 1 : 0);
         assert.deepEqual(inspectOverlay(), retained
-          ? {active: true, textureId: 'ClassicMatte', intensity: 15}
+          ? {active: true, tone: 'Original', textureId: 'ClassicMatte', intensity: 15}
           : {active: false});
       });
     }
@@ -933,7 +953,7 @@ test('Approved render-failure fix: apply and preview report the last visible sta
         assert.equal(failed.texture, 'ClassicMatte');
         assert.equal(failed.intensity, 18);
         assert.equal(badges.at(-1).text, initial === 'shown' ? '' : '!');
-        if (type === 'apply') assert.deepEqual(failed.retry, {texture: 'Parchment', intensity: 24, persist: false});
+        if (type === 'apply') assert.deepEqual(failed.retry, {tone: 'Original', texture: 'Parchment', intensity: 24, persist: false});
         assert.equal(writes, 0);
         fail = false;
         const recovered = await handleMessage(message);
@@ -1075,4 +1095,485 @@ test('Navigation recovery: denied access clears the tab state rather than retryi
   await chromeHooks.updated(902, {status: 'complete'});
   assert.equal(attempts, 1);
   assert.deepEqual(session, {});
+});
+
+test('Closing stays retryable if both session removal and overwrite fail', async t => {
+  let blocked = true;
+  let closed = false;
+  installChromeProxy(t, {
+    session: {
+      remove: async () => { if (blocked) throw Error('remove failed'); },
+      set: async () => { throw Error('set failed'); },
+    },
+    executeScript: async ({func}) => {
+      if (func === inspectOverlay) return [{result: {active:true, textureId:'Parchment', intensity:20}}];
+      if (func === closeOverlay) closed = true;
+      return [{result: {status:'closed'}}];
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const close = () => handleMessage({type:'close', tabId:903});
+  const failed = await close();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.supported, true);
+  assert.equal(failed.active, true);
+  assert.equal(closed, false);
+  blocked = false;
+  assert.equal((await close()).ok, true);
+  assert.equal(closed, true);
+});
+
+test('Changing tone keeps the underlying legacy opacity throughout rollback and retry', async () => {
+  for (const [intensity, percent] of [[15, 50], [20, 67], [30, 100]]) {
+    const dom = popupDomHarness();
+    const previous = {texture: 'RicePaper', intensity, tone: 'Original', active: false, supported: true};
+    const desired = {...previous, tone: 'WarmPaper', active: true};
+    const requests = [];
+    await initPopup(dom.root, {
+      i18n,
+      tabs: {query: async () => [{id:42}]},
+      runtime: {sendMessage: async message => {
+        if (message.type === 'get-state') return {...previous, ok:true};
+        requests.push(message);
+        if (requests.length === 1) return {...previous, ok:false, errorCode:'storage-save-failed', retry:message};
+        return {...desired, ok:true};
+      }},
+    }).ready;
+    assert.equal(dom.slider.value, String(percent));
+    dom.toneButtons[2].dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dom.toneButtons[0].getAttribute('aria-pressed'), 'true');
+    dom.retryBtn.dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dom.toneButtons[2].getAttribute('aria-pressed'), 'true');
+    const expected = {type:'apply', tabId:42, fields:['tone'], texture:'RicePaper', intensity, tone:'WarmPaper', persist:true};
+    assert.deepEqual(requests, [expected, expected]);
+  }
+});
+
+for (const statuses of [['complete'], ['loading'], ['loading', 'complete'], ['complete', 'loading']]) {
+  test(`Manual close during session removal wins over ${statuses.join(' then ')}`, async t => {
+    const {nodes} = documentHarness(t);
+    const tabId = 904;
+    const session = {'active-tab-904': {texture:'Parchment', intensity:20.2}};
+    const removing = Promise.withResolvers(), release = Promise.withResolvers();
+    installChromeProxy(t, {
+      session: {
+        get: async key => ({[key]:session[key]}),
+        remove: async key => { removing.resolve(); await release.promise; delete session[key]; },
+      },
+      executeScript: async ({func, args}) => [{result:await func(...(args ?? []))}],
+    });
+    const {handleMessage} = await import(`./background.js?close=${statuses.join('-')}`);
+    await chromeHooks.updated(tabId, {status:'complete'});
+    assert.equal(nodes.size, 1);
+    const dom = popupDomHarness();
+    let response;
+    const popup = initPopup(dom.root, {
+      i18n, tabs:{query:async () => [{id:tabId}]},
+      runtime:{sendMessage:message => response = handleMessage(message)},
+    });
+    await popup.ready;
+    assert.equal(dom.statusPill.dataset.state, 'on');
+    dom.toggleBtn.dispatch('click');
+    await removing.promise;
+    const navigation = statuses.map(status => chromeHooks.updated(tabId, {status}));
+    release.resolve();
+    const closed = await response;
+    await Promise.all(navigation);
+    await chromeHooks.updated(tabId, {status:'complete'});
+    assert.deepEqual({ui:dom.statusPill.dataset.state, layers:nodes.size, session, ok:closed.ok},
+      {ui:'off', layers:0, session:{}, ok:true});
+  });
+}
+
+for (const mode of ['same worker', 'local write failed', 'worker restart']) {
+  test(`Revoked tab stays off after failed remove and overwrite (${mode})`, async t => {
+    const paper = {texture:'Parchment', intensity:20.2, tone:'WarmPaper'};
+    const session = {'active-tab-905':paper, 'active-tab-906':paper};
+    const local = {...paper, future:42};
+    const drawn = [];
+    let denied = true;
+    installChromeProxy(t, {
+      session: {
+        get: async key => ({[key]:session[key]}),
+        remove: async key => { if (denied) throw Error('remove failed'); delete session[key]; },
+        set: async values => { if (denied) throw Error('overwrite failed'); Object.assign(session, values); },
+      },
+      storageGet: async key => Array.isArray(key) ? {...local} : {[key]:local[key]},
+      storageSet: async values => {
+        if (mode === 'local write failed') throw Error('Local storage unavailable');
+        Object.assign(local, values);
+      },
+      storageRemove: async key => { delete local[key]; },
+      executeScript: async ({func, target:{tabId}}) => {
+        if (func === inspectOverlay) return [{result:{active:false}}];
+        if (denied && tabId === 905) throw Error('Access revoked');
+        drawn.push(tabId);
+        return [{result:{status:'shown'}}];
+      },
+    });
+    let worker = await import(`./background.js?denied=${mode}`);
+    const complete = tabId => chromeHooks.updated(tabId, {status:'complete'});
+    await complete(905);
+    assert.deepEqual(session['active-tab-905'], paper);
+    denied = false;
+    if (mode === 'worker restart') worker = await import('./background.js?restarted');
+    await worker.handleMessage({type:'get-state', tabId:905});
+    await Promise.all([complete(905), complete(906)]);
+    await complete(905);
+    assert.deepEqual(drawn, [906]);
+    const next = {...paper, tone:'LightWarm'};
+    const enabled = await worker.handleMessage({type:'apply', tabId:905, ...next, persist:false});
+    assert.equal(enabled.ok, true);
+    await complete(905);
+    assert.deepEqual(drawn, [906,905,905]);
+    assert.deepEqual(session, {'active-tab-905':next, 'active-tab-906':paper});
+    assert.deepEqual(local, {...paper, future:42});
+  });
+}
+
+test('Failed preference reads allow retry without committing defaults or stale fields', async t => {
+  const stored = {texture:'Parchment', intensity:20.2, tone:'WarmPaper', future:{keep:true}};
+  const writes = [];
+  let fail = true;
+  let applied;
+  installChromeProxy(t, {
+    storageGet: async () => {
+      if (fail) throw Error('Preferences unavailable');
+      return {...stored};
+    },
+    storageSet: async patch => { writes.push(patch); Object.assign(stored, patch); },
+    executeScript: async ({func, args}) => {
+      if (func === inspectOverlay) return [{result:{active:false}}];
+      if (func === closeOverlay) return [{result:{status:'closed'}}];
+      const [texture, , intensity, tone] = args;
+      applied = {texture, intensity, tone};
+      return [{result:{status:'shown'}}];
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const dom = popupDomHarness();
+  const popup = initPopup(dom.root, {
+    i18n, tabs:{query:async () => [{id:907}]},
+    runtime:{sendMessage:handleMessage},
+  });
+  await popup.ready;
+  dom.toneButtons[1].dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.retryBtn.hidden, false);
+  assert.equal(applied, undefined);
+  assert.deepEqual(writes, []);
+  fail = false;
+  dom.retryBtn.dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [{tone:'LightWarm'}]);
+  assert.deepEqual(applied, {texture:'Parchment', intensity:20.2, tone:'LightWarm'});
+  assert.deepEqual(stored, {...applied, future:{keep:true}});
+  assert.equal(dom.notice.hidden, true);
+  assert.equal(popup.state.intensity, 20.2);
+});
+
+test('Overlapping texture and tone edits preserve a concurrent intensity change from another tab', async t => {
+  const stored = {texture:'Parchment', intensity:20.2, tone:'WarmPaper', future:42};
+  const rendering = Promise.withResolvers(), release = Promise.withResolvers();
+  const writes = [];
+  installChromeProxy(t, {
+    storageGet: async () => ({...stored}),
+    storageSet: async patch => { writes.push(patch); Object.assign(stored, patch); },
+    executeScript: async ({func, target, args}) => {
+      if (func === inspectOverlay) return [{result:{active:false}}];
+      if (target.tabId === 908 && args[3] === 'WarmPaper') {
+        rendering.resolve();
+        await release.promise;
+      }
+      return [{result:{status:'shown'}}];
+    },
+  });
+  const {handleMessage} = await loadBackground();
+  const dom = popupDomHarness();
+  const requests = [];
+  await initPopup(dom.root, {
+    i18n, tabs:{query:async () => [{id:908}]},
+    runtime:{sendMessage:message => {
+      const response = handleMessage(message);
+      requests.push(response);
+      return response;
+    }},
+  }).ready;
+  dom.textureButtons[0].dispatch('click');
+  await rendering.promise;
+  await handleMessage({type:'apply', tabId:909, ...stored, intensity:18.9, persist:true, fields:['intensity']});
+  dom.toneButtons[1].dispatch('click');
+  const latest = await requests.at(-1);
+  release.resolve();
+  assert.equal((await requests[1]).cancelled, true);
+  assert.equal(latest.intensity, 18.9);
+  assert.deepEqual(writes, [{intensity:18.9}, {texture:'ClassicMatte', tone:'LightWarm'}]);
+  assert.deepEqual(stored, {texture:'ClassicMatte', tone:'LightWarm', intensity:18.9, future:42});
+});
+
+test('An already dispatched navigation render cannot bring paper back after close', async t => {
+  const {nodes} = documentHarness(t);
+  const start = Promise.withResolvers(), deliver = Promise.withResolvers();
+  const tabId = 910;
+  const session = {'active-tab-910':{texture:'Parchment', intensity:20.2}};
+  installChromeProxy(t, {
+    session: {
+      get: async key => ({[key]:session[key]}),
+      remove: async key => { delete session[key]; },
+    },
+    executeScript: async ({func, args}) => {
+      if (func === applyOverlay) { start.resolve(); await deliver.promise; }
+      return [{result:await func(...(args ?? []))}];
+    },
+  });
+  const {handleMessage} = await import('./background.js?late-render');
+  const restoring = chromeHooks.updated(tabId, {status:'complete'});
+  await start.promise;
+  assert.equal((await handleMessage({type:'close', tabId})).ok, true);
+  await chromeHooks.updated(tabId, {status:'loading'});
+  await chromeHooks.updated(tabId, {status:'complete'});
+  deliver.resolve();
+  await restoring;
+  assert.equal(nodes.size, 0);
+  assert.deepEqual(session, {});
+});
+
+const oldPaper = {texture:'Parchment', intensity:20.2, tone:'Original'};
+const newPaper = {texture:'ClassicMatte', intensity:15, tone:'Original'};
+
+async function navigationRace(t, mode) {
+  documentHarness(t);
+  const session = {'active-tab-911':oldPaper, 'active-tab-912':newPaper};
+  const local = {...newPaper};
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const draws = [];
+  let delay = true;
+  installChromeProxy(t, {
+    session: {
+      get: async key => ({[key]:session[key]}),
+      remove: async key => { delete session[key]; },
+      set: async values => Object.assign(session, values),
+    },
+    storageGet: async key => Array.isArray(key) ? {...local} : {[key]:local[key]},
+    storageSet: async values => Object.assign(local, values),
+    storageRemove: async key => { delete local[key]; },
+    executeScript: async ({func, args, target:{tabId}}) => {
+      if (func === applyOverlay && tabId === 911 && delay) {
+        delay = false;
+        started.resolve();
+        await release.promise;
+      }
+      if (func === applyOverlay) draws.push(tabId);
+      if (tabId === 912) return [{result:{status:'shown'}}];
+      return [{result:await func(...(args ?? []))}];
+    },
+  });
+  const restart = suffix => import(`./background.js?race=${mode}-${suffix}`);
+  const {handleMessage} = await restart('initial');
+  const complete = (id = 911) => chromeHooks.updated(id, {status:'complete'});
+  const pending = complete();
+  await started.promise;
+  return {
+    session, local, draws, complete, restart,
+    loading: () => chromeHooks.updated(911, {status:'loading'}),
+    send: (type, paper) => handleMessage({tabId:911, type, ...paper}),
+    finish(error) {
+      if (error) release.reject(error);
+      else release.resolve();
+      return pending;
+    },
+  };
+}
+
+test('Chrome removing the old top frame before loading preserves the session for reload', async t => {
+  const race = await navigationRace(t, 'removed-frame');
+  await race.finish(Error('Frame with ID 0 was removed.'));
+  race.loading();
+  await race.complete();
+  assert.deepEqual(race.session['active-tab-911'], oldPaper);
+  assert.deepEqual(race.draws, [911]);
+});
+
+test('Late navigation injection cannot replace a successful close and reopen', async t => {
+  const race = await navigationRace(t, 'reopen');
+  assert.ok((await race.send('close')).ok);
+  assert.ok((await race.send('apply', newPaper)).ok);
+  await race.finish();
+  assert.deepEqual(inspectOverlay(), {active:true, textureId:'ClassicMatte', intensity:15, tone:'Original'});
+  assert.deepEqual(race.session['active-tab-911'], newPaper);
+  assert.deepEqual(race.local, newPaper);
+});
+
+for (const mode of ['loading', 'overlapping complete', 'restart', 'no durable storage']) {
+  test(`Denied navigation after loading: ${mode}`, async t => {
+    const race = await navigationRace(t, mode);
+    race.loading();
+    if (mode === 'restart' || mode === 'no durable storage') {
+      const fail = async () => { throw Error('Read only'); };
+      chrome.storage.session.remove = chrome.storage.session.set = fail;
+      if (mode === 'no durable storage') chrome.storage.local.set = fail;
+    }
+    const next = mode === 'overlapping complete' ? race.complete() : undefined;
+    await race.complete(912);
+    await race.finish(Error('Access revoked'));
+    await next;
+    await race.complete();
+    assert.deepEqual(race.draws, [912]);
+    assert.deepEqual(race.session['active-tab-912'], newPaper);
+    if (mode === 'restart' || mode === 'no durable storage') {
+      await race.restart('reload');
+      await race.complete();
+      // Without any durable writes the next worker can only see the old session.
+      assert.deepEqual(race.draws, mode === 'restart' ? [912] : [912,911]);
+    } else {
+      assert.equal(race.session['active-tab-911'], undefined);
+      assert.ok((await race.send('apply', newPaper)).ok);
+      await race.complete();
+      assert.deepEqual(race.draws, [912,911,911]);
+    }
+  });
+}
+
+for (const paper of [newPaper, oldPaper]) {
+  test(`Old denial cannot revoke a new ${paper.texture} session`, async t => {
+    const race = await navigationRace(t, paper.texture);
+    race.loading();
+    assert.ok((await race.send('apply', paper)).ok);
+    await race.finish(Error('Access revoked'));
+    await race.complete();
+    assert.deepEqual(race.session['active-tab-911'], paper);
+    assert.deepEqual(race.draws, [911,911]);
+  });
+}
+
+for (const source of ['session', 'marker', 'fallback']) {
+  test(`Transient ${source} read failure pauses one restore without invalidation`, async t => {
+    const race = await navigationRace(t, source);
+    await race.finish();
+    closeOverlay();
+    const area = source === 'fallback' ? indexedDB : source === 'session' ? chrome.storage.session : chrome.storage.local;
+    const method = source === 'fallback' ? 'databases' : 'get';
+    const get = area[method];
+    area[method] = async key => {
+      area[method] = get;
+      throw Error('Read unavailable: ' + key);
+    };
+    await race.complete();
+    assert.deepEqual(race.draws, [911]);
+    assert.deepEqual(race.session['active-tab-911'], oldPaper);
+    assert.deepEqual(race.local, newPaper);
+    await race.complete();
+    assert.deepEqual(race.draws, [911,911]);
+  });
+}
+
+test('Delayed cleanup in a replacement document cannot close a newer enable', async t => {
+  const race = await navigationRace(t, 'cleanup');
+  assert.ok((await race.send('close')).ok);
+  // The old injection reaches a fresh isolated world that missed the close.
+  delete globalThis.__mattepulp_order__;
+  const execute = chrome.scripting.executeScript;
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  chrome.scripting.executeScript = async request => {
+    if (request.func === closeOverlay) {
+      started.resolve();
+      await release.promise;
+    }
+    return execute(request);
+  };
+  const pending = race.finish();
+  await started.promise;
+  assert.ok((await race.send('apply', newPaper)).ok);
+  release.resolve();
+  await pending;
+  assert.deepEqual(inspectOverlay(), {active:true, textureId:'ClassicMatte', intensity:15, tone:'Original'});
+  assert.deepEqual(race.session['active-tab-911'], newPaper);
+});
+
+for (const succeeds of [true, false]) {
+  test(`Denial queued during a ${succeeds ? 'successful' : 'failed'} replacement write`, async t => {
+    const race = await navigationRace(t, 'queued-' + succeeds);
+    race.loading();
+    const writing = Promise.withResolvers(), release = Promise.withResolvers();
+    const set = chrome.storage.session.set;
+    chrome.storage.session.set = async values => {
+      writing.resolve();
+      await release.promise;
+      if (!succeeds) throw Error('Session write failed');
+      return set(values);
+    };
+    const apply = race.send('apply', newPaper);
+    await writing.promise;
+    const denial = race.finish(Error('Access revoked'));
+    release.resolve();
+    const [result] = await Promise.all([apply, denial]);
+    assert.equal(result.ok, succeeds);
+    assert.deepEqual(race.session['active-tab-911'], succeeds ? newPaper : undefined);
+    await race.complete();
+    assert.deepEqual(race.draws, succeeds ? [911,911] : [911]);
+  });
+}
+
+test('Restart during preview: retry and partial edits use the confirmed tab finish', async t => {
+  const tabId = 920, key = 'active-tab-' + tabId;
+  const custom = {preset:'custom', appearance:'dark', custom:[115,90,88,24,30,8]};
+  const other = {preset:'fiber', appearance:'auto'};
+  const draft = {preset:'coarse', appearance:'light'};
+  const paper = {texture:'ClassicMatte', intensity:20.2, tone:'Original'};
+  const session = {[key]:paper, 'active-tab-921':{...paper, finish:other}};
+  const local = {...paper, future:42, paperFinishes:{RicePaper:{preset:'fine'}}};
+  let layer = {...paper}, fail = false;
+  installChromeProxy(t, {
+    session: {
+      async get(key) {
+        if (fail) { fail = false; throw Error('Session unavailable'); }
+        return key === null ? {...session} : {[key]:session[key]};
+      },
+      set: async data => Object.assign(session, data),
+      remove: async key => { delete session[key]; },
+    },
+    storageGet: async () => ({...local}),
+    storageSet: async data => Object.assign(local, data),
+    executeScript: async ({func, args}) => {
+      if (func === inspectOverlay) return [{result:{active:true, textureId:layer.texture, ...layer}}];
+      assert.equal(func, setOverlayIntensity);
+      const [texture, intensity, tone, , finish] = args;
+      layer = {texture, intensity, tone, finish};
+      return [{result:{status:'shown'}}];
+    },
+  });
+  const first = await import('./background.js?preview');
+  assert.ok((await first.handleMessage({type:'save-finish', tabId, texture:paper.texture, finish:custom})).ok);
+  // Another tab changes the global default for the same paper.
+  local.paperFinishes.ClassicMatte = other;
+  const saved = structuredClone(local);
+  const confirmed = {...paper, finish:custom};
+  assert.deepEqual(session[key], confirmed);
+  assert.ok((await first.handleMessage({type:'preview-finish', tabId, texture:paper.texture, finish:draft})).ok);
+  assert.deepEqual(layer.finish, draft);
+
+  const {handleMessage} = await import('./background.js?after-preview');
+  const state = () => handleMessage({type:'get-state', tabId});
+  fail = true;
+  const failed = await state();
+  assert.deepEqual([failed.supported, failed.active, failed.storageLoadFailed, failed.finish], [true,true,true,draft]);
+  assert.deepEqual(layer, {...paper, finish:draft});
+  assert.deepEqual(session[key], confirmed);
+  const retry = await state();
+  assert.deepEqual([retry.supported, retry.active, retry.storageLoadFailed, retry.finish], [true,true,false,custom]);
+  assert.deepEqual(layer, confirmed);
+  assert.deepEqual(local, saved);
+
+  // A popup opened before recovery can still submit its stale copy.
+  for (const patch of [{tone:'LightWarm'}, {intensity:16.5}]) {
+    const request = {type:'apply', tabId, ...paper, ...patch, finish:draft, fields:Object.keys(patch), persist:true};
+    assert.ok((await handleMessage(request)).ok);
+    Object.assign(confirmed, patch);
+    Object.assign(saved, patch);
+    assert.deepEqual(layer, confirmed);
+    assert.deepEqual(session, {[key]:confirmed, 'active-tab-921':{...paper, finish:other}});
+    assert.deepEqual(local, saved);
+  }
 });

@@ -1,4 +1,5 @@
-mod paper;
+mod finish;
+pub(crate) mod paper;
 mod picker;
 
 use crate::{
@@ -19,13 +20,16 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Shell::{NINF_KEY, NIN_SELECT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use locale::Visibility;
 use schedule_clock::{Clock, ScheduleSettings};
-use settings::Settings;
-use texture::{generate_tile, TextureKind, KINDS};
+use settings::{Settings, SettingsError};
+use sue_paper::finish::Finish;
+use texture::{TextureKind, KINDS};
 
 pub const ID_TOGGLE: u16 = 1001;
 pub const ID_EXIT: u16 = 1002;
 pub const ID_PICKER: u16 = 1003;
+pub const ID_VISIBILITY: u16 = 1004;
 pub const ID_TEX_BASE: u16 = 1100; // 1100..1107
 pub const ID_INT_BASE: u16 = 1200; // 1200..1300
 pub const ID_SNOOZE_5: u16 = 1301;
@@ -34,6 +38,7 @@ pub const ID_RESUME: u16 = 1303;
 pub const ID_EXCLUDE: u16 = 1401;
 pub const ID_LANG_ZH: u16 = 1501;
 pub const ID_LANG_EN: u16 = 1502;
+pub const ID_LANG_SYSTEM: u16 = 1503;
 pub const ID_SCHEDULE: u16 = 1601;
 pub const ID_TONE_BASE: u16 = 1700; // 1700..1702
 pub const ID_LOGIN_ENABLE: u16 = 1801;
@@ -50,7 +55,8 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 struct App {
     settings: Settings,
     overlays: Vec<overlay::Overlay>,
-    texture_tile: Vec<u8>,
+    renderer: finish::Renderer,
+    dark: bool,
     preview: Option<Paper>,
     tray_icon: Option<HICON>,
     foreground_hook: Option<HWINEVENTHOOK>,
@@ -64,7 +70,8 @@ thread_local! {
     static APP: RefCell<App> = RefCell::new(App {
         settings: Settings::default(),
         overlays: Vec::new(),
-        texture_tile: Vec::new(),
+        renderer: Default::default(),
+        dark: false,
         preview: None,
         tray_icon: None,
         foreground_hook: None,
@@ -84,10 +91,68 @@ fn taskbar_created_message() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
 }
 
-fn save_settings(settings: &Settings) {
-    if let Err(error) = settings.save() {
-        eprintln!("save settings failed: {error}");
+fn settings_notice(language: locale::Language, zh: &str, en: &str) {
+    let message = if language == locale::Language::ZhHans {
+        zh
+    } else {
+        en
+    };
+    let text: Vec<_> = message.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            windows::core::w!("MattePulp"),
+            MB_ICONWARNING,
+        );
     }
+}
+
+pub(crate) fn recovery_notice(language: locale::Language, path: &std::path::Path) {
+    settings_notice(language,
+        &format!("设置文件发生冲突，无法自动恢复。请在重启前对比当前设置与以下路径中的原文件。\n{}", path.display()),
+        &format!("Settings conflict. Automatic recovery failed. Before restarting, compare your current settings with the original at the following path.\n{}", path.display()));
+}
+
+fn reload_notice(language: locale::Language) {
+    settings_notice(
+        language,
+        "设置文件已在外部更改。本次更改未保存。请重启柔纸以重新加载设置。",
+        "Settings changed on disk. Your edit was not saved. Restart MattePulp to reload settings.",
+    );
+}
+
+// MessageBox runs a nested message loop. Release APP and roll back any
+// outstanding preview before showing it.
+fn report_save(result: Result<bool, SettingsError>) -> bool {
+    match result {
+        Ok(changed) => changed,
+        Err(SettingsError::ChangedOnDisk) => {
+            reload_notice(
+                APP.with(|app| locale::effective_language(app.borrow().settings.language)),
+            );
+            false
+        }
+        Err(SettingsError::RecoveryRequired(path)) => {
+            recovery_notice(
+                APP.with(|app| locale::effective_language(app.borrow().settings.language)),
+                &path,
+            );
+            false
+        }
+        Err(SettingsError::Io(error)) => {
+            let language =
+                APP.with(|app| locale::effective_language(app.borrow().settings.language));
+            settings_notice(language,
+                &format!("无法保存设置，已恢复原设置。请检查设置目录的写入权限后重试。\n{}\n{error}", settings::settings_dir().display()),
+                &format!("Could not save settings. Previous settings restored. Check folder permissions and try again.\n{}\n{error}", settings::settings_dir().display()));
+            false
+        }
+    }
+}
+
+fn update_settings(edit: impl FnOnce(&mut Settings)) -> bool {
+    report_save(APP.with(|app| app.borrow_mut().settings.update(edit)))
 }
 
 fn shell_product() -> &'static str {
@@ -115,6 +180,7 @@ struct Paper {
     texture: TextureKind,
     opacity_tenths: u32,
     tone: Tone,
+    finishes: finish::Draft,
 }
 
 impl From<&Settings> for Paper {
@@ -123,11 +189,16 @@ impl From<&Settings> for Paper {
             texture: settings.texture,
             opacity_tenths: settings.opacity_tenths,
             tone: settings.tone,
+            finishes: finish::Draft::read(&settings.paper_finishes),
         }
     }
 }
 
 impl Paper {
+    fn finish(self) -> Finish {
+        self.finishes.0[tex_idx(self.texture)]
+    }
+
     fn alpha(self) -> u8 {
         ((self.opacity_tenths * 255 + 150) / 300) as u8
     }
@@ -137,7 +208,7 @@ impl Paper {
         if let Some(&texture) = KINDS.get(choice(ID_TEX_BASE)) {
             self.texture = texture;
         } else if (ID_INT_BASE..=ID_INT_BASE + MAX_STRENGTH).contains(&command) {
-            self.opacity_tenths = u32::from(command - ID_INT_BASE) * 3;
+            paper::move_slider(&mut self.opacity_tenths, u32::from(command - ID_INT_BASE));
         } else if let Some(&tone) = Tone::ALL.get(choice(ID_TONE_BASE)) {
             self.tone = tone;
         } else {
@@ -150,31 +221,80 @@ impl Paper {
 // Highlighting a tray choice previews it. Only the returned command writes settings.
 // Each highlight starts from the committed paper, even when switching submenus.
 fn show_choice(command: u16, commit: bool) {
+    let choice = APP.with(|app| Paper::from(&app.borrow().settings).select(command));
+    if commit {
+        report_save(commit_paper(choice));
+    } else {
+        preview_paper(choice);
+    }
+}
+
+fn preview_paper(choice: Option<Paper>) {
     let (before, after) = APP.with(|app| {
         let mut app = app.borrow_mut();
         let saved = Paper::from(&app.settings);
         let before = app.preview.unwrap_or(saved);
-        let next = saved.select(command);
-        if commit {
-            app.preview = None;
-            if let Some(paper) = next {
-                if let Err(error) =
-                    app.settings
-                        .change_paper(paper.texture, paper.opacity_tenths, paper.tone)
-                {
-                    eprintln!("save paper failed: {error}");
-                }
-            }
-        } else {
-            app.preview = next.filter(|paper| *paper != saved);
-        }
-        (
-            before,
-            app.preview.unwrap_or_else(|| Paper::from(&app.settings)),
-        )
+        app.preview = choice.filter(|paper| *paper != saved);
+        (before, app.preview.unwrap_or(saved))
     });
-    if before != after {
-        refresh_textures(before.texture != after.texture || before.tone != after.tone);
+    refresh_paper(before, after);
+}
+
+fn commit_paper(choice: Option<Paper>) -> Result<bool, SettingsError> {
+    let (before, after, result) = APP.with(|app| {
+        let mut app = app.borrow_mut();
+        let before = app
+            .preview
+            .take()
+            .unwrap_or_else(|| Paper::from(&app.settings));
+        let result = choice.map_or(Ok(false), |paper| {
+            app.settings.update(|s| {
+                s.texture = paper.texture;
+                s.opacity_tenths = paper.opacity_tenths;
+                s.tone = paper.tone;
+                paper.finishes.store(&mut s.paper_finishes);
+            })
+        });
+        (before, Paper::from(&app.settings), result)
+    });
+    refresh_paper(before, after);
+    result
+}
+
+fn refresh_paper(before: Paper, after: Paper) {
+    let dark = APP.with(|app| app.borrow().dark);
+    let key = |paper: Paper| {
+        let f = paper.finish();
+        let controls = f.controls();
+        (
+            paper.texture,
+            paper.tone,
+            controls,
+            controls[4] != 0 && f.dark(dark),
+        )
+    };
+    let rebuild = key(before) != key(after);
+    if rebuild || before.alpha() != after.alpha() {
+        refresh_textures(rebuild);
+    }
+    if (before.opacity_tenths == 0) != (after.opacity_tenths == 0) {
+        apply_visibility();
+    }
+}
+
+fn update_appearance() {
+    let dark = unsafe { picker::system_dark() };
+    let changed = APP.with(|app| {
+        let mut app = app.borrow_mut();
+        let finish = app
+            .preview
+            .unwrap_or_else(|| Paper::from(&app.settings))
+            .finish();
+        let previous = std::mem::replace(&mut app.dark, dark);
+        finish.controls()[4] != 0 && finish.dark(previous) != finish.dark(dark)
+    });
+    if changed {
+        refresh_textures(true);
     }
 }
 
@@ -183,43 +303,63 @@ fn refresh_textures(rebuild_tile: bool) {
     APP.with(|app| {
         let mut app = app.borrow_mut();
         let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
-        if rebuild_tile || app.texture_tile.is_empty() {
-            app.texture_tile = generate_tile(paper.texture, 30);
-            paper.tone.apply(&mut app.texture_tile);
+        let dark = app.dark;
+        if (rebuild_tile || app.renderer.pixels.is_empty())
+            && app
+                .renderer
+                .render(paper.texture, paper.tone, paper.finish(), dark)
+                .is_none()
+        {
+            eprintln!("invalid paper texture");
+            return;
         }
-        let App {
-            overlays,
-            texture_tile,
-            ..
-        } = &*app;
+        let renderer = &app.renderer;
         unsafe {
-            for overlay in overlays {
-                if let Err(error) = overlay::apply_texture(overlay, texture_tile, paper.alpha()) {
+            for overlay in &app.overlays {
+                if let Err(error) = overlay::apply_texture(
+                    overlay,
+                    &renderer.pixels,
+                    renderer.period,
+                    paper.alpha(),
+                ) {
                     eprintln!("apply overlay texture failed: {error}");
                 }
             }
         }
     });
+    if rebuild_tile {
+        picker::refresh_sample();
+    }
 }
 
 fn apply_visibility() {
     let clock = Clock::now();
-    APP.with(|app| {
+    let visibility = APP.with(|app| {
         let mut app = app.borrow_mut();
         let manual = app.settings.enabled;
         let snoozed = app.snoozed;
         let excluded = app.hidden_by_exclusion;
         let rules = &app.settings.schedule;
-        let result = rules.evaluate(&clock, manual, snoozed || excluded, false);
-        let visible = result.visible != 0;
-        unsafe { schedule_window::refresh(result, rules, &clock, manual, snoozed, excluded) };
+        let result = rules.evaluate(&clock, true, false, false);
+        let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
+        let visibility = Visibility::resolve(
+            manual,
+            snoozed,
+            excluded,
+            result.visible != 0,
+            paper.opacity_tenths,
+        );
+        let visible = visibility == Visibility::Visible;
+        unsafe { schedule_window::refresh(result, rules, &clock, visibility) };
         if app.applied_visibility != Some(visible) {
             app.applied_visibility = Some(visible);
             for o in &app.overlays {
                 unsafe { overlay::set_visible(o, visible) };
             }
         }
+        visibility
     });
+    tray::refresh_visibility(visibility);
 }
 
 fn ensure_overlays_topmost() {
@@ -274,7 +414,12 @@ fn rebuild_overlays() {
                 let app = app.borrow();
                 let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
                 new_overlays.iter().try_for_each(|new_overlay| unsafe {
-                    overlay::apply_texture(new_overlay, &app.texture_tile, paper.alpha())
+                    overlay::apply_texture(
+                        new_overlay,
+                        &app.renderer.pixels,
+                        app.renderer.period,
+                        paper.alpha(),
+                    )
                 })
             });
             if let Err(error) = prepared {
@@ -294,48 +439,38 @@ fn rebuild_overlays() {
     }
 }
 
-pub(crate) fn save_schedule(rules: ScheduleSettings) -> bool {
-    let saved = APP.with(|app| {
-        let mut app = app.borrow_mut();
-        let mut updated = app.settings.clone();
-        updated.schedule = rules;
-        if let Err(error) = updated.save() {
-            eprintln!("save schedule failed: {error}");
-            return false;
-        }
-        app.settings = updated;
-        true
-    });
-    if saved {
-        poll_exclusion();
-    }
-    saved
+pub(crate) fn save_schedule(rules: ScheduleSettings) -> Result<(), SettingsError> {
+    // The schedule dialog reports errors inline and keeps its draft.
+    APP.with(|app| app.borrow_mut().settings.update(|s| s.schedule = rules))?;
+    poll_exclusion();
+    Ok(())
 }
 
 fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
     let cmd = cmd as u16;
     match cmd {
         ID_TOGGLE => {
-            APP.with(|app| {
-                let mut app = app.borrow_mut();
-                app.settings.enabled = !app.settings.enabled;
-                save_settings(&app.settings);
-            });
-            apply_visibility();
+            if update_settings(|s| s.enabled = !s.enabled) {
+                apply_visibility();
+            }
         }
         ID_EXIT => unsafe {
             let _ = DestroyWindow(hwnd);
         },
         ID_PICKER => {
-            let (language, index) = APP.with(|app| {
+            let (language, paper) = APP.with(|app| {
                 let app = app.borrow();
                 (
                     locale::effective_language(app.settings.language),
-                    tex_idx(app.settings.texture),
+                    Paper::from(&app.settings),
                 )
             });
-            if let Err(error) = unsafe { picker::open(hwnd, language, index) } {
-                eprintln!("open paper picker failed: {error}");
+            if let Err(error) = unsafe { picker::open(hwnd, language, paper) } {
+                settings_notice(
+                    language,
+                    &format!("无法打开选纸器，请使用托盘快捷菜单。\n{error}"),
+                    &format!("Cannot open the paper picker. Use the tray shortcuts.\n{error}"),
+                );
             }
         }
         ID_LOGIN_ENABLE | ID_LOGIN_DISABLE => {
@@ -382,37 +517,25 @@ fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
                 let own = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_lowercase()));
-                let changed = APP.with(|app| {
-                    let mut app = app.borrow_mut();
-                    if !app.settings.toggle_exclusion(&name, own.as_deref()) {
-                        return false;
-                    }
-                    save_settings(&app.settings);
-                    app.hidden_by_exclusion =
-                        foreground_is_excluded(&app.settings.exclusions, Some(&name));
-                    true
-                });
-                if changed {
+                if update_settings(|s| {
+                    s.toggle_exclusion(&name, own.as_deref());
+                }) {
+                    APP.with(|app| {
+                        let mut app = app.borrow_mut();
+                        app.hidden_by_exclusion =
+                            foreground_is_excluded(&app.settings.exclusions, Some(&name));
+                    });
                     apply_visibility();
                 }
             }
         }
-        ID_LANG_ZH | ID_LANG_EN => {
-            let selected = if cmd == ID_LANG_ZH {
-                locale::Language::ZhHans
-            } else {
-                locale::Language::En
+        ID_LANG_SYSTEM | ID_LANG_ZH | ID_LANG_EN => {
+            let selected = match cmd {
+                ID_LANG_ZH => Some(locale::Language::ZhHans),
+                ID_LANG_EN => Some(locale::Language::En),
+                _ => None,
             };
-            let changed = APP.with(|app| {
-                let mut app = app.borrow_mut();
-                if app.settings.language == Some(selected) {
-                    return false;
-                }
-                app.settings.language = Some(selected);
-                save_settings(&app.settings);
-                true
-            });
-            if changed {
+            if update_settings(|s| s.language = selected) {
                 apply_shell_language(hwnd);
             }
         }
@@ -462,10 +585,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let request = APP.with(|app| {
                     let app = app.borrow();
                     locale::MenuRequest {
-                        language: locale::effective_language(app.settings.language),
+                        language: app.settings.language,
+                        schedule_visible: app
+                            .settings
+                            .schedule
+                            .evaluate(&Clock::now(), true, false, false)
+                            .visible
+                            != 0,
                         enabled: app.settings.enabled,
                         texture_index: tex_idx(app.settings.texture),
-                        intensity_index: ((app.settings.opacity_tenths + 1) / 3) as usize,
+                        opacity_tenths: app.settings.opacity_tenths,
                         tone: app.settings.tone,
                         foreground: fg.as_deref(),
                         snoozed: app.snoozed,
@@ -503,7 +632,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             rebuild_overlays();
             LRESULT(0)
         }
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            update_appearance();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_TIMECHANGE | WM_SETTINGCHANGE => {
+            if msg == WM_SETTINGCHANGE {
+                update_appearance();
+            }
+            if msg == WM_SETTINGCHANGE && APP.with(|app| app.borrow().settings.language.is_none()) {
+                apply_shell_language(hwnd);
+            }
             poll_exclusion();
             LRESULT(0)
         }
@@ -535,16 +674,51 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 pub(crate) fn run() -> windows::core::Result<()> {
     // 单实例身份 = 现有设置目录：同目录已有实例时安静退出，其余锁错误
     // 按启动失败处理。锁持有到 run() 结束，早期初始化失败同样释放。
-    let _instance_lock = match instance::acquire(&settings::settings_dir())? {
-        instance::Acquired::Held(lock) => lock,
-        instance::Acquired::AlreadyRunning => return Ok(()),
-    };
+    let _instance_lock =
+        match instance::acquire(&settings::settings_dir()).inspect_err(|error| {
+            settings_notice(
+                locale::system_language(),
+                &format!(
+                    "无法锁定设置目录。请检查权限后重新启动。\n{}\n{error}",
+                    settings::settings_dir().display()
+                ),
+                &format!(
+                    "Cannot lock the settings folder. Check permissions and restart.\n{}\n{error}",
+                    settings::settings_dir().display()
+                ),
+            );
+        })? {
+            instance::Acquired::Held(lock) => lock,
+            instance::Acquired::AlreadyRunning => return Ok(()),
+        };
 
     unsafe {
         // 多显示器不同 DPI 时保证拿到物理像素坐标
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        APP.with(|app| app.borrow_mut().settings = Settings::load());
+        let (loaded, repaired) = match Settings::load() {
+            Ok(loaded) => loaded,
+            Err(SettingsError::ChangedOnDisk) => {
+                reload_notice(locale::system_language());
+                return Ok(());
+            }
+            Err(SettingsError::RecoveryRequired(path)) => {
+                recovery_notice(locale::system_language(), &path);
+                return Ok(());
+            }
+            Err(SettingsError::Io(error)) => {
+                settings_notice(locale::system_language(),
+                    &format!("无法读取或迁移设置。请检查目录权限后重新启动。\n{}\n{error}", settings::settings_dir().display()),
+                    &format!("Cannot read or migrate settings. Check folder permissions and restart.\n{}\n{error}", settings::settings_dir().display()));
+                return Ok(());
+            }
+        };
+        if repaired {
+            settings_notice(locale::effective_language(loaded.language),
+                "部分设置无法读取。有效设置已保留，其他项使用默认值。保存前会保留原文件（settings.recovery-*.json 或原迁移文件）。",
+                "Some settings could not be read. Valid values were kept and others reset. The original will be preserved before saving (settings.recovery-*.json or the legacy file).");
+        }
+        APP.with(|app| app.borrow_mut().settings = loaded);
         let _ = taskbar_created_message();
 
         let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null())?.0);
@@ -573,7 +747,11 @@ pub(crate) fn run() -> windows::core::Result<()> {
                 return Err(error);
             }
         };
-        APP.with(|app| app.borrow_mut().overlays = overlays);
+        APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.overlays = overlays;
+            app.dark = picker::system_dark();
+        });
         refresh_textures(true);
         poll_exclusion();
 
@@ -626,15 +804,277 @@ mod tests {
     use super::*;
 
     #[test]
+    fn picker_saves_only_edited_finish_values_across_restarts() {
+        use std::fs;
+        use sue_paper::finish::{Appearance, Preset};
+
+        const INITIAL: &str = r#"{"paperFinishes":{
+            "ClassicMatte":{"preset":"custom","custom":[115.000000000000000001,90,88,24,30,8],"future":1.000000000000000001},
+            "RicePaper":{"preset":"fine","future":0.123456789123456789}
+        }}"#;
+        let dir = settings::settings_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, INITIAL).unwrap();
+        let reopen = || {
+            let (settings, repaired) = Settings::load().unwrap();
+            assert!(!repaired);
+            let draft = Paper::from(&settings);
+            APP.with(|app| app.borrow_mut().settings = settings);
+            draft
+        };
+        let save = |draft| {
+            preview_paper(Some(draft));
+            assert!(commit_paper(Some(draft)).unwrap());
+            reopen()
+        };
+        let mut draft = reopen();
+        draft.finishes.adjust(0, 0, 155);
+        preview_paper(Some(draft));
+        assert!(!commit_paper(None).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), INITIAL);
+        draft = reopen();
+        let mut expected = Settings::load().unwrap().0.paper_finishes;
+        for mode in [Appearance::Dark, Appearance::Light] {
+            draft.finishes.0[0].appearance = mode;
+            draft = save(draft);
+            expected["ClassicMatte"]["appearance"] = serde_json::json!(mode);
+            assert_eq!(Settings::load().unwrap().0.paper_finishes, expected);
+        }
+        draft.finishes.adjust(0, 0, 155);
+        draft.finishes.choose(0, Preset::Fine);
+        draft = save(draft);
+        draft.finishes.choose(0, Preset::Custom);
+        assert_eq!(draft.finish().controls()[0], 115);
+        draft.finishes.adjust(0, 1, 95);
+        draft = save(draft);
+        expected["ClassicMatte"]["custom"][1] = 95.into();
+        assert_eq!(Settings::load().unwrap().0.paper_finishes, expected);
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("115.000000000000000001"));
+        draft.finishes.adjust(0, 0, 155);
+        draft = save(draft);
+        expected["ClassicMatte"]["custom"][0] = 155.into();
+        assert_eq!(draft.finish().controls()[0], 155);
+        assert_eq!(Settings::load().unwrap().0.paper_finishes, expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finish_and_zero_strength_roll_back_together_on_conflict_then_retry() {
+        use std::fs;
+        use sue_paper::finish::Preset;
+
+        const EXTERNAL: &str = r#"{"intensity":15.7,"paperFinishes":{"ClassicMatte":{"preset":"custom","custom":[115,90,88,24,30,8]},"RicePaper":{"preset":"coarse","future":0.123456789123456789}}}"#;
+        let initial = EXTERNAL.replace("coarse", "fine");
+        let dir = settings::settings_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, &initial).unwrap();
+        let reopen = || {
+            let (saved, repaired) = Settings::load().unwrap();
+            assert!(!repaired);
+            APP.with(|app| app.borrow_mut().settings = saved.clone());
+            apply_visibility();
+            saved
+        };
+        let trial = |saved: &Settings| {
+            let mut paper = Paper::from(saved);
+            paper.finishes.adjust(0, 0, 155);
+            paper.tone = Tone::LightWarm;
+            paper.opacity_tenths = 0;
+            preview_paper(Some(paper));
+            APP.with(|app| assert_eq!(app.borrow().applied_visibility, Some(false)));
+            paper
+        };
+        let check_rollback = |saved: &Settings, bytes: &str| {
+            assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+            APP.with(|app| {
+                let app = app.borrow();
+                assert_eq!(&app.settings, saved);
+                assert!(app.preview.is_none());
+                assert_eq!(app.applied_visibility, Some(true));
+                assert_eq!(app.renderer.period, (texture::TILE * 115 + 50) / 100);
+            });
+        };
+        let saved = reopen();
+        trial(&saved);
+        assert!(!commit_paper(None).unwrap());
+        check_rollback(&saved, &initial);
+
+        let draft = trial(&saved);
+        let lock = settings::block_replacement(&path);
+        assert!(matches!(
+            commit_paper(Some(draft)),
+            Err(SettingsError::Io(_))
+        ));
+        check_rollback(&saved, &initial);
+        drop(lock);
+
+        for at_install in [false, true] {
+            preview_paper(Some(draft));
+            if at_install {
+                fs::write(&path, &initial).unwrap();
+                settings::BEFORE_INSTALL.set(Some(|path| fs::write(path, EXTERNAL).unwrap()));
+            } else {
+                fs::write(&path, EXTERNAL).unwrap();
+            }
+            assert!(matches!(
+                commit_paper(Some(draft)),
+                Err(SettingsError::ChangedOnDisk)
+            ));
+            check_rollback(&saved, EXTERNAL);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+
+        let restored = reopen();
+        let draft = trial(&restored);
+        assert!(commit_paper(Some(draft)).unwrap());
+        let restarted = Settings::load().unwrap().0;
+        assert_eq!(Paper::from(&restarted), draft);
+        assert_eq!(draft.finishes.0[4].preset, Preset::Coarse);
+        assert_eq!(
+            restarted.paper_finishes["RicePaper"],
+            restored.paper_finishes["RicePaper"]
+        );
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("0.123456789123456789"));
+        APP.with(|app| {
+            let app = app.borrow();
+            assert_eq!(app.settings, restarted);
+            assert_eq!(app.applied_visibility, Some(false));
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preview_recomposes_effective_finish_but_reuses_pixels_across_zero() {
+        use sue_paper::finish::{Appearance, Preset};
+        let mut draft = Paper::from(&Settings::default());
+        let pixels = || APP.with(|app| app.borrow().renderer.pixels.clone());
+        draft.finishes.choose(0, Preset::Adaptive);
+        preview_paper(Some(draft));
+        let light = pixels();
+        draft.finishes.0[0].appearance = Appearance::Dark;
+        preview_paper(Some(draft));
+        let dark = pixels();
+        assert!(dark != light);
+        draft.tone = Tone::WarmPaper;
+        preview_paper(Some(draft));
+        let warm = pixels();
+        assert!(warm != dark);
+        // A full composition would repopulate the sample even on a cache hit.
+        APP.with(|app| app.borrow_mut().renderer.sample.clear());
+        for strength in [17, 0, 100] {
+            preview_paper(draft.select(ID_INT_BASE + strength));
+            assert!(pixels() == warm);
+            APP.with(|app| assert!(app.borrow().renderer.sample.is_empty()));
+        }
+        preview_paper(None);
+        assert!(pixels() == paper::neutral(0));
+        APP.with(|app| assert!(!app.borrow().renderer.sample.is_empty()));
+    }
+
+    #[test]
+    fn open_tray_tracks_zero_preview_cancel_commit_and_return_to_nonzero() {
+        use locale::{Language, MenuRequest, Visibility::*};
+        let language = Language::En;
+        unsafe {
+            let (panel, status) =
+                schedule_window::test_panel(language, &ScheduleSettings::default());
+            apply_visibility();
+            for (strength, commit, expected) in [
+                (0, false, Visible),
+                (0, true, ZeroIntensity),
+                (17, false, ZeroIntensity),
+                (17, true, Visible),
+            ] {
+                let (settings, _) = Settings::load().unwrap();
+                let request = MenuRequest {
+                    language: Some(language),
+                    schedule_visible: true,
+                    enabled: true,
+                    texture_index: 0,
+                    opacity_tenths: settings.opacity_tenths,
+                    tone: settings.tone,
+                    foreground: None,
+                    snoozed: false,
+                    foreground_excluded: false,
+                    login_item: login_item::State::Off,
+                    login_change_failed: false,
+                };
+                let check = |state: Visibility| {
+                    assert!(status().starts_with(state.label(language)));
+                    APP.with(|app| {
+                        assert_eq!(app.borrow().applied_visibility, Some(state == Visible))
+                    });
+                };
+                let command = ID_INT_BASE + strength;
+                let result = tray::with_menu(&request, |root| {
+                    let row = || {
+                        let mut text = [0; 64];
+                        let id = u32::from(ID_VISIBILITY);
+                        assert_ne!(GetMenuState(root, id, MF_BYCOMMAND) & MF_GRAYED.0, 0);
+                        let len = GetMenuStringW(root, id, Some(&mut text), MF_BYCOMMAND);
+                        String::from_utf16_lossy(&text[..len as usize])
+                    };
+                    assert_eq!(row(), request.visibility().label(language));
+                    wndproc(
+                        HWND::default(),
+                        WM_MENUSELECT,
+                        WPARAM(usize::from(command)),
+                        LPARAM(0),
+                    );
+                    let preview = if strength == 0 {
+                        ZeroIntensity
+                    } else {
+                        Visible
+                    };
+                    check(preview);
+                    assert_eq!(row(), preview.label(language));
+                    assert_eq!(Settings::load().unwrap().0, settings);
+                    wndproc(
+                        HWND::default(),
+                        WM_MENUSELECT,
+                        WPARAM(0xffff0000),
+                        LPARAM(0),
+                    );
+                    assert_eq!(row(), preview.label(language));
+                    if commit {
+                        u32::from(command)
+                    } else {
+                        0
+                    }
+                });
+                assert_eq!(result, if commit { u32::from(command) } else { 0 });
+                assert_eq!(
+                    commit_paper(Paper::from(&settings).select(result as u16)).unwrap(),
+                    commit
+                );
+                check(expected);
+                let saved = Settings::load().unwrap().0;
+                APP.with(|app| assert_eq!(app.borrow().settings, saved));
+            }
+            SendMessageW(panel, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        std::fs::remove_dir_all(settings::settings_dir()).unwrap();
+    }
+
+    #[test]
     fn preview_is_non_cumulative_and_cancel_restores_saved_settings() {
         let saved = APP.with(|app| app.borrow().settings.clone());
         show_choice(ID_TEX_BASE + 7, false);
         APP.with(|app| assert_eq!(app.borrow().preview.unwrap().texture, TextureKind::Mulberry));
         show_choice(ID_INT_BASE, false);
         APP.with(|app| {
-            let preview = app.borrow().preview.unwrap();
+            let app = app.borrow();
+            let preview = app.preview.unwrap();
             assert_eq!(preview.texture, saved.texture);
             assert_eq!(preview.alpha(), 0);
+            assert_eq!(app.applied_visibility, Some(false));
+            assert_eq!(app.settings, saved);
         });
         show_choice(ID_TONE_BASE + 1, false);
         APP.with(|app| assert_eq!(app.borrow().preview.unwrap().tone, Tone::LightWarm));
@@ -642,8 +1082,40 @@ mod tests {
         APP.with(|app| {
             let app = app.borrow();
             assert_eq!(app.preview, None);
+            assert_eq!(app.applied_visibility, Some(true));
             assert_eq!(app.settings, saved);
-            assert_eq!(app.texture_tile, generate_tile(saved.texture, 30));
+            assert_eq!(
+                app.renderer.pixels,
+                texture::generate_tile(saved.texture, 30)
+            );
+        });
+    }
+
+    #[test]
+    fn tray_highlight_uses_that_papers_finish_then_rolls_back_without_writing() {
+        let saved = APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.settings
+                .paper_finishes
+                .insert("RicePaper".into(), serde_json::json!({"preset":"coarse"}));
+            app.settings.enabled = false;
+            app.snoozed = true;
+            app.hidden_by_exclusion = true;
+            app.settings.clone()
+        });
+        show_choice(ID_TEX_BASE + 4, false);
+        APP.with(|app| {
+            let app = app.borrow();
+            assert_eq!(app.renderer.period, 896);
+            assert_eq!(app.preview.unwrap().opacity_tenths, 200);
+        });
+        show_choice(0, true);
+        APP.with(|app| {
+            let app = app.borrow();
+            assert!(app.preview.is_none());
+            assert_eq!(app.renderer.period, texture::TILE);
+            assert_eq!(app.settings, saved);
+            assert!(app.snoozed && app.hidden_by_exclusion);
         });
     }
 
@@ -653,6 +1125,8 @@ mod tests {
         for (percent, alpha) in [(0, 0), (1, 3), (50, 128), (100, 255)] {
             assert_eq!(paper.select(ID_INT_BASE + percent).unwrap().alpha(), alpha);
         }
+        assert_eq!(paper.opacity_tenths, 200);
+        assert_eq!(paper.select(ID_INT_BASE + 67), Some(paper));
         assert_eq!(paper.select(ID_SNOOZE_5), None);
     }
 

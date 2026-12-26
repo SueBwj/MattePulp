@@ -43,16 +43,21 @@ Public preview: [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePu
 
 Run `python3 -m http.server 8000 --bind 127.0.0.1` at the repository root and open the [local home page](http://127.0.0.1:8000/). Drag the divider or use the arrow keys to compare the original with the paper. The preview scale runs from 0% to 100%, with 100% corresponding to 30% opacity.
 
-Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language preview works offline. Edit the sample text, compare the original and paper views with the divider, try dark backgrounds, and adjust all eight textures, three tones and 16 intensity levels. Only the paper selection is remembered by the browser.
+Run `node studio/build.mjs` with Node.js 22+ and open `target/MattePulp.html`. The Chinese-language studio works offline. Edit the sample text, try a dark background or drag the divider to compare views. Choose from eight papers and three tones. The strength slider runs from 0% to 100% in steps of one percentage point. At 50%, the exported `intensity` is `15`. At 100%, it is `30`.
 
-To preserve other settings, import this device’s existing `settings.json` before exporting. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions. The Chrome extension has its own controls.
+When local storage is available, the studio remembers the selected paper, tone and strength, along with each paper’s saved finish. Unsaved finish previews and edits to the sample text disappear on reload. The Chrome extension stores its preferences separately.
+
+To keep schedules, exclusions and other desktop settings, import this device’s existing `settings.json` before exporting the full configuration. If you reload the page, import the file again. Quit the desktop app, back up the previous file, replace it and relaunch. Keep the export private if it includes coordinates or exclusions.
 
 ## Usage
 
 - **Windows:** Extract the archive and run the executable (`sue-paper.exe` in v0.1.0, `matte-pulp.exe` in source builds). Right-click the system tray icon to configure textures, tones, intensity, snooze, app exclusions, and scheduling. Settings are stored in `%APPDATA%\Sue-Paper\settings.json`.
 - **macOS:** Open the `.dmg` and launch **MattePulp**. Click the menu bar icon to adjust settings (including a Paper Settings panel for texture, tone and a live 0% to 100% slider in source builds). Settings are stored in `~/Library/Application Support/Sue-Paper/settings.json`. See [macOS notes](macos/README.md#display-behavior) for display behavior details.
 
-- **Linux source build** uses a live settings window. Minimize it to keep the overlay and close it to quit. Settings live in `$XDG_CONFIG_HOME/MattePulp/settings.json`, defaulting to `~/.config/MattePulp/`. Scheduling, snooze, exclusions and login registration are available on Windows and macOS only.
+- **Linux source build** saves paper, tone and intensity immediately. An existing `intensity` of `20` displays as 67% and stays at `20` until you move the slider.
+  - Preview a finish for each paper. **Save finishes** saves all drafts. **Cancel** or Esc discards them without undoing paper, tone or intensity changes.
+  - Pause for 5 or 15 minutes or resume early. The timer never turns the overlay back on after you switch it off manually. Minimize to keep running or close to quit and end the timer.
+  - Settings live in `$XDG_CONFIG_HOME/MattePulp/settings.json`, normally under `~/.config/MattePulp/`. If a paper is unknown, the app uses the default paper and backs up the original file as a `.bak` before the first save. Scheduling, exclusions and launch at login are available on Windows and macOS only.
 - **Windows source build** previews the highlighted texture, tone or intensity before selection. Escape cancels the preview. All desktops use one-percentage-point intensity steps.
 
 ### Textures
@@ -77,14 +82,18 @@ To preserve other settings, import this device’s existing `settings.json` befo
 
 ### Linux (experimental)
 
-Build the resources with Rust stable. Run with Python 3.9+, GTK 3, PyGObject and Pycairo on composited X11. On Ubuntu install `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme`. Wayland requires a layer-shell compositor and `gir1.2-gtklayershell-0.1`. Unsupported desktops disable overlay controls. The offline studio and Chrome extension remain usable.
+Build the native library and resources with Rust stable on the target Linux architecture. Run with Python 3.9+, GTK 3, PyGObject and Pycairo on composited X11. On Ubuntu install `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme`. Wayland requires a layer-shell compositor and `gir1.2-gtklayershell-0.1`. Unsupported desktops disable overlay controls. The offline studio and Chrome extension remain usable.
+
+Safe saving requires a kernel and settings filesystem that support both exclusive creation and atomic exchange via `renameat2`. If libc lacks this function (for example, on Alpine with musl), the build uses a C compiler and the target system headers to provide it. Build on the target system. If these operations are unavailable, the app reports the error and leaves the existing settings intact.
+
+Updating an existing file also requires Linux read leases (`F_SETLEASE`). Close any editor holding the file open for writing and retry. If the file changed, reopen the app. If a save or rollback leaves a `settings.json.*.conflict` file, the panel shows its path across retries and restarts. Compare it with `settings.json` and move it elsewhere after recovery. Leave recovery files untouched while a save is in progress. The app checks for open writers on the displaced file, but cannot prevent another process from replacing or removing directory entries.
 
 ```sh
 ./build-linux.sh
 ./target/linux/matte-pulp
 ```
 
-The archive is `target/matte-pulp-linux.tar.gz`. See the [verification guide](tests/README.md) for test commands and texture regeneration.
+The archive is `target/matte-pulp-linux-<arch>.tar.gz`. See the [verification guide](tests/README.md) for test commands and texture regeneration.
 
 ### Windows
 

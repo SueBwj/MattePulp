@@ -45,7 +45,7 @@
     "message": "紙の質感を更新できませんでした。"
   },
   "loadFailed": {
-    "message": "設定を読み込めないため初期値を使用します。"
+    "message": "保存済みの設定を読み込めませんでした。"
   },
   "shown": {
     "message": "このページで紙の質感をオンにしました。"
@@ -76,5 +76,83 @@
   },
   "Mulberry": {
     "message": "桑紙"
+  },
+  "tone": {
+    "message": "色調"
+  },
+  "Original": {
+    "message": "原色"
+  },
+  "LightWarm": {
+    "message": "淡い暖色"
+  },
+  "WarmPaper": {
+    "message": "暖色の紙"
+  },
+  "finishLabel": {
+    "message": "質感"
+  },
+  "finish_original": {
+    "message": "オリジナル"
+  },
+  "finish_adaptive": {
+    "message": "明暗に適応"
+  },
+  "finish_fine": {
+    "message": "きめ細かく低ノイズ"
+  },
+  "finish_coarse": {
+    "message": "粗い粒子"
+  },
+  "finish_fiber": {
+    "message": "自然な長繊維"
+  },
+  "finish_custom": {
+    "message": "カスタム"
+  },
+  "advanced": {
+    "message": "詳細調整"
+  },
+  "backgroundLabel": {
+    "message": "背景"
+  },
+  "finish_auto": {
+    "message": "自動"
+  },
+  "finish_light": {
+    "message": "明るい"
+  },
+  "finish_dark": {
+    "message": "暗い"
+  },
+  "finish_scale": {
+    "message": "模様の大きさ"
+  },
+  "finish_contrast": {
+    "message": "粒子のコントラスト"
+  },
+  "finish_base": {
+    "message": "紙の濃さ"
+  },
+  "finish_fibers": {
+    "message": "繊維の密度"
+  },
+  "finish_adapt": {
+    "message": "明暗への適応"
+  },
+  "finish_soften": {
+    "message": "粒子の滑らかさ"
+  },
+  "resetFinish": {
+    "message": "元の質感に戻す"
+  },
+  "cancelFinish": {
+    "message": "キャンセル"
+  },
+  "saveFinish": {
+    "message": "保存"
+  },
+  "finishSaved": {
+    "message": "保存しました"
   }
 }

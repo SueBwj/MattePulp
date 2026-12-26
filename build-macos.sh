@@ -47,8 +47,8 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -O -target arm64-apple-macosx1
     -import-objc-header "$root/macos/NativeBridge.h" "$CARGO_TARGET_DIR/release/libsue_paper.a" \
     "$stage/login-item.o" "$root/macos/LoginItem.swift" \
     "$root/macos/Schedule.swift" "$root/macos/ScheduleWindow.swift" \
-    "$root/macos/Settings.swift" "$root/macos/Locale.swift" "$root/macos/Overlay.swift" \
-    "$root/macos/IntensitySlider.swift" "$root/macos/LanguagePicker.swift" \
+    "$root/macos/PaperFinish.swift" "$root/macos/Settings.swift" "$root/macos/Locale.swift" "$root/macos/Overlay.swift" \
+    "$root/macos/FinishEditor.swift" "$root/macos/IntensitySlider.swift" "$root/macos/LanguagePicker.swift" \
     "$root/macos/AppController.swift" "$root/macos/main.swift" \
     -o "$app/Contents/MacOS/matte-pulp"
 cp "$root/macos/Info.plist" "$app/Contents/Info.plist"
