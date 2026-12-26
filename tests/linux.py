@@ -1,5 +1,6 @@
 """Exercise the packaged GTK application on composited X11 or layer-shell Wayland."""
 from pathlib import Path
+import errno
 import json
 import os
 import runpy
@@ -15,6 +16,23 @@ launcher = Path(__file__).resolve().parents[1] / "target/linux/matte-pulp"
 module = runpy.run_path(str(launcher), run_name="mattepulp")
 Gtk = module["Gtk"]
 Paper = module["Paper"]
+EXTERNAL = (b'{"texture":"RicePaper","intensity":15,"extra":{"v":99},'
+            b'"paperFinishes":{"RicePaper":{"preset":"future"}}}\r\n')
+
+
+def at_commit(*actions):
+    """Interleave external writes at the libc boundary, including rollback."""
+    libc = module["libc"]
+    rename = libc.renameat2
+    steps = iter(actions)
+
+    def intercept(*args):
+        action = next(steps, None)
+        if action:
+            action()
+        return rename(*args)
+
+    return patch.object(libc, "renameat2", intercept)
 
 
 def settle(predicate):
@@ -160,6 +178,14 @@ class LinuxDesktop(unittest.TestCase):
             (partial, "check_partial"),
             (partial, "check_replaced"),
             (partial, "check_replaced_during_backup"),
+            (partial, "check_last_write"),
+            (partial, "check_commit_retry"),
+            (partial, "check_missing_at_commit"),
+            (partial, "check_rollback_race"),
+            (partial, "check_rollback_failure"),
+            (b'{"intensity":20}', "check_last_write"),
+            (None, "check_last_write"),
+            (None, "check_create_retry"),
             (b'{"enabled":false,"intensity":20,"texture":[],"tone":"WarmPaper","extra":{"v":42}}',
              "check_permissions"),
         ]
@@ -167,7 +193,8 @@ class LinuxDesktop(unittest.TestCase):
             with self.subTest(case=case, document=document), tempfile.TemporaryDirectory() as scratch:
                 path = Path(scratch) / "MattePulp/settings.json"
                 path.parent.mkdir()
-                path.write_bytes(document)
+                if document is not None:
+                    path.write_bytes(document)
                 if case == "check_permissions":
                     if os.geteuid() == 0:
                         continue  # root bypasses the permission checks
@@ -241,7 +268,7 @@ class LinuxDesktop(unittest.TestCase):
     def check_replaced(self):
         app = self.open_panel()
         original = app.path.read_bytes()
-        with patch.object(os, "replace", side_effect=OSError("write failed")):
+        with patch.object(module["libc"], "renameat2", side_effect=OSError("write failed")):
             app.tone.set_active_id("WarmPaper")
         self.assertEqual(app.path.read_bytes(), original)
         self.assertTrue(app.retry.get_visible())
@@ -266,6 +293,128 @@ class LinuxDesktop(unittest.TestCase):
             app.tone.set_active_id("WarmPaper")
         self.assertTrue(app.retry.get_visible())
         self.assertEqual(app.path.read_bytes(), replacement)
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+
+    def check_last_write(self):
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"
+        original = module["read_document"](path)
+        damaged = original is not None and bool(module["decode"](original)[1])
+        app = self.open_panel(notice=damaged)
+        previous = app.settings.copy()
+        surface = app.surface
+
+        def write_external():
+            if damaged:
+                path.write_bytes(EXTERNAL)
+            else:
+                other = path.with_suffix(".new")
+                other.write_bytes(EXTERNAL)
+                other.replace(path)
+
+        with at_commit(write_external):
+            app.tone.set_active_id("WarmPaper")
+        self.assertEqual(path.read_bytes(), EXTERNAL)
+        self.assertFalse(list(path.parent.glob("*.conflict")))
+        self.assertTrue(app.notice.get_visible())
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.settings, previous)
+        self.assertIs(app.surface, surface)
+        self.assertEqual(app.tone.get_active_id(), previous["tone"])
+        app.retry.clicked()
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(path.read_bytes(), EXTERNAL)
+        self.assertEqual([p.read_bytes() for p in path.parent.glob("*.bak")], [original] if damaged else [])
+        app.panel.destroy()
+        subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                        "LinuxDesktop.check_external_restart"], check=True)
+
+    def check_external_restart(self):
+        app = self.open_panel(notice=False)
+        self.assertEqual(app.path.read_bytes(), EXTERNAL)
+        self.assertEqual(app.slider.get_value(), 50)
+        app.tone.set_active_id("WarmPaper")
+        saved = json.loads(app.path.read_bytes())
+        self.assertEqual(saved["tone"], "WarmPaper")
+        self.assertEqual(saved["intensity"], 15)
+        self.assertEqual(saved["extra"], {"v": 99})
+        self.assertEqual(saved["paperFinishes"], json.loads(EXTERNAL)["paperFinishes"])
+
+    def check_create_retry(self):
+        app = self.open_panel(notice=False)
+        with patch.object(module["libc"], "renameat2", side_effect=OSError("create failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        self.assertFalse(list(app.path.parent.iterdir()))
+        app.retry.clicked()
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(list(app.path.parent.iterdir()), [app.path])
+        self.assertEqual(json.loads(app.path.read_bytes())["tone"], "WarmPaper")
+
+    def check_commit_retry(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+
+        error = OSError(errno.EOPNOTSUPP, "exchange unsupported")
+        with patch.object(module["libc"], "renameat2", side_effect=error):
+            app.tone.set_active_id("WarmPaper")
+            app.retry.clicked()
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.path.read_bytes(), original)
+        self.assertIn("exchange unsupported", app.notice.get_text())
+        self.assertEqual(len(list(app.path.parent.iterdir())), 2)
+        app.panel.destroy()
+        subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                        "LinuxDesktop.check_retry_restart"], check=True)
+
+    def check_retry_restart(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        with patch.object(module["libc"], "renameat2", side_effect=OSError("write failed")):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        app.retry.clicked()
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(json.loads(app.path.read_bytes())["tone"], "WarmPaper")
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+
+    def check_missing_at_commit(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+
+        with at_commit(app.path.unlink):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        app.retry.clicked()
+        self.assertFalse(app.path.exists())
+        self.assertEqual([p.read_bytes() for p in app.path.parent.iterdir()], [original])
+
+    def check_rollback_race(self):
+        self.rollback_conflict(fail=False)
+
+    def check_rollback_failure(self):
+        self.rollback_conflict(fail=True)
+
+    def rollback_conflict(self, fail):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        third = b'{"intensity":7,"external":3}'
+
+        def interrupt_rollback():
+            if fail:
+                raise OSError("rollback failed")
+            app.path.write_bytes(third)  # Same inode as our candidate.
+
+        with at_commit(lambda: app.path.write_bytes(EXTERNAL), interrupt_rollback):
+            app.tone.set_active_id("WarmPaper")
+        self.assertTrue(app.retry.get_visible())
+        conflict, = app.path.parent.glob("*.conflict")
+        self.assertIn(conflict.name, app.notice.get_text())
+        self.assertEqual(conflict.read_bytes(), EXTERNAL if fail else third)
+        if not fail:
+            self.assertEqual(app.path.read_bytes(), EXTERNAL)
+        app.retry.clicked()
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(conflict.read_bytes(), EXTERNAL if fail else third)
         self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
 
     def check_damaged(self):
