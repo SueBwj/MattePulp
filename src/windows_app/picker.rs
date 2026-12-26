@@ -1,5 +1,6 @@
 //! Modeless Win32 picker. Native radio buttons own keyboard, accessibility
 //! and check state. Only their client area is painted by the app.
+use super::finish::{BACKGROUNDS, LIMITS, PRESETS};
 use super::paper::{self, Button, Palette, Selection, Swatch};
 use super::{
     commit_paper, locale, preview_paper, tex_idx, Paper, Tone, ID_TEX_BASE, ID_TONE_BASE, KINDS,
@@ -21,6 +22,77 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER: usize = 1;
+const DRAG: usize = 2;
+const FINISH_LABEL: i32 = 2010;
+const FINISH: i32 = 2011;
+const RESTORE: i32 = 2012;
+const BG_LABEL: i32 = 2013;
+const BG: i32 = 2014;
+const ADVANCED: i32 = 2017;
+const KNOB: i32 = 2020;
+const NAME: i32 = 2030;
+const VALUE: i32 = 2040;
+
+struct FinishCopy {
+    finish: &'static str,
+    presets: [&'static str; 6],
+    background: &'static str,
+    modes: [&'static str; 3],
+    advanced: &'static str,
+    restore: &'static str,
+    knobs: [&'static str; 6],
+}
+
+fn finish_copy(language: Language) -> FinishCopy {
+    match language {
+        Language::ZhHans => FinishCopy {
+            finish: "质感",
+            presets: [
+                "原版",
+                "明暗适配",
+                "细腻低噪",
+                "粗颗粒",
+                "自然长纤",
+                "自定义",
+            ],
+            background: "底色",
+            modes: ["跟随系统", "浅底", "深底"],
+            advanced: "高级调节  ›",
+            restore: "恢复原版",
+            knobs: [
+                "纹理尺度",
+                "颗粒反差",
+                "纸底浓度",
+                "纤维密度",
+                "明暗适配",
+                "颗粒柔化",
+            ],
+        },
+        Language::En => FinishCopy {
+            finish: "Finish",
+            presets: [
+                "Original",
+                "Light / dark adaptive",
+                "Fine, low noise",
+                "Coarse grain",
+                "Natural long fibers",
+                "Custom",
+            ],
+            background: "Backdrop",
+            modes: ["System", "Light", "Dark"],
+            advanced: "Advanced  ›",
+            restore: "Restore original",
+            knobs: [
+                "Texture scale",
+                "Grain contrast",
+                "Paper opacity",
+                "Fiber density",
+                "Light / dark adaptation",
+                "Grain softening",
+            ],
+        },
+    }
+}
 const FIRST: i32 = ID_TEX_BASE as i32;
 const FIRST_TONE: i32 = ID_TONE_BASE as i32;
 const TONE_LABEL: i32 = 2000;
@@ -45,6 +117,7 @@ const ICC_BAR_CLASSES: u32 = 4;
 const TBS_AUTOTICKS: u32 = 1;
 const TBM_GETPOS: u32 = WM_USER;
 const TBM_SETPOS: u32 = WM_USER + 5;
+const TBM_SETRANGEMIN: u32 = WM_USER + 7;
 const TBM_SETRANGEMAX: u32 = WM_USER + 8;
 const TBM_SETTICFREQ: u32 = WM_USER + 20;
 
@@ -55,6 +128,10 @@ struct Panel {
     hwnd: HWND,
     palette: Palette,
     selection: Selection,
+    language: Language,
+    expanded: bool,
+    pending: bool,
+    font: HFONT,
     draft: Paper,
 }
 
@@ -108,6 +185,19 @@ unsafe fn palette() -> Palette {
     }
 }
 
+pub(super) unsafe fn system_dark() -> bool {
+    let [r, g, b] = palette().background;
+    (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) < 128000
+}
+
+pub(super) fn refresh_sample() {
+    if let Some(panel) = PANEL.get() {
+        unsafe {
+            redraw(panel.hwnd, panel.selection.index);
+        }
+    }
+}
+
 unsafe fn animations() -> bool {
     let mut enabled = FALSE;
     SystemParametersInfoW(
@@ -148,6 +238,10 @@ pub unsafe fn open(owner: HWND, language: Language, draft: Paper) -> Result<()> 
         hwnd,
         palette: palette(),
         selection: Selection::restored(index),
+        language,
+        expanded: false,
+        pending: false,
+        font: HFONT::default(),
         draft,
     }));
     if let Err(error) = populate(hwnd, instance, language, draft) {
@@ -185,7 +279,7 @@ unsafe fn populate(
             instance,
             None,
         )?;
-        if id != SLIDER {
+        if id != FINISH && slider_limits(id).is_none() {
             SetWindowSubclass(child, Some(control_proc), 1, 0).ok()?;
         }
         Ok(child)
@@ -238,9 +332,49 @@ unsafe fn populate(
         &format!("{percent}%"),
         WINDOW_STYLE::default(),
     )?;
+    let labels = finish_copy(language);
+    add(w!("STATIC"), FINISH_LABEL, labels.finish, WS_GROUP)?;
+    let combo = add(
+        w!("COMBOBOX"),
+        FINISH,
+        "",
+        WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+    )?;
+    for name in labels.presets {
+        let text: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
+        if SendMessageW(combo, CB_ADDSTRING, WPARAM(0), LPARAM(text.as_ptr() as _)).0 < 0 {
+            return Err(windows::core::Error::from(E_OUTOFMEMORY));
+        }
+    }
+    add(w!("BUTTON"), RESTORE, labels.restore, WS_TABSTOP | WS_GROUP)?;
+    add(w!("STATIC"), BG_LABEL, labels.background, WS_GROUP)?;
+    for (i, mode) in BACKGROUNDS.iter().enumerate() {
+        radio(BG, i, labels.modes[i], *mode == draft.finish().appearance)?;
+    }
+    add(
+        w!("BUTTON"),
+        ADVANCED,
+        labels.advanced,
+        WS_TABSTOP | WS_GROUP | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_PUSHLIKE) as u32),
+    )?;
+    for (index, &(min, max)) in LIMITS.iter().enumerate() {
+        let i = index as i32;
+        add(w!("STATIC"), NAME + i, labels.knobs[index], WS_GROUP)?;
+        let slider = add(
+            w!("msctls_trackbar32"),
+            KNOB + i,
+            labels.knobs[index],
+            WS_TABSTOP | WINDOW_STYLE(TBS_AUTOTICKS),
+        )?;
+        SendMessageW(slider, TBM_SETRANGEMAX, WPARAM(0), LPARAM(max as _));
+        SendMessageW(slider, TBM_SETRANGEMIN, WPARAM(0), LPARAM(min as _));
+        SendMessageW(slider, TBM_SETTICFREQ, WPARAM(10), LPARAM(0));
+        add(w!("STATIC"), VALUE + i, "", WINDOW_STYLE::default())?;
+    }
+    sync_finish(hwnd, draft);
     let (cancel, ok) = match language {
-        Language::ZhHans => ("取消", "确定"),
-        Language::En => ("Cancel", "OK"),
+        Language::ZhHans => ("取消", "保存"),
+        Language::En => ("Cancel", "Save"),
     };
     add(w!("BUTTON"), IDCANCEL.0, cancel, WS_TABSTOP | WS_GROUP)?;
     add(
@@ -288,14 +422,19 @@ unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
         0,
         dpi,
     );
+    let expanded = PANEL.get().is_some_and(|p| p.expanded);
     let scale = paper::layout_dpi(
         dpi as i32,
         metrics.lfMessageFont.lfHeight.abs(),
         work.right - work.left - border_w,
         work.bottom - work.top - border_h,
+        expanded,
     );
     let px = |n: i32| (n * scale + 48) / 96;
-    let (width, height) = (px(400) + border_w, px(paper::HEIGHT) + border_h);
+    let (width, height) = (
+        px(paper::WIDTH + if expanded { paper::EXTRA } else { 0 }) + border_w,
+        px(paper::HEIGHT) + border_h,
+    );
     let mut pt = suggested
         .map(|r| POINT {
             x: r.left,
@@ -334,8 +473,42 @@ unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
     place(INTENSITY_LABEL, 16, 332, 70, 36)?;
     place(SLIDER, 86, 332, 248, 36)?;
     place(PERCENT, 338, 332, 46, 36)?;
-    place(IDCANCEL.0, 204, 384, 86, 32)?;
-    place(IDOK.0, 298, 384, 86, 32)
+    place(FINISH_LABEL, 16, 376, 70, 32)?;
+    let combo = GetDlgItem(hwnd, FINISH)?;
+    let font = ui_font(px(13));
+    if !font.0.is_null() {
+        SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as _), LPARAM(1));
+        if let Some(mut panel) = PANEL.get() {
+            let old = std::mem::replace(&mut panel.font, font);
+            PANEL.set(Some(panel));
+            if !old.0.is_null() {
+                let _ = DeleteObject(old);
+            }
+        }
+    }
+    place(FINISH, 86, 380, 172, 192)?;
+    place(RESTORE, 266, 376, 118, 32)?;
+    place(BG_LABEL, 16, 420, 70, 32)?;
+    for i in 0..3 {
+        place(BG + i, 86 + i * 102, 420, 94, 32)?;
+    }
+    place(ADVANCED, 16, 472, 150, 32)?;
+    for i in 0..6 {
+        let y = 20 + i * 80;
+        if expanded {
+            place(NAME + i, 416, y, 230, 26)?;
+            place(VALUE + i, 658, y, 46, 26)?;
+            place(KNOB + i, 416, y + 30, 288, 36)?;
+        }
+        for id in [NAME + i, VALUE + i, KNOB + i] {
+            let _ = ShowWindow(
+                GetDlgItem(hwnd, id)?,
+                if expanded { SW_SHOWNA } else { SW_HIDE },
+            );
+        }
+    }
+    place(IDCANCEL.0, 204, 472, 86, 32)?;
+    place(IDOK.0, 298, 472, 86, 32)
 }
 
 unsafe fn focus(hwnd: HWND, index: usize) {
@@ -348,7 +521,11 @@ pub unsafe fn translate(msg: &MSG) -> bool {
     let Some(hwnd) = handle() else { return false };
     if msg.message == WM_KEYDOWN && GetParent(msg.hwnd) == Ok(hwnd) {
         let id = GetDlgCtrlID(msg.hwnd);
-        if id == SLIDER {
+        if msg.wParam.0 == 0x1b {
+            let _ = DestroyWindow(hwnd);
+            return true;
+        }
+        if let Some((min, max)) = slider_limits(id) {
             let current = SendMessageW(msg.hwnd, TBM_GETPOS, WPARAM(0), LPARAM(0)).0;
             let next = match msg.wParam.0 {
                 0x25 | 0x28 => Some(current - 1),
@@ -356,9 +533,9 @@ pub unsafe fn translate(msg: &MSG) -> bool {
                 _ => None,
             };
             if let Some(next) = next {
-                let next = next.clamp(0, MAX_STRENGTH as isize);
+                let next = next.clamp(min as isize, max as isize);
                 SendMessageW(msg.hwnd, TBM_SETPOS, WPARAM(1), LPARAM(next));
-                update_strength(msg.hwnd);
+                update_slider(msg.hwnd, false);
                 return true;
             }
         }
@@ -404,7 +581,9 @@ unsafe fn select(mut panel: Panel, index: usize) {
     }
     let _ = KillTimer(panel.hwnd, TIMER);
     panel.draft.texture = KINDS[index];
+    sync_finish(panel.hwnd, panel.draft);
     preview(panel);
+    panel.pending = false;
     // Start the clock after the synchronous overlay preview, not before it.
     let animate = animations() && SetTimer(panel.hwnd, TIMER, 16, None) != 0;
     panel.selection.select(index, animate, Instant::now());
@@ -413,29 +592,120 @@ unsafe fn select(mut panel: Panel, index: usize) {
     redraw(panel.hwnd, index);
 }
 
+fn slider_limits(id: i32) -> Option<(u8, u8)> {
+    if id == SLIDER {
+        Some((0, MAX_STRENGTH as u8))
+    } else {
+        LIMITS.get((id - KNOB) as usize).copied()
+    }
+}
+
+unsafe fn sync_finish(hwnd: HWND, draft: Paper) {
+    let finish = draft.finish();
+    let selected = PRESETS
+        .iter()
+        .position(|&p| p == finish.preset)
+        .unwrap_or(0);
+    SendDlgItemMessageW(hwnd, FINISH, CB_SETCURSEL, WPARAM(selected), LPARAM(0));
+    for (i, &mode) in BACKGROUNDS.iter().enumerate() {
+        SendDlgItemMessageW(
+            hwnd,
+            BG + i as i32,
+            BM_SETCHECK,
+            WPARAM((mode == finish.appearance) as _),
+            LPARAM(0),
+        );
+    }
+    for (i, value) in finish.controls().into_iter().enumerate() {
+        SendDlgItemMessageW(
+            hwnd,
+            KNOB + i as i32,
+            TBM_SETPOS,
+            WPARAM(1),
+            LPARAM(value as _),
+        );
+        set_percent(hwnd, VALUE + i as i32, value.into());
+    }
+}
+
+unsafe fn set_percent(hwnd: HWND, id: i32, value: u32) {
+    if let Ok(label) = GetDlgItem(hwnd, id) {
+        crate::tray::set_window_title(label, &format!("{value}%"));
+        let _ = InvalidateRect(label, None, false);
+    }
+}
+
 fn preview(mut panel: Panel) {
+    if panel.pending {
+        unsafe {
+            let _ = KillTimer(panel.hwnd, DRAG);
+        }
+        panel.pending = false;
+    }
     panel.selection.confirming = false;
     PANEL.set(Some(panel));
     preview_paper(Some(panel.draft));
 }
 
-unsafe fn update_strength(slider: HWND) {
+unsafe fn update_slider(slider: HWND, dragging: bool) {
     let Some(mut panel) = PANEL.get() else { return };
-    let percent = SendMessageW(slider, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as u32;
-    if !paper::move_slider(&mut panel.draft.opacity_tenths, percent) {
+    let id = GetDlgCtrlID(slider);
+    let Some((min, max)) = slider_limits(id) else {
+        return;
+    };
+    let value = SendMessageW(slider, TBM_GETPOS, WPARAM(0), LPARAM(0))
+        .0
+        .clamp(min as _, max as _) as u8;
+    let mut draft = panel.draft;
+    if id == SLIDER {
+        if paper::move_slider(&mut draft.opacity_tenths, value.into()) {
+            set_percent(panel.hwnd, PERCENT, value.into());
+        }
+    } else {
+        let knob = (id - KNOB) as usize;
+        if draft.finish().controls()[knob] != value {
+            draft.finishes.adjust(panel.selection.index, knob, value);
+            SendDlgItemMessageW(
+                panel.hwnd,
+                FINISH,
+                CB_SETCURSEL,
+                WPARAM(PRESETS.len() - 1),
+                LPARAM(0),
+            );
+            set_percent(panel.hwnd, VALUE + knob as i32, value.into());
+        }
+    }
+    if draft == panel.draft && !panel.pending {
         return;
     }
-    preview(panel);
-    if let Ok(label) = GetDlgItem(panel.hwnd, PERCENT) {
-        crate::tray::set_window_title(label, &format!("{percent}%"));
-        let _ = InvalidateRect(label, None, false);
+    panel.draft = draft;
+    panel.selection.confirming = false;
+    // Coalesce thumb tracking without deferring keyboard steps or the final position.
+    if dragging && (panel.pending || SetTimer(panel.hwnd, DRAG, 24, None) != 0) {
+        panel.pending = true;
+        PANEL.set(Some(panel));
+    } else {
+        preview(panel);
     }
 }
 
 unsafe fn confirm(panel: Panel) {
     let result = commit_paper(Some(panel.draft));
     let _ = DestroyWindow(panel.hwnd);
-    super::report_save(result);
+    match result {
+        Ok(changed) => {
+            let message = match (panel.language, changed) {
+                (Language::ZhHans, true) => w!("纸纹设置已保存。"),
+                (Language::ZhHans, false) => w!("纸纹设置未更改。"),
+                (Language::En, true) => w!("Paper settings saved."),
+                (Language::En, false) => w!("Paper settings unchanged."),
+            };
+            let _ = MessageBoxW(None, message, w!("MattePulp"), MB_ICONINFORMATION);
+        }
+        Err(error) => {
+            super::report_save(Err(error));
+        }
+    }
 }
 
 unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -443,8 +713,27 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         return 0;
     };
     match msg {
-        WM_HSCROLL if GetDlgItem(hwnd, SLIDER) == Ok(HWND(lp.0 as _)) => {
-            update_strength(HWND(lp.0 as _));
+        WM_HSCROLL if lp.0 != 0 => {
+            update_slider(HWND(lp.0 as _), wp.0 as u16 == SB_THUMBTRACK.0 as u16);
+        }
+        WM_TIMER if wp.0 == DRAG => {
+            if panel.pending {
+                preview(panel);
+            }
+        }
+        WM_COMMAND if wp.0 as u16 as i32 == FINISH => {
+            let event = (wp.0 >> 16) as u32;
+            if matches!(event, CBN_SELCHANGE | CBN_CLOSEUP) {
+                let selected =
+                    SendDlgItemMessageW(hwnd, FINISH, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                if let Some(&preset) = PRESETS.get(selected as usize) {
+                    if preset != panel.draft.finish().preset {
+                        panel.draft.finishes.choose(panel.selection.index, preset);
+                        sync_finish(hwnd, panel.draft);
+                        preview(panel);
+                    }
+                }
+            }
         }
         WM_COMMAND if wp.0 >> 16 == BN_CLICKED as usize => {
             let id = wp.0 as u16 as i32;
@@ -458,9 +747,37 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         let _ = InvalidateRect(button, None, false);
                     }
                 }
+            } else if let Some(&mode) = BACKGROUNDS.get((id - BG) as usize) {
+                panel.draft.finishes.0[panel.selection.index].appearance = mode;
+                preview(panel);
+            } else if id == RESTORE {
+                panel.draft.finishes.restore(panel.selection.index);
+                sync_finish(hwnd, panel.draft);
+                preview(panel);
+            } else if id == ADVANCED {
+                panel.selection.confirming = false;
+                panel.expanded = !panel.expanded;
+                PANEL.set(Some(panel));
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let _ = layout(hwnd, GetDpiForWindow(hwnd), Some(rect));
+                }
+                if let Ok(toggle) = GetDlgItem(hwnd, ADVANCED) {
+                    let text = match (panel.expanded, panel.language) {
+                        (true, Language::En) => "‹  Hide advanced",
+                        (true, Language::ZhHans) => "‹  收起高级调节",
+                        (false, lang) => finish_copy(lang).advanced,
+                    };
+                    crate::tray::set_window_title(toggle, text);
+                    let _ = InvalidateRect(toggle, None, false);
+                }
             } else if id == IDCANCEL.0 {
                 let _ = DestroyWindow(hwnd);
             } else if id == IDOK.0 {
+                if panel.pending {
+                    preview(panel);
+                    panel.pending = false;
+                }
                 if panel.selection.request_confirm(Instant::now()) {
                     confirm(panel);
                 } else {
@@ -489,6 +806,10 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_DESTROY => {
             PANEL.set(None);
             let _ = KillTimer(hwnd, TIMER);
+            let _ = KillTimer(hwnd, DRAG);
+            if !panel.font.0.is_null() {
+                let _ = DeleteObject(panel.font);
+            }
             preview_paper(None);
             return 0;
         }
@@ -563,6 +884,25 @@ unsafe extern "system" fn control_proc(
     DefSubclassProc(hwnd, msg, wp, lp)
 }
 
+unsafe fn ui_font(height: i32) -> HFONT {
+    CreateFontW(
+        -height,
+        0,
+        0,
+        0,
+        FW_MEDIUM.0 as _,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as _,
+        0,
+        0,
+        CLEARTYPE_QUALITY.0 as _,
+        0,
+        w!("Segoe UI"),
+    )
+}
+
 unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     let mut rect = RECT::default();
     if GetClientRect(hwnd, &mut rect).is_err() || rect.right <= 0 || rect.bottom <= 0 {
@@ -570,8 +910,12 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     }
     let (width, height) = (rect.right, rect.bottom);
     let id = GetDlgCtrlID(hwnd);
-    let swatch = SWATCHES.get((id - FIRST) as usize);
-    let caption = matches!(id, TONE_LABEL | INTENSITY_LABEL | PERCENT);
+    let index = (id - FIRST) as usize;
+    let swatch = SWATCHES.get(index);
+    let is_value = id == PERCENT || (VALUE..VALUE + 6).contains(&id);
+    let caption = matches!(id, TONE_LABEL | INTENSITY_LABEL | FINISH_LABEL | BG_LABEL)
+        || is_value
+        || (NAME..NAME + 6).contains(&id);
     let tone = Tone::ALL.get((id - FIRST_TONE) as usize);
     let state = if caption {
         0
@@ -584,6 +928,8 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
         *tone == panel.draft.tone
     } else {
         id == IDOK.0
+            || (id == ADVANCED && panel.expanded)
+            || BACKGROUNDS.get((id - BG) as usize) == Some(&panel.draft.finish().appearance)
     };
     let button = Button {
         palette: panel.palette,
@@ -619,34 +965,33 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     if caption {
         let [r, g, b] = panel.palette.background;
         pixels.fill([b, g, r, 255]);
+    } else if swatch.is_some() && selected {
+        // Borrow the cached sample only for rasterization, never across a Win32 callback.
+        super::APP.with(|app| {
+            let app = app.try_borrow().ok();
+            let active = app
+                .as_ref()
+                .map(|app| &app.renderer.sample)
+                .filter(|s| !s.is_empty());
+            button.draw(pixels, width as usize, active.or(swatch));
+        });
     } else {
         button.draw(pixels, width as usize, swatch);
     }
     let old_bitmap = SelectObject(dc, bitmap);
     let nominal = match id {
-        TONE_LABEL | INTENSITY_LABEL => 70,
-        PERCENT => 46,
+        TONE_LABEL | INTENSITY_LABEL | FINISH_LABEL | BG_LABEL => 70,
+        RESTORE => 118,
+        ADVANCED => 150,
+        _ if is_value => 46,
+        _ if caption => 230,
+        _ if (BG..BG + 3).contains(&id) => 94,
         _ if swatch.is_some() => 180,
         _ if tone.is_some() => 94,
         _ => 86,
     };
     let px = |n: i32| (n * width + nominal / 2) / nominal;
-    let font = CreateFontW(
-        -px(13),
-        0,
-        0,
-        0,
-        FW_MEDIUM.0 as _,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as _,
-        0,
-        0,
-        CLEARTYPE_QUALITY.0 as _,
-        0,
-        w!("Segoe UI"),
-    );
+    let font = ui_font(px(13));
     let old_font = SelectObject(dc, font);
     let mut text = [0; 128];
     let len = GetWindowTextW(hwnd, &mut text) as usize;
@@ -665,7 +1010,7 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
             rect.left = px(60);
             rect.right -= px(24);
             DT_WORDBREAK
-        } else if id == PERCENT {
+        } else if is_value {
             DT_RIGHT
         } else if caption {
             DT_LEFT
@@ -790,6 +1135,69 @@ mod tests {
                         ..Default::default()
                     })
                 };
+                let click = |id| SendDlgItemMessageW(hwnd, id, BM_CLICK, WPARAM(0), LPARAM(0));
+                let combo = GetDlgItem(hwnd, FINISH).unwrap();
+                let choose = |index| {
+                    SendMessageW(combo, CB_SETCURSEL, WPARAM(index), LPARAM(0));
+                    SendMessageW(
+                        hwnd,
+                        WM_COMMAND,
+                        WPARAM(FINISH as usize | ((CBN_SELCHANGE as usize) << 16)),
+                        LPARAM(combo.0 as _),
+                    );
+                };
+                assert_eq!(SendMessageW(combo, CB_GETCOUNT, WPARAM(0), LPARAM(0)).0, 6);
+                assert!(!IsWindowVisible(GetDlgItem(hwnd, KNOB).unwrap()).as_bool());
+                click(ADVANCED);
+                choose(2);
+                click(BG + 2);
+                assert_eq!(
+                    PANEL.get().unwrap().draft.finish().controls(),
+                    [85, 80, 80, 0, 18, 78]
+                );
+                let mut bounds = RECT::default();
+                GetWindowRect(hwnd, &mut bounds).unwrap();
+                for (index, name) in finish_copy(language).knobs.iter().enumerate() {
+                    let knob = GetDlgItem(hwnd, KNOB + index as i32).unwrap();
+                    assert!(IsWindowVisible(knob).as_bool());
+                    let mut rect = RECT::default();
+                    GetWindowRect(knob, &mut rect).unwrap();
+                    assert!(
+                        rect.left >= bounds.left
+                            && rect.right <= bounds.right
+                            && rect.bottom <= bounds.bottom
+                    );
+                    let mut label = [0; 64];
+                    let len =
+                        GetWindowTextW(GetDlgItem(hwnd, NAME + index as i32).unwrap(), &mut label);
+                    assert_eq!(String::from_utf16_lossy(&label[..len as usize]), *name);
+                    SendMessageW(hwnd, WM_NEXTDLGCTL, WPARAM(knob.0 as _), LPARAM(1));
+                    assert!(translate(&MSG {
+                        hwnd: knob,
+                        message: WM_KEYDOWN,
+                        wParam: WPARAM(0x27),
+                        ..Default::default()
+                    }));
+                }
+                let custom = PANEL.get().unwrap().draft.finish();
+                assert_eq!(custom.controls(), [86, 81, 81, 1, 19, 79]);
+                assert_eq!(custom.appearance, BACKGROUNDS[2]);
+                choose(3);
+                click(FIRST + 6);
+                assert_eq!(PANEL.get().unwrap().draft.finish(), Default::default());
+                click(FIRST + 4);
+                assert_eq!(PANEL.get().unwrap().draft.finish().preset, PRESETS[3]);
+                click(RESTORE);
+                let restored = PANEL.get().unwrap().draft;
+                assert_eq!(restored.finish().preset, PRESETS[0]);
+                assert_eq!(restored.finish().appearance, BACKGROUNDS[0]);
+                assert_eq!((restored.tone, restored.opacity_tenths), (draft.tone, 200));
+                choose(5);
+                let draft = PANEL.get().unwrap().draft;
+                assert_eq!(draft.finish().controls(), custom.controls());
+                click(ADVANCED);
+                assert!(!IsWindowVisible(GetDlgItem(hwnd, KNOB).unwrap()).as_bool());
+                SendMessageW(hwnd, WM_NEXTDLGCTL, WPARAM(slider.0 as usize), LPARAM(1));
                 assert!(slider_key(0x27));
                 assert_eq!(position(), 68);
                 assert_eq!(PANEL.get().unwrap().draft.opacity_tenths, 204);

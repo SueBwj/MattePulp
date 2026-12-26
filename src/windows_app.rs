@@ -1,3 +1,4 @@
+mod finish;
 pub(crate) mod paper;
 mod picker;
 
@@ -21,7 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use schedule_clock::{Clock, ScheduleSettings};
 use settings::Settings;
-use texture::{generate_tile, TextureKind, KINDS};
+use sue_paper::finish::Finish;
+use texture::{TextureKind, KINDS};
 
 pub const ID_TOGGLE: u16 = 1001;
 pub const ID_EXIT: u16 = 1002;
@@ -52,7 +54,8 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 struct App {
     settings: Settings,
     overlays: Vec<overlay::Overlay>,
-    texture_tile: Vec<u8>,
+    renderer: finish::Renderer,
+    dark: bool,
     preview: Option<Paper>,
     tray_icon: Option<HICON>,
     foreground_hook: Option<HWINEVENTHOOK>,
@@ -66,7 +69,8 @@ thread_local! {
     static APP: RefCell<App> = RefCell::new(App {
         settings: Settings::default(),
         overlays: Vec::new(),
-        texture_tile: Vec::new(),
+        renderer: Default::default(),
+        dark: false,
         preview: None,
         tray_icon: None,
         foreground_hook: None,
@@ -148,6 +152,7 @@ struct Paper {
     texture: TextureKind,
     opacity_tenths: u32,
     tone: Tone,
+    finishes: finish::Draft,
 }
 
 impl From<&Settings> for Paper {
@@ -156,11 +161,16 @@ impl From<&Settings> for Paper {
             texture: settings.texture,
             opacity_tenths: settings.opacity_tenths,
             tone: settings.tone,
+            finishes: finish::Draft::read(&settings.paper_finishes),
         }
     }
 }
 
 impl Paper {
+    fn finish(self) -> Finish {
+        self.finishes.0[tex_idx(self.texture)]
+    }
+
     fn alpha(self) -> u8 {
         ((self.opacity_tenths * 255 + 150) / 300) as u8
     }
@@ -214,6 +224,7 @@ fn commit_paper(choice: Option<Paper>) -> std::io::Result<bool> {
                 s.texture = paper.texture;
                 s.opacity_tenths = paper.opacity_tenths;
                 s.tone = paper.tone;
+                paper.finishes.store(&mut s.paper_finishes);
             })
         });
         (before, Paper::from(&app.settings), result)
@@ -223,8 +234,36 @@ fn commit_paper(choice: Option<Paper>) -> std::io::Result<bool> {
 }
 
 fn refresh_paper(before: Paper, after: Paper) {
-    if before != after {
-        refresh_textures(before.texture != after.texture || before.tone != after.tone);
+    let dark = APP.with(|app| app.borrow().dark);
+    let key = |paper: Paper| {
+        let f = paper.finish();
+        let controls = f.controls();
+        (
+            paper.texture,
+            paper.tone,
+            controls,
+            controls[4] != 0 && f.dark(dark),
+        )
+    };
+    let rebuild = key(before) != key(after);
+    if rebuild || before.alpha() != after.alpha() {
+        refresh_textures(rebuild);
+    }
+}
+
+fn update_appearance() {
+    let dark = unsafe { picker::system_dark() };
+    let changed = APP.with(|app| {
+        let mut app = app.borrow_mut();
+        let finish = app
+            .preview
+            .unwrap_or_else(|| Paper::from(&app.settings))
+            .finish();
+        let previous = std::mem::replace(&mut app.dark, dark);
+        finish.controls()[4] != 0 && finish.dark(previous) != finish.dark(dark)
+    });
+    if changed {
+        refresh_textures(true);
     }
 }
 
@@ -233,23 +272,33 @@ fn refresh_textures(rebuild_tile: bool) {
     APP.with(|app| {
         let mut app = app.borrow_mut();
         let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
-        if rebuild_tile || app.texture_tile.is_empty() {
-            app.texture_tile = generate_tile(paper.texture, 30);
-            paper.tone.apply(&mut app.texture_tile);
+        let dark = app.dark;
+        if (rebuild_tile || app.renderer.pixels.is_empty())
+            && app
+                .renderer
+                .render(paper.texture, paper.tone, paper.finish(), dark)
+                .is_none()
+        {
+            eprintln!("invalid paper texture");
+            return;
         }
-        let App {
-            overlays,
-            texture_tile,
-            ..
-        } = &*app;
+        let renderer = &app.renderer;
         unsafe {
-            for overlay in overlays {
-                if let Err(error) = overlay::apply_texture(overlay, texture_tile, paper.alpha()) {
+            for overlay in &app.overlays {
+                if let Err(error) = overlay::apply_texture(
+                    overlay,
+                    &renderer.pixels,
+                    renderer.period,
+                    paper.alpha(),
+                ) {
                     eprintln!("apply overlay texture failed: {error}");
                 }
             }
         }
     });
+    if rebuild_tile {
+        picker::refresh_sample();
+    }
 }
 
 fn apply_visibility() {
@@ -324,7 +373,12 @@ fn rebuild_overlays() {
                 let app = app.borrow();
                 let paper = app.preview.unwrap_or_else(|| Paper::from(&app.settings));
                 new_overlays.iter().try_for_each(|new_overlay| unsafe {
-                    overlay::apply_texture(new_overlay, &app.texture_tile, paper.alpha())
+                    overlay::apply_texture(
+                        new_overlay,
+                        &app.renderer.pixels,
+                        app.renderer.period,
+                        paper.alpha(),
+                    )
                 })
             });
             if let Err(error) = prepared {
@@ -541,7 +595,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             rebuild_overlays();
             LRESULT(0)
         }
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            update_appearance();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_TIMECHANGE | WM_SETTINGCHANGE => {
+            if msg == WM_SETTINGCHANGE {
+                update_appearance();
+            }
             if msg == WM_SETTINGCHANGE && APP.with(|app| app.borrow().settings.language.is_none()) {
                 apply_shell_language(hwnd);
             }
@@ -641,7 +702,11 @@ pub(crate) fn run() -> windows::core::Result<()> {
                 return Err(error);
             }
         };
-        APP.with(|app| app.borrow_mut().overlays = overlays);
+        APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.overlays = overlays;
+            app.dark = picker::system_dark();
+        });
         refresh_textures(true);
         poll_exclusion();
 
@@ -711,7 +776,38 @@ mod tests {
             let app = app.borrow();
             assert_eq!(app.preview, None);
             assert_eq!(app.settings, saved);
-            assert_eq!(app.texture_tile, generate_tile(saved.texture, 30));
+            assert_eq!(
+                app.renderer.pixels,
+                texture::generate_tile(saved.texture, 30)
+            );
+        });
+    }
+
+    #[test]
+    fn tray_highlight_uses_that_papers_finish_then_rolls_back_without_writing() {
+        let saved = APP.with(|app| {
+            let mut app = app.borrow_mut();
+            app.settings
+                .paper_finishes
+                .insert("RicePaper".into(), serde_json::json!({"preset":"coarse"}));
+            app.settings.enabled = false;
+            app.snoozed = true;
+            app.hidden_by_exclusion = true;
+            app.settings.clone()
+        });
+        show_choice(ID_TEX_BASE + 4, false);
+        APP.with(|app| {
+            let app = app.borrow();
+            assert_eq!(app.renderer.period, 896);
+            assert_eq!(app.preview.unwrap().opacity_tenths, 200);
+        });
+        show_choice(0, true);
+        APP.with(|app| {
+            let app = app.borrow();
+            assert!(app.preview.is_none());
+            assert_eq!(app.renderer.period, texture::TILE);
+            assert_eq!(app.settings, saved);
+            assert!(app.snoozed && app.hidden_by_exclusion);
         });
     }
 

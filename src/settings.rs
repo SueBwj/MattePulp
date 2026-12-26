@@ -23,6 +23,12 @@ pub struct Settings {
     #[serde(rename = "intensity", serialize_with = "serialize_opacity")]
     pub opacity_tenths: u32,
     pub tone: Tone,
+    // Keep unedited papers and future fields intact on every settings write.
+    #[serde(
+        rename = "paperFinishes",
+        skip_serializing_if = "serde_json::Map::is_empty"
+    )]
+    pub paper_finishes: serde_json::Map<String, serde_json::Value>,
     /// 排除列表：进程可执行文件名（小写），如 "photoshop.exe"
     pub exclusions: Vec<String>,
     /// 用户选定的界面语言。缺省时跟随系统 UI 语言。
@@ -78,6 +84,9 @@ impl<'de> Deserialize<'de> for Settings {
         {
             settings.exclusions = value;
         }
+        if let Some(papers) = fields.get("paperFinishes").and_then(|v| v.as_object()) {
+            settings.paper_finishes = papers.clone();
+        }
         settings.language = fields
             .get("language")
             .and_then(|v| locale::deserialize_language(v.clone()).ok())
@@ -96,6 +105,7 @@ impl Default for Settings {
             texture: TextureKind::ClassicMatte,
             opacity_tenths: 200,
             tone: Tone::Original,
+            paper_finishes: Default::default(),
             exclusions: Vec::new(),
             language: None,
             schedule: ScheduleSettings::default(),
@@ -204,6 +214,7 @@ fn decode(bytes: &[u8]) -> (Settings, bool) {
     let settings: Settings = serde_json::from_value(fields.clone().into()).unwrap_or_default();
     let clean = serde_json::to_value(&settings).unwrap_or_default();
     let repaired = fields.iter().any(|(key, value)| match key.as_str() {
+        "paperFinishes" if value.as_object().is_some_and(|m| m.is_empty()) => false,
         "intensity" => value.as_f64() != clean[key].as_f64(),
         "schedule" => value.as_object().is_none_or(|rules| {
             rules
@@ -277,6 +288,42 @@ fn save_to_path(path: &Path, settings: &Settings) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::locale::Language;
+
+    #[test]
+    fn finish_write_failure_then_retry_and_restart_preserve_legacy_fields() {
+        use sue_paper::finish::{Appearance, Finish, Preset};
+        let dir = std::env::temp_dir().join(format!("mattepulp-finishes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let legacy = dir.join("legacy.json");
+        let old = r#"{"enabled":false,"intensity":20,"tone":"WarmPaper","exclusions":["reader.exe"],"schedule":{"timed":true},"paperFinishes":{"RicePaper":{"preset":"fine","future":true}}}"#;
+        std::fs::write(&path, old).unwrap();
+        let (mut saved, repaired) = Settings::load_from_paths(&path, &legacy).unwrap();
+        assert!(!repaired);
+        let before = saved.clone();
+        let finish = Finish {
+            preset: Preset::Custom,
+            appearance: Appearance::Dark,
+            custom: Some([81, 80, 90, 10, 25, 11]),
+        };
+        let edit = |s: &mut Settings| {
+            assert!(finish.store(&mut s.paper_finishes, s.texture));
+        };
+        let blocker = path.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&blocker, b"busy").unwrap();
+        assert!(saved.update_at(&path, edit).is_err());
+        assert_eq!(before, saved);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        std::fs::remove_file(blocker).unwrap();
+        assert!(saved.update_at(&path, edit).unwrap());
+        let (mut restarted, repaired) = Settings::load_from_paths(&path, &legacy).unwrap();
+        assert!(!repaired);
+        assert_eq!(saved, restarted);
+        let entry = restarted.paper_finishes.remove("ClassicMatte").unwrap();
+        assert_eq!(Finish::read(&entry), finish);
+        assert_eq!(restarted, before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn missing_fields_use_defaults() {

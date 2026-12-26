@@ -135,7 +135,7 @@ pub fn menu_copy(language: Language) -> MenuCopy {
             toggle_on: "✔ 启用纸张纹理",
             toggle_off: "　启用纸张纹理",
             texture_menu: "纹理",
-            picker_title: "选择纸张",
+            picker_title: "纸纹设置",
             intensity_menu: "强度",
             tone_menu: "色调",
             tones: ["原色", "浅暖", "暖纸"],
@@ -158,7 +158,7 @@ pub fn menu_copy(language: Language) -> MenuCopy {
             toggle_on: "✔ Enable paper texture",
             toggle_off: "　Enable paper texture",
             texture_menu: "Texture",
-            picker_title: "Choose paper",
+            picker_title: "Paper settings",
             intensity_menu: "Intensity",
             tone_menu: "Tone",
             tones: ["Original", "Light Warm", "Warm Paper"],
@@ -551,11 +551,11 @@ mod tests {
         let english_commands = command_labels(&english);
         assert_eq!(
             command_label(&chinese, ID_PICKER).as_deref(),
-            Some("选择纸张…")
+            Some("纸纹设置…")
         );
         assert_eq!(
             command_label(&english, ID_PICKER).as_deref(),
-            Some("Choose paper…")
+            Some("Paper settings…")
         );
 
         assert!(
