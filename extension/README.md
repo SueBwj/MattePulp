@@ -6,6 +6,8 @@
 
 从 0.1.6 起，扩展自动跟随 Chrome 界面语言，支持简体中文、繁體中文、English、日本語、한국어、Español、Français 和 Deutsch。Chrome 跟随系统时，扩展也跟随系统。其他语言回退至英语。
 
+本地源码版开启当前标签页的纸层后，可选择原版、明暗适配、细腻低噪、粗颗粒或自然长纤。展开“高级调节”可选择底色、调整六项参数或恢复原版。点击“保存”仅更新当前纸张的质感。取消、Esc 或关闭面板可放弃预览。旧记录默认使用原版，已保存的自定义值可重新选择。
+
 ## Installation and use
 
 The public 0.1.5 preview includes four papers and an intensity slider. The 0.1.6 source candidate includes eight papers with Original, Light warm and Warm paper tones. Starting with 0.1.6, the extension follows Chrome’s interface language, including when Chrome follows the operating system. Unsupported languages fall back to English. On Windows, Linux or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
@@ -15,6 +17,8 @@ The public 0.1.5 preview includes four papers and an intensity slider. The 0.1.6
 3. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder directly containing `manifest.json`. If Chrome cannot find the manifest, check which folder you selected.
 4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. In the source build, click its icon to open the control panel without modifying the page; pick one of the eight papers, drag the 0%–100% intensity slider, or click **Enable paper overlay** / **Disable paper overlay**. Your chosen texture, tone and intensity are remembered locally on this device for other tabs. Each tab still turns on only when you activate it; the layer stays on through same-document navigation and returns after a reload or navigation while Chrome still grants access. It does not return after you turn it off, access is revoked, or the browser restarts.
 5. An exclamation mark on the icon (or an unavailable notice inside the panel) means the layer cannot be shown on that page.
+
+In this source build, enable the overlay on the current tab to preview a finish. Expand Advanced to adjust six sliders, choose a background or restore the original finish. Save changes only the current paper’s finish. Cancel, Escape or closing the popup discards the preview. Each paper retains its last saved custom values locally.
 
 The extension does not update automatically: download, extract, and manually load each new version. If you installed an older source version, remove it and completely restart Chrome before installing the new one. The extension ID and old settings may not be retained. If a managed browser disables developer mode, contact its administrator rather than bypassing the restriction.
 
@@ -30,7 +34,7 @@ The extension does not update automatically: download, extract, and manually loa
 
 扩展不会自动更新：更新时需重新下载、解压并手动加载新版。旧源码安装用户应先卸载旧版并完全重启 Chrome，再按上述步骤安装；不承诺保留扩展 ID 或旧设置。受管理的浏览器如果禁用了开发者模式，请联系管理员，不要尝试绕过。
 
-扩展仅请求 `activeTab`、`scripting` 和 `storage`，只在手动开启的标签页及 Chrome 仍允许访问的后续文档中注入；`chrome.storage.local` 在本机保存所选纸纹、色调与强度，`chrome.storage.session` 临时保存已开启标签页的状态以便恢复。自动恢复失败且旧会话记录无法清除时，扩展还会尝试在本机按标签页标识保存禁止恢复标记，手动重新开启或关闭标签页时尝试移除。数据不跨设备同步，不读取网址或网页内容，不保存站点规则或联网传输数据。网页可以检测到覆盖元素。旧版数据不会由新版访问、迁移或自动擦除。此安装方式不承诺原地升级。
+扩展仅请求 `activeTab`、`scripting` 和 `storage`，只在手动开启的标签页及 Chrome 仍允许访问的后续文档中注入；`chrome.storage.local` 在本机保存所选纸纹、色调、强度与每款纸的质感设置，`chrome.storage.session` 临时保存已开启标签页的状态以便恢复。自动恢复失败且旧会话记录无法清除时，扩展还会尝试在本机按标签页标识保存禁止恢复标记，手动重新开启或关闭标签页时尝试移除。数据不跨设备同步，不读取网址或网页内容，不保存站点规则或联网传输数据。网页可以检测到覆盖元素。旧版数据不会由新版访问、迁移或自动擦除。此安装方式不承诺原地升级。
 
 Chrome 内部页面、Chrome 网上应用店、本地文件、无痕模式和手机浏览器不在兼容承诺内。网站可能阻止或覆盖纸层，网页全屏或原生模态框可能位于其上方；不同站点和登录后的微信读书体验不保证兼容。
 

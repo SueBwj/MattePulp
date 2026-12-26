@@ -1,3 +1,4 @@
+import {finishEngine, readFinish, withFinish} from './finish.js';
 import {
   TEXTURE_BY_ID,
   isValidIntensity,
@@ -89,8 +90,10 @@ async function setActionIndicator(tabId, badge, title, token) {
 
 async function readPreferences() {
   try {
-    const stored = await chrome.storage.local.get(['texture', 'intensity', 'tone']);
-    return {prefs: normalizePreferences(stored), loadFailed: false};
+    const stored = await chrome.storage.local.get(['texture', 'intensity', 'tone', 'paperFinishes']);
+    const prefs = normalizePreferences(stored);
+    return {prefs: paperWithFinish(prefs, stored.paperFinishes?.[prefs.texture]),
+      paperFinishes: stored.paperFinishes, loadFailed: false};
   } catch {
     return {prefs: normalizePreferences(null), loadFailed: true};
   }
@@ -103,25 +106,36 @@ async function runInTopFrame(tabId, func, args) {
   return results?.[0]?.result;
 }
 
+function paperWithFinish(paper, finish) {
+  const value = normalizePreferences(paper);
+  if (finish) value.finish = readFinish(finish);
+  return value;
+}
+
 async function inspectTab(tabId) {
   const result = await runInTopFrame(tabId, inspectOverlay);
   if (result?.active && isValidTextureId(result.textureId) && isValidIntensity(result.intensity)) {
-    return {active: true, ...normalizePreferences({...result, texture: result.textureId})};
+    return {active: true, ...paperWithFinish({...result, texture: result.textureId}, result.finish)};
   }
   return {active: false};
 }
 
-async function renderToTab(tabId, {texture, intensity, tone = 'Original'}, tryFastPath, token) {
+async function renderToTab(tabId, {texture, intensity, tone = 'Original', finish}, tryFastPath, token) {
+  const extra = finish ? [finish] : [];
   if (tryFastPath) {
-    const fast = await runInTopFrame(tabId, setOverlayIntensity, [texture, intensity, tone]);
+    const fast = await runInTopFrame(tabId, setOverlayIntensity, [texture, intensity, tone, ...extra]);
     if (token !== undefined && latest.get(tabId) !== token) return {status: 'cancelled'};
     if (fast?.status === 'shown') {
       renderedTexture.set(tabId, texture);
       return fast;
     }
   }
+  if (finish) {
+    await runInTopFrame(tabId, finishEngine, [true]);
+    if (latest.get(tabId) !== token) return {status:'cancelled'};
+  }
   const entry = TEXTURE_BY_ID.get(texture);
-  const applied = await runInTopFrame(tabId, applyOverlay, [texture, entry.png, intensity, tone]);
+  const applied = await runInTopFrame(tabId, applyOverlay, [texture, entry.png, intensity, tone, ...extra]);
   if (latest.get(tabId) !== token) {
     // An injection dispatched before close can reach the document after closeOverlay.
     if (applied?.status === 'shown' && latest.get(tabId)?.closed) await runInTopFrame(tabId, closeOverlay);
@@ -149,6 +163,7 @@ function appearance(prefs, current = prefs) {
     texture: current.texture,
     intensity: current.intensity,
     tone: current.tone,
+    finish: current.finish ?? null,
     savedTexture: prefs.texture,
     savedIntensity: prefs.intensity,
     savedTone: prefs.tone,
@@ -235,7 +250,7 @@ async function handleApply(tabId, paper, persist, fields) {
     const changes = fields ? Object.fromEntries(fields.map(key => [key, paper[key]])) : paper;
     let saved = paper;
     if (fields) {
-      const {prefs, loadFailed} = await readPreferences();
+      const {prefs, paperFinishes, loadFailed} = await readPreferences();
       if (latest.get(tabId) !== token) return {ok: false, cancelled: true};
       if (loadFailed) {
         baselines.delete(tabId);
@@ -247,7 +262,8 @@ async function handleApply(tabId, paper, persist, fields) {
           retry,
         };
       }
-      saved = {...prefs, ...changes};
+      saved = paperWithFinish({...prefs, ...changes}, paperFinishes?.[changes.texture ?? prefs.texture]);
+      if (fields.includes('texture')) paper = paperWithFinish(paper, paperFinishes?.[paper.texture]);
       if (!baseline.active) paper = saved;
     }
     const tryFast = renderedTexture.get(tabId) === paper.texture;
@@ -406,10 +422,66 @@ async function handleClose(tabId) {
   }
 }
 
+// A finish preview never grants access, enables a tab, or changes its saved session.
+// Read the committed tab record on each action so cancellation survives worker sleep.
+let finishWrites = Promise.resolve();
+async function changeFinish(tabId, type, texture, entry) {
+  if (latest.get(tabId)?.closing) return {ok:false, cancelled:true};
+  const token = beginAction(tabId);
+  const current = () => latest.get(tabId) === token;
+  const cancelled = {ok:false, cancelled:true};
+  let baseline, sessionChanged = false;
+  try {
+    const saved = await readSession(tabId);
+    if (!current()) return cancelled;
+    if (saved?.texture !== texture || !isValidIntensity(saved.intensity)) return cancelled;
+    baseline = paperWithFinish(saved, saved.finish);
+    const live = await inspectTab(tabId);
+    if (!current() || !live.active || live.texture !== texture) return cancelled;
+    const paper = type === 'cancel-finish' ? baseline : paperWithFinish(saved, entry);
+    const result = await renderToTab(tabId, paper, true, token);
+    if (!current()) return cancelled;
+    if (result?.status !== 'shown') throw Error('Paper unavailable');
+    if (type === 'save-finish') {
+      // Serialize read-modify-write across windows. Write local preferences last.
+      const save = async () => {
+        const stored = await chrome.storage.local.get('paperFinishes');
+        if (!current()) return;
+        const {preset, appearance} = paper.finish;
+        const paperFinishes = withFinish(stored.paperFinishes, texture,
+          preset === 'custom' ? paper.finish : {preset, appearance});
+        paper.finish = readFinish(paperFinishes[texture]);
+        await chrome.storage.session.set({[sessionKey(tabId)]:paper});
+        sessionChanged = true;
+        if (current()) await chrome.storage.local.set({paperFinishes});
+      };
+      const write = finishWrites.then(save);
+      finishWrites = write.catch(() => {});
+      await write;
+    }
+    return current() ? {ok:true, ...paper} : cancelled;
+  } catch {
+    if (!current()) return cancelled;
+    if (sessionChanged) await chrome.storage.session.set({[sessionKey(tabId)]:baseline}).catch(() => {});
+    if (baseline && current()) await renderToTab(tabId, baseline, true, token).catch(() => {});
+    return {ok:false, errorCode:'storage-save-failed'};
+  } finally {
+    if (current()) latest.delete(tabId);
+  }
+}
+
 export async function handleMessage(message) {
   const tabId = message?.tabId;
   if (!Number.isInteger(tabId)) return {ok: false, errorCode: 'invalid-tab'};
   switch (message.type) {
+    case 'preview-finish':
+    case 'save-finish':
+    case 'cancel-finish':
+      if (!isValidTextureId(message.texture) || (message.type !== 'cancel-finish' &&
+          (!message.finish || readFinish(message.finish).preset !== message.finish.preset))) {
+        return {ok:false, errorCode:'invalid-input'};
+      }
+      return changeFinish(tabId, message.type, message.texture, message.finish);
     case 'get-state':
       return handleGetState(tabId);
     case 'preview-intensity':
@@ -422,7 +494,7 @@ export async function handleMessage(message) {
       if (!isValidTextureId(texture) || !isValidIntensity(intensity) || !isValidTone(tone)) {
         return {ok: false, errorCode: 'invalid-input'};
       }
-      const paper = {texture, intensity, tone};
+      const paper = paperWithFinish({texture, intensity, tone}, message.finish);
       return message.type === 'apply'
         ? handleApply(tabId, paper, Boolean(message.persist), fields)
         : handlePreview(tabId, paper);
@@ -445,7 +517,7 @@ async function restoreAfterNavigation(tabId) {
       await writeSession(tabId, null);
       return;
     }
-    const result = await renderToTab(tabId, normalizePreferences(saved), false, token);
+    const result = await renderToTab(tabId, paperWithFinish(saved, saved.finish), false, token);
     if (latest.get(tabId) !== token) return;
     if (result?.status !== 'shown') throw new Error('Paper unavailable');
     await setActionIndicator(tabId, '', TITLE_SHOWN, token);
@@ -478,6 +550,19 @@ chrome.tabs.onRemoved.addListener(tabId => {
     revoked.delete(tabId);
     void chrome.storage.local.remove(revokedKey(tabId)).catch(() => {});
     if (latest.get(tabId) === token) latest.delete(tabId);
+  });
+});
+
+// A popup can be destroyed before pagehide delivers any messages. The port
+// disconnects even then. Explicit save/cancel and other controls disarm it.
+chrome.runtime.onConnect?.addListener(port => {
+  const [kind, tab, texture] = port.name.split('/');
+  const tabId = Number(tab);
+  if (kind !== 'finish' || !Number.isInteger(tabId) || !isValidTextureId(texture)) return;
+  let armed = true;
+  port.onMessage.addListener(value => { if (value === 'done') armed = false; });
+  port.onDisconnect.addListener(() => {
+    if (armed) void changeFinish(tabId, 'cancel-finish', texture);
   });
 });
 

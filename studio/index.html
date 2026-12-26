@@ -7,7 +7,7 @@
 <style>/* styles */</style>
 <header>
   <div class="brand"><svg width="31" height="34" viewBox="0 0 31 34" aria-hidden="true"><path d="M1 7 22 1v25L1 32Z" fill="#94aea2"/><path d="M9 1 30 7v25L9 26Z" fill="#225745" fill-opacity=".87"/></svg>MattePulp <small>柔纸试纸间</small></div>
-  <button id="reset">恢复默认</button>
+  <button id="reset">重置试纸间</button>
 </header>
 <main>
   <section aria-label="阅读预览">
@@ -39,13 +39,14 @@
     <div class="ends"><span>0%</span><span>100%</span></div>
     <h2>色调</h2>
     <div class="group" id="tone"><button value="Original">原色</button><button value="LightWarm">浅暖</button><button value="WarmPaper">暖纸</button></div>
+    <section id="finish-editor"></section>
     <div class="files">
       <input hidden id="file" type="file" accept=".json,application/json">
       <button id="load">导入 JSON</button>
       <button id="preset">导出外观预设</button>
       <button id="save" disabled>导出完整配置</button>
     </div>
-    <p id="note" role="status">外观预设仅含纸纹、色调和强度，请勿覆盖 settings.json。要导出完整配置，请先导入桌面端原文件。</p>
+    <p id="note" role="status">外观预设仅含纸张、质感、色调和强度，请勿覆盖 settings.json。要导出完整配置，请先导入桌面端原文件。</p>
   </aside>
 </main>
 <script>

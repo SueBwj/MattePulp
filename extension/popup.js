@@ -1,3 +1,4 @@
+import {finishEditor} from './finish-editor.js';
 import {
   DEFAULT_INTENSITY,
   DEFAULT_TEXTURE,
@@ -121,6 +122,60 @@ export function initPopup(root = document, api = chrome) {
   }
   reducedMotion?.addEventListener('change', stopSelection);
 
+  const container = root.getElementById('finish-editor');
+  let applying = false;
+  let previewPort;
+  function endPreview() {
+    if (!previewPort) return;
+    try {
+      previewPort.postMessage('done');
+    } catch {
+      // A suspended worker may already have closed the port.
+    }
+    previewPort.disconnect();
+    previewPort = null;
+  }
+  async function updateFinish(type, finish) {
+    const seq = ++uiSeq;
+    if (type === 'preview-finish') {
+      if (!previewPort) {
+        const port = api.runtime.connect({name:'finish/' + state.tabId + '/' + state.texture});
+        previewPort = port;
+        port.onDisconnect.addListener(() => {
+          if (previewPort !== port) return;
+          previewPort = null;
+          // The popup outlived its worker. Withdraw the draft through the new worker.
+          editor.dismiss();
+        });
+      }
+    } else {
+      endPreview();
+    }
+    if (type === 'save-finish') render();
+    const response = await send({type, texture:state.texture, finish});
+    if (seq !== uiSeq) return false;
+    if (response?.ok) {
+      if (type === 'save-finish') state.finish = response.finish;
+      state.noticeMessage = '';
+    } else if (type !== 'save-finish') {
+      state.noticeMessage = message('applyFailed');
+    }
+    render();
+    return Boolean(response?.ok);
+  }
+  const editor = container && finishEditor(container, message, {
+    preview: entry => updateFinish('preview-finish', entry),
+    cancel: () => updateFinish('cancel-finish'),
+    save: entry => updateFinish('save-finish', entry),
+    settled: render,
+  });
+  container?.querySelector('details').addEventListener('toggle', event => {
+    if (event.target.open) requestAnimationFrame(() => toggleBtn.scrollIntoView({block:'nearest'}));
+  });
+  root.defaultView?.addEventListener('pagehide', () => {
+    if (pointerDragging && dragPreviewed) void send({type:'cancel-preview'});
+  });
+
   function render() {
     if (!state.ready) {
       statusPill.dataset.state = 'loading';
@@ -136,7 +191,8 @@ export function initPopup(root = document, api = chrome) {
       statusPill.textContent = message('off');
     }
 
-    const disabled = !state.ready || !state.supported;
+    const disabled = !state.ready || !state.supported || Boolean(editor?.busy);
+    editor?.update(state.finish, !state.ready || !state.supported || !state.active || applying);
     if (grid && (disabled || renderedTexture !== state.texture)) stopSelection();
     renderedTexture = state.texture;
     for (const button of textureButtons) {
@@ -175,6 +231,7 @@ export function initPopup(root = document, api = chrome) {
     if (typeof response.supported === 'boolean') state.supported = response.supported;
     if (typeof response.active === 'boolean') state.active = response.active;
     if (isValidTextureId(response.texture)) state.texture = response.texture;
+    if ('finish' in response) state.finish = response.finish;
     if (isValidTone(response.tone)) state.tone = response.tone;
     if (isValidIntensity(response.intensity)) state.intensity = response.intensity;
   }
@@ -208,6 +265,9 @@ export function initPopup(root = document, api = chrome) {
   // A later edit may cancel an in-flight render. Carry only the user's unconfirmed edits forward.
   const pendingFields = new Set();
   async function commitApply(texture, intensity, edits = [], tone = state.tone) {
+    endPreview();
+    editor?.discard();
+    applying = true;
     for (const key of edits) pendingFields.add(key);
     const fields = pendingFields.size ? [...pendingFields] : undefined;
     const seq = ++uiSeq;
@@ -219,7 +279,9 @@ export function initPopup(root = document, api = chrome) {
     state.retry = null;
     render();
 
-    const response = await send({type: 'apply', texture, intensity, tone, fields, persist: Boolean(fields)});
+    const response = await send({type: 'apply', texture, intensity, tone, fields, persist: Boolean(fields),
+      ...(state.finish && {finish:state.finish})});
+    applying = false;
     if (seq !== uiSeq || response?.cancelled) return;
     pendingFields.clear();
     applyServerState(response ?? {});
@@ -233,6 +295,8 @@ export function initPopup(root = document, api = chrome) {
   }
 
   async function previewIntensity(intensity) {
+    endPreview();
+    editor?.discard();
     const seq = ++uiSeq;
     state.intensity = intensity;
     state.active = true;
@@ -240,7 +304,8 @@ export function initPopup(root = document, api = chrome) {
     state.retry = null;
     render();
 
-    const response = await send({type: 'preview-intensity', texture: state.texture, intensity, tone: state.tone});
+    const response = await send({type: 'preview-intensity', texture: state.texture, intensity, tone: state.tone,
+      ...(state.finish && {finish:state.finish})});
     if (seq !== uiSeq || response?.cancelled) return;
     if (response?.ok) {
       applyServerState(response);
@@ -342,6 +407,8 @@ export function initPopup(root = document, api = chrome) {
     }
     const seq = ++uiSeq;
     pendingFields.clear();
+    endPreview();
+    editor?.discard();
     state.active = false;
     state.noticeMessage = '';
     state.retry = null;

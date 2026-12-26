@@ -88,5 +88,71 @@
   },
   "WarmPaper": {
     "message": "Papier chaud"
+  },
+  "finishLabel": {
+    "message": "Finition"
+  },
+  "finish_original": {
+    "message": "Originale"
+  },
+  "finish_adaptive": {
+    "message": "Adaptative"
+  },
+  "finish_fine": {
+    "message": "Fine et discrète"
+  },
+  "finish_coarse": {
+    "message": "Gros grain"
+  },
+  "finish_fiber": {
+    "message": "Fibres longues naturelles"
+  },
+  "finish_custom": {
+    "message": "Personnalisée"
+  },
+  "advanced": {
+    "message": "Réglages avancés"
+  },
+  "backgroundLabel": {
+    "message": "Fond"
+  },
+  "finish_auto": {
+    "message": "Automatique"
+  },
+  "finish_light": {
+    "message": "Clair"
+  },
+  "finish_dark": {
+    "message": "Sombre"
+  },
+  "finish_scale": {
+    "message": "Échelle"
+  },
+  "finish_contrast": {
+    "message": "Contraste du grain"
+  },
+  "finish_base": {
+    "message": "Opacité du papier"
+  },
+  "finish_fibers": {
+    "message": "Densité des fibres"
+  },
+  "finish_adapt": {
+    "message": "Adaptation"
+  },
+  "finish_soften": {
+    "message": "Douceur du grain"
+  },
+  "resetFinish": {
+    "message": "Rétablir l’original"
+  },
+  "cancelFinish": {
+    "message": "Annuler"
+  },
+  "saveFinish": {
+    "message": "Enregistrer"
+  },
+  "finishSaved": {
+    "message": "Enregistré"
   }
 }

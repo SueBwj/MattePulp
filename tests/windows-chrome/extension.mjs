@@ -713,6 +713,67 @@ async function checkStudioSettings(page) {
   assert(await evalIn(page, "document.querySelector('#save').disabled"));
   await load(JSON.stringify(original));
   assert(await evalIn(page, "!document.querySelector('#save').disabled"));
+  const desktop = {...original, intensity:20, paperFinishes:{
+    RicePaper:{preset:'fiber', appearance:'dark', futureKey:2},
+    FuturePaper:{preset:'future'}, BambooLaid:{preset:'coarse', appearance:'light'},
+  }};
+  await load(JSON.stringify(desktop));
+  assert.equal(await evalIn(page, "document.querySelector('#finish').value"), 'fiber');
+  const edit = async (id, value, event = 'change') => evalIn(page, `(() => {
+    const input = document.getElementById('${id}');
+    input.value = '${value}';
+    input.dispatchEvent(new Event('${event}'));
+    return new Promise(resolve => requestAnimationFrame(() => resolve(true)));
+  })()`);
+  const pixels = () => evalIn(page, "document.querySelector('#paper').getContext('2d').getImageData(0,0,16,16).data.join(',')");
+  const before = await pixels();
+  await edit('finish', 'adaptive');
+  await edit('appearance', 'auto');
+  const light = await pixels();
+  assert.notEqual(light, before);
+  await evalIn(page, "document.querySelector('#dark').click()");
+  assert.notEqual(await pixels(), light);
+  await edit('appearance', 'light');
+  assert.equal(await pixels(), light);
+  await evalIn(page, "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+  assert.equal(await pixels(), before);
+  await evalIn(page, "document.querySelector('#finish-details').open = true");
+  const custom = [123, 130, 74, 40, 25, 55];
+  for (const [i,key] of ['scale','contrast','base','fibers','adapt','soften'].entries()) {
+    await edit('finish-' + key, custom[i], 'input');
+  }
+  await evalIn(page, "document.querySelector('#finish-save').click()");
+  const saved = (await state())[3];
+  assert.deepEqual(saved.paperFinishes.RicePaper, {preset:'custom', appearance:'dark', custom});
+  assert.equal(saved.intensity, 20);
+  await edit('finish', 'fine');
+  await evalIn(page, `Storage.prototype.oldSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw Error('quota'); };
+    document.querySelector('#finish-save').click();
+    Storage.prototype.setItem = Storage.prototype.oldSet;`);
+  assert.equal(await evalIn(page, "document.querySelector('#finish-status').dataset.error"), 'true');
+  assert.deepEqual((await state())[3], saved);
+  await evalIn(page, "document.querySelector('#finish-reset').click(); document.querySelector('#finish-save').click()");
+  const reset = (await state())[3];
+  assert.deepEqual(reset, {...saved, paperFinishes:{...saved.paperFinishes,
+    RicePaper:{preset:'original', appearance:'auto', custom}}});
+  const finishesPath = await mkdtemp(join(profile, 'finishes-'));
+  await browser.call('Browser.setDownloadBehavior', {behavior:'allow', downloadPath:finishesPath});
+  try {
+    await evalIn(page, "document.querySelector('#preset').click()");
+    const preset = await readDownload(join(finishesPath, 'matte-pulp-appearance.json'));
+    assert.deepEqual(preset, reset);
+    await load(JSON.stringify(preset));
+    await evalIn(page, "document.querySelector('#save').click()");
+    const full = await readDownload(join(finishesPath, 'settings.json'));
+    assert.deepEqual(full, {...desktop, tone:'Original', paperFinishes:{...desktop.paperFinishes,
+      RicePaper:{...reset.paperFinishes.RicePaper, futureKey:2}}});
+  } finally {
+    await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
+  }
+  await evalIn(page, "document.querySelector('#finish-details').open = false");
+  await load(JSON.stringify(original));
+  console.log('Studio finish preview, cancellation, precision, failure, reset and both exports passed.');
   console.log('Studio settings import, invalid-file rollback, local storage, download and reset passed.');
 }
 
@@ -865,6 +926,150 @@ async function checkCancellation(extensionId, url, worker) {
   }
 }
 
+async function checkFinishLocales(popup) {
+  for (const locale of ['en','zh_CN','zh_TW','ja','ko','es','fr','de']) {
+    const catalog = JSON.parse(await readFile(resolve('extension/_locales', locale, 'messages.json')));
+    const errors = await evalIn(popup, `(async () => {
+      const {initPopup} = await import('./popup.js');
+      const catalog = ${JSON.stringify(catalog)};
+      const panel = document.createElement('div');
+      panel.append(document.querySelector('.panel').cloneNode(true), document.querySelector('template').cloneNode(true));
+      panel.querySelector('#finish-editor').replaceChildren();
+      panel.style.cssText = 'position:absolute;top:0;left:0;visibility:hidden';
+      document.body.append(panel);
+      try {
+        const root = {
+          documentElement: panel, createElement: name => document.createElement(name),
+          getElementById: id => panel.querySelector('#' + id),
+          querySelector: sel => panel.querySelector(sel), querySelectorAll: sel => panel.querySelectorAll(sel),
+        };
+        const controller = initPopup(root, {
+          i18n:{getMessage:key => catalog[key].message},
+          tabs:{query:async () => [{id:0}]},
+          runtime:{sendMessage:async () => ({ok:true, supported:true, active:true})},
+        });
+        await Promise.all([controller.ready, controller.swatchesDone]);
+        const editor = panel.querySelector('#finish-editor');
+        editor.querySelector('details').open = true;
+        editor.querySelector('#finish-reset').click();
+        const errors = [];
+        for (const width of [320,400]) {
+          panel.style.width = width + 'px';
+          for (const el of editor.querySelectorAll('label, button, span, summary')) {
+            if (el.scrollWidth > el.clientWidth + 1) errors.push([width,el.textContent]);
+          }
+          if (panel.scrollWidth > width) errors.push(width);
+        }
+        editor.querySelector('#finish-cancel').click();
+        return errors;
+      } finally {
+        panel.remove();
+      }
+    })()`);
+    assert.deepEqual(errors, [], locale);
+  }
+  console.log('All eight packaged locale catalogs fit the expanded editor at 320px and 400px.');
+}
+
+async function checkFinishes(extensionId, url, worker) {
+  const storage = {texture:'ClassicMatte', intensity:20, tone:'LightWarm',
+    paperFinishes:{RicePaper:{preset:'coarse', appearance:'dark', future:4}}};
+  await evalIn(worker, `chrome.storage.local.set(${JSON.stringify(storage)})`);
+  const {page, id} = await pageFor(url);
+  await browser.call('Target.activateTarget', {targetId:id});
+  await page.call('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'light'}]});
+  let popup = await openPopup(extensionId);
+  const choose = (value, key = 'finish') => evalIn(popup, `(() => {
+    const el = document.getElementById('${key}');
+    el.value = '${value}';
+    el.dispatchEvent(new Event(el.type === 'range' ? 'input' : 'change'));
+  })()`);
+  const click = key => evalIn(popup, `document.getElementById('${key}').click()`);
+  const save = async () => {
+    await click('finish-save');
+    await waitPopupCondition(popup,
+      "document.querySelector('#finish-status').dataset.error === 'false' && !document.querySelector('#finish-status').hidden",
+      'Save current finish');
+  };
+  // Canvas readback can switch from GPU to CPU after repeated samples. Compare
+  // premultiplied bytes within one rounding step instead of straight alpha RGB.
+  const pixel = `(() => {
+    const bytes = (${overlayNode}).getContext('2d').getImageData(0,0,8,8).data;
+    return Array.from(bytes, (v,i) => i % 4 === 3 ? v : Math.round(v * bytes[i | 3] / 255));
+  })()`;
+  const similar = expected => `((ref) => ${pixel}.every((v,i) => Math.abs(v - ref[i]) <= 1))(${JSON.stringify(expected)})`;
+  const prefs = () => evalIn(worker, "chrome.storage.local.get(['texture','tone','intensity','paperFinishes'])");
+  try {
+    assert.equal(await evalIn(popup, "document.querySelector('#finish').disabled"), true);
+    await click('toggle-btn');
+    await waitOverlayState(page, true);
+    await waitPopupCondition(popup, "!document.querySelector('#finish').disabled", 'Finish editor enabled');
+    assert.equal((await popupState(popup)).intensity, 67);
+    const original = await evalIn(page, pixel);
+    await checkFinishLocales(popup);
+    await choose('adaptive');
+    await waitPopupCondition(page, '!' + similar(original), 'Adaptive texture preview');
+    const adaptive = await evalIn(page, pixel);
+    await page.call('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'dark'}]});
+    await waitPopupCondition(page, '!' + similar(adaptive), 'System appearance redraw');
+    await choose('light', 'appearance');
+    await waitPopupCondition(page, similar(adaptive), 'Manual appearance');
+    await click('finish-cancel');
+    await waitPopupCondition(page, similar(original), 'Cancel preview');
+    await choose('coarse');
+    await waitPopupCondition(page, '!' + similar(original), 'Coarse texture preview');
+    if (popup) await closePopup(extensionId, popup);
+    popup = null;
+    await waitPopupCondition(page, similar(original), 'Close reverts preview');
+    assert.deepEqual(await prefs(), storage);
+    popup = await openPopup(extensionId);
+    await choose('fiber');
+    await evalIn(popup, "document.querySelector('#finish-details').open = true");
+    await choose(166, 'finish-scale');
+    await waitPopupCondition(popup, "document.querySelector('#finish-details').open", 'Expanded popup');
+    await evalIn(popup, "document.querySelector('#toggle-btn').scrollIntoView({block:'end'})");
+    await snap(popup, 'finish-advanced.png');
+    await save();
+    const custom = [166,125,92,65,10,0];
+    const entry = {preset:'custom', appearance:'auto', custom};
+    assert.deepEqual(await prefs(), {...storage, paperFinishes:{...storage.paperFinishes, ClassicMatte:entry}});
+    const savedPixels = await evalIn(page, pixel);
+    await choose('fine');
+    await save();
+    assert.deepEqual((await prefs()).paperFinishes.ClassicMatte, {...entry,preset:'fine'});
+    await choose('custom');
+    await save();
+    if (popup) await closePopup(extensionId, popup);
+    popup = null;
+    const loaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(loaded, 'Reload saved finish');
+    await waitOverlayState(page, true);
+    assert(await evalIn(page, similar(savedPixels)));
+    popup = await openPopup(extensionId);
+    assert.equal(await evalIn(popup, "document.querySelector('#finish').value"), 'custom');
+    for (const [id, preset] of [['RicePaper','coarse'], ['ClassicMatte','custom']]) {
+      await evalIn(popup, `document.querySelector('[data-texture="${id}"]').click()`);
+      await waitPopupCondition(popup, `document.querySelector('#finish').value === '${preset}' &&
+        !document.querySelector('#finish').disabled`, 'Remember finish for ' + id);
+    }
+    await evalIn(popup, "document.querySelector('#finish-details').open = true");
+    await click('finish-reset');
+    await save();
+    assert.deepEqual(await prefs(), {...storage, paperFinishes:{...storage.paperFinishes,
+      ClassicMatte:{...entry,preset:'original'}}});
+    assert(await evalIn(page, similar(original)));
+    await click('toggle-btn');
+    await waitOverlayState(page, false);
+    console.log('Chrome finish preview, cancel, close, appearance, custom memory, reload and reset passed.');
+  } finally {
+    if (popup) await closePopup(extensionId, popup);
+    page.close();
+    await browser.call('Target.closeTarget', {targetId:id});
+    await evalIn(worker, 'chrome.storage.local.clear()');
+  }
+}
+
 async function checkStudio(path) {
   const {page, id} = await pageFor(pathToFileURL(resolve(path)).href);
   try {
@@ -910,8 +1115,13 @@ async function checkStudio(path) {
     } finally {
       await browser.call('Browser.setDownloadBehavior', {behavior:'default'});
     }
-    await page.call('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 2, mobile: true});
-    assert(await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
+    await evalIn(page, "document.querySelector('#finish-details').open = true");
+    for (const width of [320,375]) {
+      await page.call('Emulation.setDeviceMetricsOverride', {width, height:812, deviceScaleFactor:2, mobile:true});
+      assert(await evalIn(page, 'document.documentElement.scrollWidth <= innerWidth'));
+    }
+    await evalIn(page, "document.querySelector('#finish-editor').scrollIntoView()");
+    await snap(page, 'studio-mobile.png');
   } finally {
     page.close();
     await browser.call('Target.closeTarget', {targetId:id});
@@ -950,6 +1160,7 @@ try {
   assert.deepEqual(permissions.permissions.sort(), ['activeTab', 'scripting', 'storage']);
   assert.deepEqual(permissions.origins, []);
 
+  await checkFinishes(extension.id, readingUrl, worker);
   await checkCancellation(extension.id, readingUrl, worker);
   const normal = await cspFixture(false, extension.id, worker);
   assert.equal(await cspFixture(true, extension.id, worker), normal, 'The image policy must not change the rendered paper');
@@ -1216,6 +1427,18 @@ try {
       chrome.storage.local.set = () => Promise.reject(new Error('Simulated quota error'));
     })()`,
   }, swSession));
+  const previousSession = await evalIn(worker, 'chrome.storage.session.get(null)');
+  await evalIn(popup, `(() => {
+    const select = document.querySelector('#finish');
+    select.value = 'fiber';
+    select.dispatchEvent(new Event('change'));
+    document.querySelector('#finish-save').click();
+  })()`);
+  await waitPopupCondition(popup, "document.querySelector('#finish-status').dataset.error === 'true'", 'Failed finish save');
+  assert.deepEqual(await evalIn(worker, 'chrome.storage.session.get(null)'), previousSession);
+  assert.equal(await evalIn(popup, "document.querySelector('#finish').value"), 'original');
+  assert.equal(await evalIn(worker, "chrome.storage.local.get('paperFinishes').then(v => !!v.paperFinishes)"), false);
+  console.log('Failed finish save rolled back the tab session and kept local preferences.');
   await clickInPopup(popup, '.texture-card[data-texture="VellumMist"]');
   await waitPopupCondition(popup, `!document.getElementById('notice').hidden && !document.getElementById('retry-btn').hidden`, 'Save error rollback notice');
   const rollbackUi = await popupState(popup);

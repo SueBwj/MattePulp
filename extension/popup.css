@@ -93,8 +93,8 @@ body {
 .panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 16px;
+  gap: 6px;
+  padding: 8px 16px;
 }
 
 .header {
@@ -102,7 +102,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 10px;
+  padding-bottom: 4px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -156,16 +156,12 @@ body {
 
 /* Keep the recovery action and the toggle visible together on short screens. */
 .panel:has(.notice:not([hidden])) {
-  gap: 6px;
-  padding-block: 8px;
+  gap: 4px;
 }
 
-.panel:has(.notice:not([hidden])) .header {
-  padding-bottom: 4px;
-}
-
-.notice:not([hidden]) ~ .section .texture-grid {
-  row-gap: 4px;
+.notice:not([hidden]) ~ .section .texture-card {
+  min-height: 50px;
+  padding-block: 2px;
 }
 
 .notice[hidden] {
@@ -216,7 +212,7 @@ body {
   container-type: inline-size;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 4px 8px;
 }
 
 .texture-card {
@@ -225,8 +221,8 @@ body {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  min-height: 58px;
-  padding: 6px;
+  min-height: 54px;
+  padding: 4px 6px;
   border-radius: 9px;
   border: 1px solid var(--border);
   background-color: var(--surface);
@@ -454,3 +450,19 @@ body {
     background-image: none;
   }
 }
+
+#finish-editor { border-top: 1px solid var(--border); padding-top: 5px }
+#finish-editor #finish-reset { font-size: 12px; padding: 4px 6px; color: var(--accent) }
+#finish-editor:not(:has(details[open])) #finish-actions:has(#finish-save[hidden]) #finish-reset {
+  display: none;
+}
+
+/* Some Chrome windows cap the popup at 498px, including the switch. */
+#finish-editor:not(:has(details[open])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(34%);
+  column-gap: 10px;
+  align-items: center;
+}
+#finish-editor > label select { flex: 1 }
+#finish-actions { grid-column: 1 / -1 }

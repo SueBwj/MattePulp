@@ -4,12 +4,13 @@ export function inspectOverlay() {
   return {
     active: true,
     tone: controller.tone,
+    ...(controller.finish && {finish:controller.finish}),
     textureId: controller.textureId,
     intensity: controller.intensity,
   };
 }
 
-export function setOverlayIntensity(expectedTextureId, intensity, tone = 'Original') {
+export function setOverlayIntensity(expectedTextureId, intensity, tone = 'Original', finish) {
   if (typeof intensity !== 'number' || !Number.isInteger(intensity * 10) || intensity < 0 || intensity > 30) {
     throw new RangeError('Invalid paper intensity');
   }
@@ -20,13 +21,17 @@ export function setOverlayIntensity(expectedTextureId, intensity, tone = 'Origin
   if (controller.tone !== tone || (expectedTextureId && controller.textureId !== expectedTextureId)) {
     return {status: 'missing'};
   }
+  if (JSON.stringify(finish) !== JSON.stringify(controller.finish)) {
+    if (!controller.changeFinish) return {status: 'missing'};
+    controller.changeFinish(finish);
+  }
   controller.seq += 1;
   controller.intensity = intensity;
   controller.redraw();
   return {status: 'shown', textureId: controller.textureId, intensity: controller.intensity};
 }
 
-export async function applyOverlay(textureId, texturePng, intensity, tone = 'Original') {
+export async function applyOverlay(textureId, texturePng, intensity, tone = 'Original', finish) {
   if (typeof textureId !== 'string' || !textureId) {
     throw new TypeError('Invalid paper texture');
   }
@@ -59,6 +64,7 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
         window.removeEventListener('pagehide', controller.remove);
         window.removeEventListener('scroll', controller.updatePosition);
         window.removeEventListener('resize', controller.updatePosition);
+        controller.stopAppearance?.();
         controller.resize?.disconnect();
         controller.layer?.remove();
         controller.layer = null;
@@ -75,12 +81,13 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
     window.addEventListener('resize', controller.updatePosition);
   }
   const token = ++controller.seq;
-  if (controller.layer?.isConnected && controller.context && controller.pattern && controller.textureId === textureId && controller.tone === tone) {
+  if (controller.layer?.isConnected && controller.context && controller.pattern && controller.textureId === textureId &&
+      controller.tone === tone && JSON.stringify(controller.finish) === JSON.stringify(finish)) {
     controller.intensity = intensity;
     controller.redraw();
     return {status: 'shown', textureId, intensity};
   }
-  let tile, layer, resize;
+  let tile, layer, resize, stopAppearance;
   try {
     if (typeof texturePng !== 'string' || !texturePng) {
       throw new TypeError('Missing paper texture data');
@@ -116,7 +123,49 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
       }
       brush.putImageData(pixels, 0, 0);
     }
-    const pattern = context.createPattern(source, 'repeat');
+    const original = context.createPattern(source, 'repeat');
+    let pattern = original, period = 1, changeFinish;
+    if (finish) {
+      const engine = globalThis.__mattepulp_finish__;
+      const render = engine.createFinishRenderer();
+      const media = matchMedia('(prefers-color-scheme: dark)');
+      const neutral = document.createElement('canvas');
+      neutral.width = neutral.height = 512;
+      const brush = neutral.getContext('2d');
+      brush.drawImage(tile, 0, 0);
+      const load = () => brush.getImageData(0, 0, 512, 512).data;
+      let rendered;
+      const update = entry => {
+        const pixels = render(textureId, load, tone, entry, media.matches);
+        if (pixels !== rendered) {
+          if (pixels) {
+            const sample = document.createElement('canvas');
+            sample.width = sample.height = 512;
+            sample.getContext('2d').putImageData(new ImageData(pixels, 512), 0, 0);
+            pattern = context.createPattern(sample, 'repeat');
+          } else {
+            pattern = original;
+          }
+          rendered = pixels;
+        }
+        period = engine.finishControls(entry)[0] / 100;
+      };
+      update(finish);
+      changeFinish = entry => {
+        update(entry);
+        controller.pattern = pattern;
+        controller.finish = entry;
+      };
+      const onAppearance = () => {
+        const entry = controller.finish;
+        if (entry?.appearance === 'auto' && engine.finishControls(entry)[4]) {
+          changeFinish(entry);
+          controller.redraw();
+        }
+      };
+      media.addEventListener('change', onAppearance);
+      stopAppearance = () => media.removeEventListener('change', onAppearance);
+    }
     if (!pattern) throw new Error('Cannot create paper pattern');
     const tileWidth = tile.width, tileHeight = tile.height;
     let lastX, lastY;
@@ -127,8 +176,8 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
       const scale = Math.min(globalThis.devicePixelRatio || 1, Math.sqrt(16777216 / (w*h)), 16384 / Math.max(w,h));
       const width = Math.max(1, Math.round(w*scale)), height = Math.max(1, Math.round(h*scale));
       // Anchor the repeating grain to document pixels, even on very long pages.
-      const x = Math.round(window.scrollX * scale) % tileWidth;
-      const y = Math.round(window.scrollY * scale) % tileHeight;
+      const x = Math.round(window.scrollX * scale) % (tileWidth * period);
+      const y = Math.round(window.scrollY * scale) % (tileHeight * period);
       if (layer.width !== width || layer.height !== height) {
         layer.width = width;
         layer.height = height;
@@ -136,7 +185,7 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
         if (!force && x === lastX && y === lastY) return;
         context.clearRect(0, 0, width, height);
       }
-      pattern.setTransform({e: -x, f: -y});
+      pattern.setTransform(period === 1 ? {e: -x, f: -y} : {a: period, d: period, e: -x, f: -y});
       context.globalAlpha = alphaIntensity / 30;
       context.fillStyle = pattern;
       context.fillRect(0, 0, width, height);
@@ -151,6 +200,10 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
     resize.observe(layer, {box: 'device-pixel-content-box'});
     controller.resize?.disconnect();
     controller.layer?.remove();
+    controller.stopAppearance?.();
+    controller.stopAppearance = stopAppearance;
+    controller.finish = finish;
+    controller.changeFinish = changeFinish;
     controller.layer = layer;
     controller.resize = resize;
     controller.context = context;
@@ -161,6 +214,7 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
     controller.redraw = force => draw(controller.intensity, force);
     return {status: 'shown', textureId, intensity};
   } catch (error) {
+    stopAppearance?.();
     resize?.disconnect();
     layer?.remove();
     if (globalThis[key] !== controller || controller.seq !== token) return {status: 'cancelled'};

@@ -63,3 +63,25 @@ output { font-weight:600; font-variant-numeric:tabular-nums }
   #hills { margin-bottom:8px }
   .caption { font-size:12px }
 }
+#finish-editor {
+  --surface: #fafbf6;
+  --border: var(--line);
+  --accent: var(--green);
+  --accent-fill: var(--green);
+  --danger-fg: #962c20;
+  margin-top: 20px;
+  font-size: 14px;
+}
+#finish-editor > label { font-size: 16px; font-weight: 600 }
+#finish-editor select { font-size: 14px; font-weight: 400 }
+#finish-actions { margin-top: 5px }
+@media(min-width:741px) {
+  main > section { position: sticky; top: 12px; align-self: start }
+}
+@media(max-width:380px) {
+  small { display: none }
+  .group button, .files button { padding-inline: 7px }
+  #cards button { font-size: 12px; gap: 4px }
+  #cards canvas { width: 28px; height: 36px }
+  #cards button[aria-pressed=true]:after { padding: 0 }
+}

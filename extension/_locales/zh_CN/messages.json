@@ -88,5 +88,71 @@
   },
   "WarmPaper": {
     "message": "暖纸"
+  },
+  "finishLabel": {
+    "message": "质感"
+  },
+  "finish_original": {
+    "message": "原版"
+  },
+  "finish_adaptive": {
+    "message": "明暗适配"
+  },
+  "finish_fine": {
+    "message": "细腻低噪"
+  },
+  "finish_coarse": {
+    "message": "粗颗粒"
+  },
+  "finish_fiber": {
+    "message": "自然长纤"
+  },
+  "finish_custom": {
+    "message": "自定义"
+  },
+  "advanced": {
+    "message": "高级调节"
+  },
+  "backgroundLabel": {
+    "message": "底色"
+  },
+  "finish_auto": {
+    "message": "自动"
+  },
+  "finish_light": {
+    "message": "浅底"
+  },
+  "finish_dark": {
+    "message": "深底"
+  },
+  "finish_scale": {
+    "message": "纹理尺度"
+  },
+  "finish_contrast": {
+    "message": "颗粒反差"
+  },
+  "finish_base": {
+    "message": "纸底浓度"
+  },
+  "finish_fibers": {
+    "message": "纤维密度"
+  },
+  "finish_adapt": {
+    "message": "明暗适配"
+  },
+  "finish_soften": {
+    "message": "颗粒柔化"
+  },
+  "resetFinish": {
+    "message": "恢复原版"
+  },
+  "cancelFinish": {
+    "message": "取消"
+  },
+  "saveFinish": {
+    "message": "保存"
+  },
+  "finishSaved": {
+    "message": "已保存"
   }
 }

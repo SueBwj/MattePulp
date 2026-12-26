@@ -521,7 +521,7 @@ test('Approved background coordinator: preview avoids storage writes, fast-paths
     setBadgeText: async value => badges.push(value),
     setTitle: async () => {},
     storageGet: async keys => {
-      assert.deepEqual(keys, ['texture', 'intensity', 'tone']);
+      assert.deepEqual(keys, ['texture', 'intensity', 'tone', 'paperFinishes']);
       return {...storage};
     },
     storageSet: async value => {

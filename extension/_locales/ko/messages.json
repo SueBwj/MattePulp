@@ -88,5 +88,71 @@
   },
   "WarmPaper": {
     "message": "따뜻한 종이"
+  },
+  "finishLabel": {
+    "message": "질감"
+  },
+  "finish_original": {
+    "message": "원본"
+  },
+  "finish_adaptive": {
+    "message": "밝기 자동 조정"
+  },
+  "finish_fine": {
+    "message": "고운 저노이즈"
+  },
+  "finish_coarse": {
+    "message": "거친 입자"
+  },
+  "finish_fiber": {
+    "message": "자연스러운 긴 섬유"
+  },
+  "finish_custom": {
+    "message": "사용자 지정"
+  },
+  "advanced": {
+    "message": "고급 조정"
+  },
+  "backgroundLabel": {
+    "message": "배경"
+  },
+  "finish_auto": {
+    "message": "자동"
+  },
+  "finish_light": {
+    "message": "밝게"
+  },
+  "finish_dark": {
+    "message": "어둡게"
+  },
+  "finish_scale": {
+    "message": "무늬 크기"
+  },
+  "finish_contrast": {
+    "message": "입자 대비"
+  },
+  "finish_base": {
+    "message": "종이 농도"
+  },
+  "finish_fibers": {
+    "message": "섬유 밀도"
+  },
+  "finish_adapt": {
+    "message": "밝기 적응"
+  },
+  "finish_soften": {
+    "message": "입자 부드러움"
+  },
+  "resetFinish": {
+    "message": "원본 복원"
+  },
+  "cancelFinish": {
+    "message": "취소"
+  },
+  "saveFinish": {
+    "message": "저장"
+  },
+  "finishSaved": {
+    "message": "저장됨"
   }
 }
