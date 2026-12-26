@@ -128,6 +128,12 @@ output { color: var(--green); font-variant-numeric: tabular-nums }
 .tones button { flex: 1; padding: 3px; color: var(--ink) }
 .tones [aria-pressed=true] { font-weight: 650; background: white; border-color: var(--green) }
 #fit { margin-top: 10px; font-size: 13px; font-weight: 500; color: var(--green) }
+.samples { margin-top: 12px; min-height: 44px; border-top: 1px solid var(--line) }
+#restore { font-size: 13px; text-decoration: underline; padding: 3px }
+.packages { display: flex; gap: 6px }
+.packages button { flex: 1; padding: 4px; background: #fafbf6; border-color: var(--line); font-size: 13px }
+.packages button:hover, .packages button[aria-pressed=true] { background: #e2ece3; border-color: var(--green) }
+.conversion { margin-top: 8px; font-size: 13px; color: var(--muted); text-wrap: balance }
 section { margin-top: 22px; padding: 20px 0 0; border-top: 1px solid var(--line) }
 section h2 { font: 600 23px/1.4 var(--serif); margin-bottom: 8px; scroll-margin-top: 12px }
 section p { font-size: 14px; line-height: 1.65; text-wrap: pretty }

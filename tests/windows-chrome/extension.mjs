@@ -272,6 +272,7 @@ async function popupState(popup) {
   return evalIn(popup, `({
     statusState: document.getElementById('status-pill').dataset.state,
     statusText: document.getElementById('status-pill').textContent,
+    tone: document.querySelector('[data-tone][aria-pressed=true]')?.dataset.tone,
     selectedTexture: document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture ?? null,
     intensity: Number(document.getElementById('intensity-slider').value),
     intensityText: document.getElementById('intensity-value').textContent,
@@ -324,8 +325,10 @@ async function dragSlider(popup, fraction) {
 async function waitPopupCondition(popup, predicateExpr, label) {
   return within(evalIn(popup, `new Promise((resolve, reject) => {
     const end = Date.now() + 10000;
-    const check = () => {
-      const val = (${predicateExpr});
+    const check = async () => {
+      let val;
+      try { val = await (${predicateExpr}); }
+      catch (error) { reject(error); return; }
       if (val) return resolve(val);
       if (Date.now() > end) return reject(new Error(${JSON.stringify(label)} + ' failed'));
       setTimeout(check, 25);
@@ -426,10 +429,13 @@ async function checkPaperGrid(popup) {
   assert(Math.abs(size.width - 400) <= 1 && size.height <= 600, JSON.stringify(size));
   const {nodes} = await popup.call('Accessibility.getFullAXTree');
   const buttons = nodes.filter(node => node.role.value === 'button' && node.properties?.some(p => p.name === 'pressed'));
-  assert.deepEqual(buttons.map(node => node.name.value),
-    await evalIn(popup, `[...document.querySelectorAll('.texture-card')].map(card => chrome.i18n.getMessage(card.dataset.texture))`));
-  assert.deepEqual(buttons.map(node => node.properties.find(p => p.name === 'pressed').value.value),
-    ['true', ...Array(7).fill('false')]);
+  // The accessibility tree lists nodes by depth, independent of keyboard order.
+  const accessible = buttons.map(node => [node.name.value, node.properties.find(p => p.name === 'pressed').value.value]);
+  const expected = await evalIn(popup, `[...document.querySelectorAll('.texture-card,[data-tone]')].map(card => {
+    const key = card.dataset.texture || card.dataset.tone;
+    return [chrome.i18n.getMessage(key), String(key === 'ClassicMatte' || key === 'Original')];
+  })`);
+  assert.deepEqual(accessible.sort(), expected.sort());
   console.log('Paper grid pixels and layout passed', size);
 }
 
@@ -587,6 +593,7 @@ async function cspFixture(strict, extensionId, worker) {
   }
 }
 
+let studioPixels;
 async function checkStudioPixels(page) {
   const {strengths, tones, hidden, restored} = await evalIn(page, `(() => {
     const canvas = document.querySelector('#paper');
@@ -611,10 +618,11 @@ async function checkStudioPixels(page) {
     }
     const tones = ['Original', 'LightWarm', 'WarmPaper'].map(value => {
       document.querySelector('#tone [value=' + value + ']').click();
-      return sample();
+      return {...sample(), pixels: [...context.getImageData(0, 0, 64, 64).data]};
     });
     return {strengths, tones, hidden, restored: !canvas.hidden && canvas.style.clipPath === 'none'};
   })()`);
+  studioPixels = tones.map(t => Buffer.from(t.pixels));
   assert(hidden && restored, 'Changing strength must leave original-only mode');
   assert.equal(strengths[0], 0, 'Zero strength must fully clear the paper');
   // Canvas rounds each pixel to an 8-bit alpha channel. One UI step is 0.765 alpha units.
@@ -709,6 +717,7 @@ async function checkStudioSettings(page) {
 }
 
 async function checkCancellation(extensionId, url, worker) {
+  await evalIn(worker, "chrome.storage.local.set({texture:'ClassicMatte',intensity:20})");
   const {page, id} = await pageFor(url);
   await browser.call('Target.activateTarget', {targetId:id});
   const popup = await openPopup(extensionId);
@@ -748,9 +757,11 @@ async function checkCancellation(extensionId, url, worker) {
     assert.equal(await evalIn(page, overlay), false);
     const ui = await popupState(popup);
     assert.equal(ui.statusState, 'off');
-    assert.equal(ui.intensity, 50);
-    await clickInPopup(popup, '#toggle-btn');
+    assert.equal(ui.intensity, 67);
+    assert.equal(ui.tone, 'Original');
+    await clickInPopup(popup, '[data-tone=LightWarm]');
     await evalIn(popup, 'window.apply');
+    assert.deepEqual(await readStorage(worker), {texture:'ClassicMatte', intensity:20, tone:'LightWarm'});
     await waitOverlayState(page, true);
     await background(`(() => {
       const remove = chrome.storage.session.remove.bind(chrome.storage.session);
@@ -768,6 +779,7 @@ async function checkCancellation(extensionId, url, worker) {
     await page.call('Page.reload');
     await within(loaded, 'Reload after close');
     assert.equal(await evalIn(page, overlay), false);
+    await evalIn(worker, "chrome.storage.local.remove(['texture', 'intensity', 'tone'])");
     console.log('Delayed preview cancelled and failed session removal survived reload.');
   } finally {
     await browser.call('Target.detachFromTarget', {sessionId});
@@ -976,9 +988,9 @@ try {
   await popup.call('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
 
   const focusedIds = [];
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 13; i++) {
     await sendKey(popup, 'Tab', 'Tab', 9);
-    const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.tagName`);
+    const active = await evalIn(popup, `document.activeElement?.id || document.activeElement?.dataset?.texture || document.activeElement?.dataset?.tone || document.activeElement?.tagName`);
     focusedIds.push(active);
     if (i === 0) {
       assert(await evalIn(popup, `document.activeElement.matches(':focus-visible') &&
@@ -990,7 +1002,7 @@ try {
       await snap(popup, 'after-popup-slider-focus.png');
     }
   }
-  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'toggle-btn']);
+  assert.deepEqual(focusedIds, ['ClassicMatte', 'WhisperWeave', 'Parchment', 'VellumMist', 'RicePaper', 'CottonRag', 'BambooLaid', 'Mulberry', 'intensity-slider', 'Original', 'LightWarm', 'WarmPaper', 'toggle-btn']);
 
   await sendKey(popup, 'Enter', 'Enter', 13, '\r');
   await waitOverlayState(reader.page, true);
@@ -1065,6 +1077,30 @@ try {
   }
   assert.equal(new Set(textureHashes).size, 8, 'All eight textures must render distinct pixels');
 
+  await dragSlider(popup, 1);
+  for (const [i, tone] of ['Original', 'LightWarm', 'WarmPaper'].entries()) {
+    if (i) await clickInPopup(popup, `[data-tone="${tone}"]`);
+    await waitPopupCondition(popup, `(async () => {
+      const prefs = await chrome.storage.local.get(null);
+      return prefs.tone === '${tone}' && prefs.intensity === 30;
+    })()`, 'Persist Mulberry ' + tone);
+    assert.equal((await popupState(popup)).tone, tone);
+    const pixels = await evalIn(reader.page, `[...${overlayNode}.getContext('2d').getImageData(0,0,64,64).data]`);
+    if (studioPixels) {
+      const expected = studioPixels[i];
+      let maxError = 0;
+      for (let j = 0; j < pixels.length; j += 4) {
+        assert.equal(pixels[j+3], expected[j+3]);
+        for (let c = 0; c < 3; c++) {
+          maxError = Math.max(maxError, Math.abs(pixels[j+c] - expected[j+c]) * pixels[j+3] / 255);
+        }
+      }
+      console.log(tone, 'maximum premultiplied RGB difference', maxError);
+      assert(maxError <= 1, tone + ' premultiplied RGB error ' + maxError);
+    }
+  }
+  console.log('Mulberry tones verified', {studioComparison: Boolean(studioPixels)});
+  await dragSlider(popup, 0.2);
   await clickInPopup(popup, '.texture-card[data-texture="Parchment"]');
   await waitPopupCondition(popup, `document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'Parchment'`, 'Select Parchment');
   await dragSlider(popup, 1.0);
@@ -1128,7 +1164,7 @@ try {
   await waitPopupCondition(popup, `document.getElementById('notice').hidden && document.querySelector('.texture-card[aria-pressed="true"]')?.dataset.texture === 'VellumMist'`, 'Retry recovery');
   await browser.call('Target.detachFromTarget', {sessionId: swSession});
   debugSession = undefined;
-  assert.deepEqual(await readStorage(worker), {texture: 'VellumMist', intensity: showcaseIntensity});
+  assert.deepEqual(await readStorage(worker), {texture: 'VellumMist', intensity: showcaseIntensity, tone:'WarmPaper'});
   await closePopup(extension.id, popup);
 
   await evalIn(reader.page, `(() => {
@@ -1204,6 +1240,7 @@ try {
   assert.deepEqual(await observeVisiblePaper(reader.page), {visible: true, painted: true, changesPixels: true}, 'Stopping the worker must not hide or erase the paper');
   popup = await openPopup(extension.id);
   const restartedUi = await popupState(popup);
+  assert.equal(restartedUi.tone, 'WarmPaper');
   assert.equal(restartedUi.statusState, 'on');
   assert.equal(restartedUi.selectedTexture, 'VellumMist');
   assert.equal(restartedUi.intensity, showcasePercent);
@@ -1211,11 +1248,19 @@ try {
   assert.deepEqual(await observeVisiblePaper(reader.page), {visible: true, painted: true, changesPixels: true}, 'Restarting the worker must not hide or erase the paper');
   await closePopup(extension.id, popup);
 
+  // Re-enable after DOM removal before another tab changes the default tone.
+  await evalIn(reader.page, `${overlayNode}.remove()`);
+  popup = await openPopup(extension.id);
+  await clickInPopup(popup, '#toggle-btn');
+  await waitOverlayState(reader.page, true);
+  await closePopup(extension.id, popup);
+
   const second = await pageFor(readingUrl);
   await browser.call('Target.activateTarget', {targetId: second.id});
   assert.equal(await evalIn(second.page, overlay), false, 'New tab must not auto-apply paper');
   popup = await openPopup(extension.id);
   const secondUi = await popupState(popup);
+  assert.equal(secondUi.tone, 'WarmPaper');
   assert.equal(secondUi.statusState, 'off');
   assert.equal(secondUi.selectedTexture, 'VellumMist', 'New tab popup must reuse locally saved texture');
   assert.equal(secondUi.intensity, showcasePercent, 'New tab popup must reuse locally saved intensity');
@@ -1238,8 +1283,9 @@ try {
   assert.equal(await evalIn(second.page, 'location.pathname'), '/next');
   assert.equal(await evalIn(second.page, overlay), false);
   popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
+  await clickInPopup(popup, '[data-tone=LightWarm]');
   await waitOverlayState(second.page, true);
+  assert.equal((await popupState(popup)).tone, 'LightWarm');
   await clickInPopup(popup, '#toggle-btn');
   await waitOverlayState(second.page, false);
   await closePopup(extension.id, popup);
@@ -1261,12 +1307,6 @@ try {
   assert.equal(await evalIn(reader.page, 'location.href'), beforeCancelled);
   assert.equal(await evalIn(reader.page, overlay), true, 'A cancelled navigation must leave the paper visible');
 
-  await evalIn(reader.page, `${overlayNode}.remove()`);
-  popup = await openPopup(extension.id);
-  await clickInPopup(popup, '#toggle-btn');
-  await waitOverlayState(reader.page, true);
-  await closePopup(extension.id, popup);
-
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1});
   await reader.page.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1});
   assert.equal(await evalIn(reader.page, overlay), true, 'Following a same-document link must retain paper');
@@ -1281,6 +1321,9 @@ try {
   await within(loaded, 'Reload');
   assert.equal(await waitOverlayState(reader.page, true), true, 'An authorized reload must restore paper');
 
+  popup = await openPopup(extension.id);
+  assert.equal((await popupState(popup)).tone, 'WarmPaper', 'Reload must preserve this tab’s tone');
+  await closePopup(extension.id, popup);
   await evalIn(reader.page, `window.addEventListener('pageshow', event => { window.__mattepulpRestored = event.persisted; }); window.__mattepulpRestored = undefined;`);
   const navHistory = await reader.page.call('Page.getNavigationHistory');
   const previousEntry = navHistory.entries[navHistory.currentIndex].id;
@@ -1397,6 +1440,7 @@ try {
   assert.equal(restrictedUi.noticeText, messages.blocked);
   assert.equal(restrictedUi.toggleDisabled, true);
   assert.equal(restrictedUi.sliderDisabled, true);
+  assert(await evalIn(popup, "[...document.querySelectorAll('[data-tone]')].every(b => b.disabled)"));
   assert.equal(restrictedUi.allTexturesDisabled, true);
   assert.equal(restrictedUi.overflowX, false);
   await snap(popup, 'after-popup-restricted.png');
@@ -1448,6 +1492,7 @@ try {
   const restartUi = await popupState(popup);
   assert.equal(await evalIn(popup, `${pickerAnimations}.length`), 0, 'Restore without animation');
   assert.equal(restartUi.statusState, 'off');
+  assert.equal(restartUi.tone, 'LightWarm');
   assert.equal(restartUi.selectedTexture, 'VellumMist', 'Local texture preference must survive browser restart');
   assert.equal(restartUi.intensity, showcasePercent, 'Local intensity preference must survive browser restart');
   await closePopup(extension.id, popup);

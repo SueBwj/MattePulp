@@ -76,5 +76,17 @@
   },
   "Mulberry": {
     "message": "Maulbeerpapier"
+  },
+  "tone": {
+    "message": "Farbton"
+  },
+  "Original": {
+    "message": "Original"
+  },
+  "LightWarm": {
+    "message": "Leicht warm"
+  },
+  "WarmPaper": {
+    "message": "Warmes Papier"
   }
 }

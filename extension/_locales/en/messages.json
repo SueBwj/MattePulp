@@ -76,5 +76,17 @@
   },
   "Mulberry": {
     "message": "Mulberry"
+  },
+  "tone": {
+    "message": "Tone"
+  },
+  "Original": {
+    "message": "Original"
+  },
+  "LightWarm": {
+    "message": "Light warm"
+  },
+  "WarmPaper": {
+    "message": "Warm paper"
   }
 }

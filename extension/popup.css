@@ -154,6 +154,20 @@ body {
   line-height: 1.35;
 }
 
+/* Keep the recovery action and the toggle visible together on short screens. */
+.panel:has(.notice:not([hidden])) {
+  gap: 6px;
+  padding-block: 8px;
+}
+
+.panel:has(.notice:not([hidden])) .header {
+  padding-bottom: 4px;
+}
+
+.notice:not([hidden]) ~ .section .texture-grid {
+  row-gap: 4px;
+}
+
 .notice[hidden] {
   display: none;
 }
@@ -296,6 +310,35 @@ body {
   visibility: visible;
 }
 
+.tones {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--idle-bg);
+  border-radius: 9px;
+}
+
+.tones button {
+  flex: 1;
+  background: transparent;
+  padding: 6px 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tones button[aria-pressed="true"] {
+  color: var(--paper-ink);
+  background: var(--surface);
+  border-color: var(--paper-ink);
+  font-weight: 600;
+}
+
+.tones button:disabled { opacity: 0.5; cursor: not-allowed }
+.tones button:hover:not(:disabled) { background: var(--surface-hover) }
+
 .slider-header {
   display: flex;
   align-items: baseline;
@@ -391,6 +434,7 @@ body {
   cursor: not-allowed;
 }
 
+.tones button:focus-visible,
 .texture-card:focus-visible,
 .slider-wrap:has(.slider:focus-visible),
 .action-btn:focus-visible,

@@ -3,12 +3,13 @@ export function inspectOverlay() {
   if (!controller?.layer?.isConnected) return {active: false};
   return {
     active: true,
+    tone: controller.tone,
     textureId: controller.textureId,
     intensity: controller.intensity,
   };
 }
 
-export function setOverlayIntensity(expectedTextureId, intensity) {
+export function setOverlayIntensity(expectedTextureId, intensity, tone = 'Original') {
   if (typeof intensity !== 'number' || !Number.isInteger(intensity * 10) || intensity < 0 || intensity > 30) {
     throw new RangeError('Invalid paper intensity');
   }
@@ -16,7 +17,7 @@ export function setOverlayIntensity(expectedTextureId, intensity) {
   if (!controller?.layer?.isConnected || !controller.context || !controller.pattern) {
     return {status: 'missing'};
   }
-  if (expectedTextureId && controller.textureId !== expectedTextureId) {
+  if (controller.tone !== tone || (expectedTextureId && controller.textureId !== expectedTextureId)) {
     return {status: 'missing'};
   }
   controller.seq += 1;
@@ -25,7 +26,7 @@ export function setOverlayIntensity(expectedTextureId, intensity) {
   return {status: 'shown', textureId: controller.textureId, intensity: controller.intensity};
 }
 
-export async function applyOverlay(textureId, texturePng, intensity) {
+export async function applyOverlay(textureId, texturePng, intensity, tone = 'Original') {
   if (typeof textureId !== 'string' || !textureId) {
     throw new TypeError('Invalid paper texture');
   }
@@ -74,7 +75,7 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     window.addEventListener('resize', controller.updatePosition);
   }
   const token = ++controller.seq;
-  if (controller.layer?.isConnected && controller.context && controller.pattern && controller.textureId === textureId) {
+  if (controller.layer?.isConnected && controller.context && controller.pattern && controller.textureId === textureId && controller.tone === tone) {
     controller.intensity = intensity;
     controller.redraw();
     return {status: 'shown', textureId, intensity};
@@ -100,7 +101,22 @@ export async function applyOverlay(textureId, texturePng, intensity) {
       pointerEvents: 'none',
     });
     const context = layer.getContext('2d');
-    const pattern = context.createPattern(tile, 'repeat');
+    // Match the studio's RGB shifts on the unpremultiplied tile before scaling alpha.
+    let source = tile;
+    if (tone !== 'Original') {
+      const shift = tone === 'LightWarm' ? [14, 3, -18] : [30, 6, -38];
+      source = document.createElement('canvas');
+      source.width = tile.width;
+      source.height = tile.height;
+      const brush = source.getContext('2d');
+      brush.drawImage(tile, 0, 0);
+      const pixels = brush.getImageData(0, 0, tile.width, tile.height);
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        for (let c = 0; c < 3; c++) pixels.data[i + c] += shift[c];
+      }
+      brush.putImageData(pixels, 0, 0);
+    }
+    const pattern = context.createPattern(source, 'repeat');
     if (!pattern) throw new Error('Cannot create paper pattern');
     const tileWidth = tile.width, tileHeight = tile.height;
     let lastX, lastY;
@@ -139,6 +155,7 @@ export async function applyOverlay(textureId, texturePng, intensity) {
     controller.resize = resize;
     controller.context = context;
     controller.pattern = pattern;
+    controller.tone = tone;
     controller.textureId = textureId;
     controller.intensity = intensity;
     controller.redraw = force => draw(controller.intensity, force);

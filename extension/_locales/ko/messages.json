@@ -76,5 +76,17 @@
   },
   "Mulberry": {
     "message": "뽕나무 종이"
+  },
+  "tone": {
+    "message": "색조"
+  },
+  "Original": {
+    "message": "원본"
+  },
+  "LightWarm": {
+    "message": "은은한 난색"
+  },
+  "WarmPaper": {
+    "message": "따뜻한 종이"
   }
 }

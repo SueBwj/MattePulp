@@ -76,5 +76,17 @@
   },
   "Mulberry": {
     "message": "桑紙"
+  },
+  "tone": {
+    "message": "色調"
+  },
+  "Original": {
+    "message": "原色"
+  },
+  "LightWarm": {
+    "message": "淡い暖色"
+  },
+  "WarmPaper": {
+    "message": "暖色の紙"
   }
 }

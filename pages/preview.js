@@ -11,10 +11,45 @@ const english = !navigator.language.startsWith('zh');
 let paper = $('.choices [value="BambooLaid"]');
 let tone = $('.tones [aria-pressed="true"]');
 let image, pending, pattern, failed;
+const packages = document.querySelectorAll('.packages button');
+let selection, sample, legacyOpacity;
+function currentOpacity() {
+  return legacyOpacity ?? intensity.valueAsNumber * 30 / 100;
+}
+
+// Keep the exact old opacity separate from its rounded slider position.
+function showPackage(button) {
+  selection ??= {paper, tone, strength: intensity.valueAsNumber, legacyOpacity};
+  const step = button.value === 'Chrome' ? 1 : 5;
+  const desired = selection.legacyOpacity ?? selection.strength * 30 / 100;
+  legacyOpacity = Math.max(15, Math.round(desired / step) * step);
+  sample = button;
+  intensity.value = Math.round(legacyOpacity * 100 / 30);
+  tone = $('.tones [value="Original"]');
+  load(released.includes(selection.paper.value) ? selection.paper : $('.choices [value="ClassicMatte"]'));
+}
+
+function leaveSample() {
+  sample = selection = null;
+}
+
+$('#restore').onclick = () => {
+  const original = selection;
+  leaveSample();
+  legacyOpacity = original.legacyOpacity;
+  intensity.value = original.strength;
+  tone = original.tone;
+  load(original.paper);
+};
 
 function compatibility() {
+  const opacity = currentOpacity();
+  if (sample) {
+    return english
+      ? `${sample.value} download · ${paper.textContent}, original tone, ${opacity}% opacity (about ${intensity.value}% strength).`
+      : `${sample.value} 下载包 · ${paper.textContent}，原色，选 ${opacity}% 不透明度（约为新版 ${intensity.value}% 强度）。`;
+  }
   // Preserve the exact preview opacity before looking for the nearest whole setting.
-  const opacity = intensity.valueAsNumber * 30 / 100;
   const source = english
     ? `Build from source for ${intensity.value}% strength (${opacity}% opacity).`
     : `从源码构建即可使用 ${intensity.value}% 强度（${opacity}% 不透明度）。`;
@@ -109,7 +144,7 @@ function paint() {
       if (!pattern || context.isContextLost?.()) throw Error('Paper canvas unavailable');
       context.clearRect(0, 0, width, height);
       context.fillStyle = pattern;
-      context.globalAlpha = intensity.valueAsNumber / 100;
+      context.globalAlpha = currentOpacity() / 30;
       context.fillRect(0, 0, width, height);
     } catch {
       failed = true;
@@ -119,6 +154,8 @@ function paint() {
 }
 
 function change() {
+  $('#restore').hidden = !sample;
+  for (const button of packages) button.setAttribute('aria-pressed', button === sample);
   if (split.value === '100') split.value = 50;
   for (const button of [...papers, ...tones]) {
     button.setAttribute('aria-pressed', button === paper || button === tone);
@@ -171,7 +208,7 @@ translate();
 $('.preview').hidden = false;
 drawHills();
 for (const button of papers) {
-  button.onclick = () => load(button);
+  button.onclick = () => { leaveSample(); load(button); };
   const swatch = button.querySelector('canvas');
   const pixels = Uint8ClampedArray.from(atob(swatch.dataset.crop), byte => byte.charCodeAt(0));
   const context = swatch.getContext('2d');
@@ -181,10 +218,11 @@ for (const button of papers) {
   }
 }
 for (const button of tones) {
-  button.onclick = () => { tone = button; pattern = null; change(); };
+  button.onclick = () => { leaveSample(); tone = button; pattern = null; change(); };
 }
 split.oninput = describe;
-intensity.oninput = change;
+intensity.oninput = () => { legacyOpacity = undefined; leaveSample(); change(); };
+for (const button of packages) button.onclick = () => showPackage(button);
 $('#dark').onclick = event => event.currentTarget.setAttribute('aria-pressed', sheet.classList.toggle('dark'));
 canvas.oncontextlost = () => { failed = true; describe(); };
 new ResizeObserver(paint).observe(sheet);

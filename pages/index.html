@@ -64,6 +64,16 @@
           <button value="WarmPaper" data-en="Warm">暖纸</button>
         </div>
         <p id="fit" role="status"></p>
+        <div class="row samples">
+          <h2 id="packages" data-en="Try a download">下载包兼容样张</h2>
+          <button id="restore" hidden data-en="Restore selection">恢复原选择</button>
+        </div>
+        <div class="packages" role="group" aria-labelledby="packages">
+          <button value="Windows">Windows</button>
+          <button value="macOS">macOS</button>
+          <button value="Chrome">Chrome</button>
+        </div>
+        <p class="conversion" data-en="Old opacity → new strength · 15% → 50%, 20% → 67%, 25% → 83%, 30% → 100%">旧版不透明度 → 新版强度 · 15% → 50%，20% → 67%，25% → 83%，30% → 100%</p>
       </div>
     </div>
     <section aria-labelledby="versions">
@@ -78,12 +88,12 @@
       <div class="version">
         <h3>macOS <small>Apple Silicon</small></h3>
         <p data-en="Source: open Paper Settings from the menu bar to change paper, tone and intensity.">源码版：从菜单栏打开「纸纹设置」，选纸、调色和拖动强度滑杆。</p>
-        <div><a href="download.html" data-en="macOS download guide ↗">macOS 下载指南 ↗</a><br>{{mac}}<small data-en="Preview · 4 levels · not notarized">预发布 · 4 档强度 · 未公证</small></div>
+        <div><a href="download.html" data-en="macOS download guide ↗">macOS 下载指南 ↗</a><br>{{mac}}<small data-en="Preview · 15%, 20%, 25%, 30% · unnotarized">预发布 · 15%、20%、25%、30% · 未公证</small></div>
       </div>
       <div class="version">
         <h3>Chrome <small data-en="Desktop extension">桌面扩展</small></h3>
-        <p data-en="Extract the ZIP and load it in Developer mode. Turn it on per tab without the desktop app. Preferences stay local. The source build offers 8 original-tone papers and restores the layer after navigation only with permission.">解压后用开发者模式手动加载。按标签页开启，无需桌面端，偏好留在本机。源码版有 8 款原色纸纹，并可在导航后恢复纸层，前提是 Chrome 仍允许访问。</p>
-        <div>{{chrome}}<small data-en="Preview · 16 levels">预发布 · 16 档强度</small></div>
+        <p data-en="Extract the ZIP and load it in Developer mode. Turn it on per tab without the desktop app. Preferences stay local. The source build offers 8 papers in 3 tones and restores the layer after navigation only with permission.">解压后用开发者模式手动加载。按标签页开启，无需桌面端，偏好留在本机。源码版有 8 款纸纹、3 种色调，并可在导航后恢复纸层，前提是 Chrome 仍允许访问。</p>
+        <div>{{chrome}}<small data-en="Preview · 15% to 30% in steps of 1%">预发布 · 15% 至 30%，步进 1%</small></div>
       </div>
       <div class="version">
         <h3>Linux <small data-en="Experimental">实验版</small></h3>
@@ -92,7 +102,7 @@
       </div>
       <div class="version">
         <h3 data-en="Offline studio">离线试纸间</h3>
-        <p data-en="Edit the sample and import or export desktop settings in a local HTML file. Chinese UI, no automatic sync.">在本地 HTML 中编辑样文，导入或导出桌面设置，不自动同步。</p>
+        <p data-en="Export a paper preset or import desktop settings to edit the full file locally. Chinese UI, no automatic sync.">可导出外观预设。要导出完整配置，请先导入桌面端原文件，不自动同步。</p>
         <div><a href="https://github.com/SueBwj/MattePulp/blob/main/README.zh-CN.md#离线试纸间" data-anchor="offline-paper-studio" data-en="Build the studio ↗">生成离线页 ↗</a></div>
       </div>
     </section>

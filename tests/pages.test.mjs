@@ -40,6 +40,11 @@ test('compare source papers, choose a release and reach it even without the prev
     assert.match(await fit(), /源码构建.*51%.*15\.3%/);
     await call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
     assert.equal(await evaluate('document.documentElement.scrollWidth'), 390);
+    await select('macOS');
+    assert.match(await fit(), /macOS 下载包.*经典哑光.*原色.*15%.*50%/);
+    await click('#restore');
+    await ready();
+    assert.match(await fit(), /源码构建.*51%.*15\.3%/);
     await call('Emulation.setDeviceMetricsOverride', {width: 1280, height: 800, deviceScaleFactor: 1, mobile: false});
     await call('Page.removeScriptToEvaluateOnNewDocument', {identifier});
     await prefer('en-US');
@@ -122,6 +127,27 @@ test('compare source papers, choose a release and reach it even without the prev
     assert.match(await fit(), /from source.*20%.*6%/);
     await strength(67);
     assert.match(await fit(), /from source.*67%.*20\.1%/);
+    await select('WarmPaper');
+    for (const [value, desktop, chrome] of [[0,15,15], [53,15,16], [67,20,20], [80,25,24], [100,30,30]]) {
+      await strength(value);
+      for (const [platform, opacity] of [['Windows',desktop], ['macOS',desktop], ['Chrome',chrome]]) {
+        await select(platform);
+        const hint = await fit();
+        assert(hint.includes(platform + ' download · Classic Matte, original tone, ' + opacity + '%'));
+        assert.equal(await evaluate('document.querySelector("#intensity").valueAsNumber'), Math.round(opacity * 100 / 30));
+        const actual = await evaluate('document.querySelector("#paper").getContext("2d").globalAlpha');
+        assert(Math.abs(actual - opacity / 30) < 1e-6, 'Old opacity must survive rounding');
+      }
+      await click('#restore');
+      await ready();
+      assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('[aria-pressed=true], input'), e => e.value)`),
+        ['50', 'Mulberry', String(value), 'WarmPaper']);
+    }
+    await strength(67);
+    await select('Windows');
+    await select('Mulberry');
+    await select('LightWarm');
+    assert.match(await fit(), /67% strength .*20% opacity/);
     await strength(100);
     for (const tone of ['LightWarm', 'WarmPaper']) {
       await select(tone);
@@ -151,6 +177,15 @@ test('compare source papers, choose a release and reach it even without the prev
     await call('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
     assert.equal(await evaluate('document.documentElement.lang'), 'en');
     assert.equal(await evaluate('document.documentElement.scrollWidth'), 390);
+    for (const width of [320, 375, 390]) {
+      await call('Emulation.setDeviceMetricsOverride', {width, height:844, deviceScaleFactor:2, mobile:true});
+      await select('Chrome');
+      assert.equal(await evaluate('document.documentElement.scrollWidth'), width);
+      assert(await evaluate(`[...document.querySelectorAll('.packages button, .choices button, #restore')]
+        .every(button => button.scrollWidth <= button.clientWidth)`));
+      await click('#restore');
+      await ready();
+    }
     await select('Original');
     // All clicks precede completion. Release real decodes in order so
     // a stale first result would populate the pattern cache for the last click.

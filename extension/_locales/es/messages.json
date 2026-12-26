@@ -76,5 +76,17 @@
   },
   "Mulberry": {
     "message": "Morera"
+  },
+  "tone": {
+    "message": "Tono"
+  },
+  "Original": {
+    "message": "Original"
+  },
+  "LightWarm": {
+    "message": "Cálido suave"
+  },
+  "WarmPaper": {
+    "message": "Papel cálido"
   }
 }
