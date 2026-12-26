@@ -30,3 +30,5 @@ MatteScheduleEvaluation matte_schedule_evaluate(
 #define MATTE_TONE_WARM_PAPER 2
 
 void matte_apply_tone(uint8_t *pixels, size_t len, uint8_t tone);
+bool matte_apply_finish(uint8_t *pixels, size_t len, uint8_t tone,
+                        const uint8_t knobs[6], bool dark);
