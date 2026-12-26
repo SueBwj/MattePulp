@@ -52,7 +52,7 @@ To preserve other settings, import this device’s existing `settings.json` befo
 - **Windows:** Extract the archive and run the executable (`sue-paper.exe` in v0.1.0, `matte-pulp.exe` in source builds). Right-click the system tray icon to configure textures, tones, intensity, snooze, app exclusions, and scheduling. Settings are stored in `%APPDATA%\Sue-Paper\settings.json`.
 - **macOS:** Open the `.dmg` and launch **MattePulp**. Click the menu bar icon to adjust settings (including a Paper Settings panel for texture, tone and a live 0% to 100% slider in source builds). Settings are stored in `~/Library/Application Support/Sue-Paper/settings.json`. See [macOS notes](macos/README.md#display-behavior) for display behavior details.
 
-- **Linux source build** uses a live settings window. Minimize it to keep the overlay and close it to quit. Settings live in `$XDG_CONFIG_HOME/MattePulp/settings.json`, defaulting to `~/.config/MattePulp/`. Scheduling, snooze, exclusions and login registration are available on Windows and macOS only.
+- **Linux source build** saves paper, tone and intensity immediately. Preview finishes per paper, then save or cancel all finish edits. Esc cancels them too. Pause for 5 or 15 minutes, minimize to keep running, or close to quit. Settings live in `$XDG_CONFIG_HOME/MattePulp/settings.json`, defaulting to `~/.config/MattePulp/`. Scheduling, exclusions and login registration are available on Windows and macOS only.
 - **Windows source build** previews the highlighted texture, tone or intensity before selection. Escape cancels the preview. All desktops use one-percentage-point intensity steps.
 
 ### Textures
@@ -77,14 +77,14 @@ To preserve other settings, import this device’s existing `settings.json` befo
 
 ### Linux (experimental)
 
-Build the resources with Rust stable. Run with Python 3.9+, GTK 3, PyGObject and Pycairo on composited X11. On Ubuntu install `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme`. Wayland requires a layer-shell compositor and `gir1.2-gtklayershell-0.1`. Unsupported desktops disable overlay controls. The offline studio and Chrome extension remain usable.
+Build the native library and resources with Rust stable on the target Linux architecture. Run with Python 3.9+, GTK 3, PyGObject and Pycairo on composited X11. On Ubuntu install `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme`. Wayland requires a layer-shell compositor and `gir1.2-gtklayershell-0.1`. Unsupported desktops disable overlay controls. The offline studio and Chrome extension remain usable.
 
 ```sh
 ./build-linux.sh
 ./target/linux/matte-pulp
 ```
 
-The archive is `target/matte-pulp-linux.tar.gz`. See the [verification guide](tests/README.md) for test commands and texture regeneration.
+The archive is `target/matte-pulp-linux-<arch>.tar.gz`. See the [verification guide](tests/README.md) for test commands and texture regeneration.
 
 ### Windows
 

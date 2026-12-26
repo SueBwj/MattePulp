@@ -48,12 +48,15 @@ class LinuxDesktop(unittest.TestCase):
             "ClassicMatte", "WhisperWeave", "Parchment", "VellumMist",
             "RicePaper", "CottonRag", "BambooLaid", "Mulberry",
         ])
-        scroll = app.panel.get_child()
+        scroll = app.panel.get_child().get_children()[0]
         self.assertLessEqual(app.panel.get_allocated_width(),
                              app.panel.get_display().get_monitor_at_window(app.panel.get_window()).get_workarea().width)
+        # GtkGrid relayout follows the first window allocation on narrow displays.
+        first, second = list(app.papers.values())[:2]
+        settle(lambda: (first.get_allocation().y == second.get_allocation().y) == (app.columns == 2))
         self.assertGreaterEqual(scroll.get_hadjustment().get_upper(), app.grid.get_allocated_width())
         for index, (texture, button) in enumerate(app.papers.items()):
-            self.assertEqual(app.grid.get_child_at(index % 2, index // 2), button)
+            self.assertEqual(app.grid.get_child_at(index % app.columns, index // app.columns), button)
             self.assertTrue(button.get_can_focus())
             accessible = button.get_accessible()
             self.assertEqual(accessible.get_role(), Atk.Role.RADIO_BUTTON)
@@ -123,7 +126,8 @@ class LinuxDesktop(unittest.TestCase):
         app.panel.get_window().focus(module["Gdk"].CURRENT_TIME)
         first.grab_focus()
         settle(first.has_focus)
-        self.assertTrue(first.child_focus(Gtk.DirectionType.RIGHT))
+        direction = Gtk.DirectionType.RIGHT if app.columns == 2 else Gtk.DirectionType.DOWN
+        self.assertTrue(first.child_focus(direction))
         self.assertEqual(app.panel.get_focus(), second)
         self.assertTrue(second.get_active())
         self.assertEqual(app.settings["texture"], second.texture)
@@ -274,8 +278,156 @@ class LinuxDesktop(unittest.TestCase):
             self.assertIn("X11", app.unsupported.get_text())
             self.assertFalse(app.enabled.is_sensitive())
             self.assertFalse(app.pause_controls.is_sensitive())
+            self.assertFalse(app.finish.is_sensitive())
+            self.assertFalse(app.advanced.is_sensitive())
             self.assertFalse(app.layers)
             self.assertFalse(app.path.exists())
+
+    def test_finish_pixels(self):
+        vectors = json.loads(Path(__file__).with_name("finish.json").read_text())
+        paper = vectors["paper"]
+        for case in vectors["cases"]:
+            values = dict(texture=paper, tone=case.get("tone", "Original"),
+                          paperFinishes={paper: case["entry"]})
+            finish = module["Finish"].read(values)
+            self.assertEqual(list(finish.controls), case["controls"])
+            for dark, expected in enumerate(case["bgra"]):
+                surface = module["tile"](values, finish, bool(dark))
+                pixels = bytes(surface.get_data())
+                offsets = [4 * (512 * y + x) for x, y in vectors["points"]]
+                self.assertEqual(b"".join(pixels[i:i+4] for i in offsets).hex(), expected)
+        for entry in vectors["fallbacks"] + [{"preset": [], "appearance": {}}]:
+            values = dict(texture=paper, paperFinishes={paper: entry})
+            self.assertEqual(module["Finish"].read(values), module["Finish"]())
+        for texture in module["PAPERS"]:
+            for tone in module["TONES"]:
+                values = dict(texture=texture, tone=tone)
+                original = module["tile"](values)
+                self.assertEqual(bytes(original.get_data()),
+                                 (module["TILES"] / f"{texture}-{tone}.bgra").read_bytes())
+                scaled = module["Finish"]("custom", "dark", (250, 100, 100, 0, 0, 0))
+                self.assertIs(module["tile"](values, scaled, True), original)
+
+    def test_finish_edits(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            env = dict(os.environ, XDG_CONFIG_HOME=scratch)
+            for case in ("check_edits", "check_saved_finish"):
+                subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                                "LinuxDesktop." + case], env=env, check=True)
+
+    def check_edits(self):
+        app = Paper()
+        path = app.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        initial = dict(enabled=True, texture="ClassicMatte", intensity=20, tone="WarmPaper",
+                       schedule={"future": True}, exclusions=["keep"],
+                       paperFinishes={"Unknown": {}, "ClassicMatte": {"extra": 1}})
+        path.write_text(json.dumps(initial))
+        app.read_settings()
+        self.assertTrue(app.register(None))
+        app.activate()
+        self.addCleanup(app.panel.destroy)
+        settle(lambda: app.layers and app.panel.get_mapped())
+        self.assertFalse(app.advanced.get_expanded())
+        self.assertEqual(app.finish.get_active_id(), "original")
+        original = app.surface
+        app.advanced.set_expanded(True)
+        scroll = app.panel.get_child().get_children()[0]
+        adjustment = scroll.get_vadjustment()
+        settle(lambda: app.knobs[-1].get_mapped() and
+               adjustment.get_value() + adjustment.get_page_size() >= adjustment.get_upper())
+        app.finish.set_active_id("fine")
+        app.appearance.set_active_id("dark")
+        settle(lambda: app.preview_id is None)
+        self.assertNotEqual(bytes(app.surface.get_data()), bytes(original.get_data()))
+        self.assertEqual(app.scale_percent, 85)
+        self.assertEqual(json.loads(path.read_bytes()), initial)
+        app.cancel.clicked()
+        self.assertEqual(bytes(app.surface.get_data()), bytes(original.get_data()))
+        app.finish.set_active_id("fiber")
+        event = module["Gdk"].Event.new(module["Gdk"].EventType.KEY_PRESS)
+        event.keyval = module["Gdk"].KEY_Escape
+        self.assertTrue(app.panel.emit("key-press-event", event))
+        self.assertIsNone(app.preview_id)
+        self.assertEqual(app.finish.get_active_id(), "original")
+        app.finish.set_active_id("adaptive")
+        app.appearance.set_active_id("light")
+        settle(lambda: app.preview_id is None)
+        light = app.surface
+        app.appearance.set_active_id("dark")
+        settle(lambda: app.preview_id is None)
+        self.assertIsNot(app.surface, light)
+        custom = [150, 137, 89, 46, 53, 88]
+        for knob, value in zip(app.knobs, custom):
+            knob.set_value(value)
+        self.assertEqual(app.finish.get_active_id(), "custom")
+        settle(lambda: app.preview_id is None)
+        self.assertEqual(app.scale_percent, 150)
+        surface = module["cairo"].ImageSurface(module["cairo"].FORMAT_ARGB32, 1536, 8)
+        layer = app.layers[0]
+        surface.set_device_scale(layer.get_scale_factor(), layer.get_scale_factor())
+        app.draw(layer, module["cairo"].Context(surface))
+        row = bytes(surface.get_data())[:1536 * 4]
+        self.assertEqual(row[:768 * 4], row[768 * 4:])
+        self.assertNotEqual(row[:512 * 4], row[512 * 4:1024 * 4])
+        self.assertEqual(json.loads(path.read_text()), initial)
+        app.papers["RicePaper"].clicked()
+        self.assertEqual(app.finish.get_active_id(), "original")
+        self.assertEqual(json.loads(path.read_text())["paperFinishes"], initial["paperFinishes"])
+        app.finish.set_active_id("coarse")
+        app.papers["ClassicMatte"].clicked()
+        self.assertEqual([k.get_value() for k in app.knobs], custom)
+        app.confirm.clicked()
+        self.assertTrue(app.notice.get_visible())
+        self.assertFalse(app.confirm.is_sensitive())
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["intensity"], 20)
+        self.assertEqual(saved["paperFinishes"]["ClassicMatte"]["custom"], custom)
+        self.assertEqual(saved["paperFinishes"]["RicePaper"]["preset"], "coarse")
+        app.durations.get_children()[0].clicked()
+        app.finish.set_active_id("fiber")
+        app.confirm.clicked()
+        app.reset.clicked()
+        app.confirm.clicked()
+        self.assertIsNotNone(app.timer)
+        self.assertFalse(any(layer.get_visible() for layer in app.layers))
+        saved["paperFinishes"]["ClassicMatte"].update(preset="original", appearance="auto")
+        self.assertEqual(json.loads(path.read_text()), saved)
+        self.assertEqual(saved["paperFinishes"]["ClassicMatte"]["extra"], 1)
+        self.assertEqual(saved["paperFinishes"]["ClassicMatte"]["custom"], custom)
+        app.resume.clicked()
+        app.finish.set_active_id("custom")
+        self.assertEqual([k.get_value() for k in app.knobs], custom)
+        settle(lambda: app.preview_id is None)
+        self.assertNotEqual(bytes(app.surface.get_data()), bytes(original.get_data()))
+        path.chmod(0o444)
+        try:
+            if os.geteuid() != 0:
+                app.confirm.clicked()
+                self.assertEqual(json.loads(path.read_text()), saved)
+                self.assertEqual(app.settings, saved)
+                self.assertEqual(app.finish.get_active_id(), "original")
+                self.assertEqual(app.scale_percent, 100)
+                self.assertTrue(app.retry.get_visible())
+                self.assertTrue(app.notice.get_visible())
+        finally:
+            path.chmod(0o600)
+        (app.retry if app.pending else app.confirm).clicked()
+        self.assertFalse(app.retry.get_visible())
+        self.assertEqual(app.finish.get_active_id(), "custom")
+        self.assertEqual(app.slider.get_value(), 67)
+        app.finish.set_active_id("fine")
+        app.panel.destroy()
+        self.assertIsNone(app.preview_id)
+
+    def check_saved_finish(self):
+        app = Paper()
+        self.assertEqual(app.current().preset, "custom")
+        self.assertEqual(app.current().controls, (150, 137, 89, 46, 53, 88))
+        self.assertEqual(app.settings["intensity"], 20)
+        self.assertEqual(app.settings["tone"], "WarmPaper")
+        self.assertEqual(app.settings["schedule"], {"future": True})
+        self.assertEqual(app.settings["exclusions"], ["keep"])
 
     def test_overlay(self):
         with tempfile.TemporaryDirectory() as scratch:
