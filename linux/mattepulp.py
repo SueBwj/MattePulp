@@ -297,15 +297,19 @@ def scaled_tile(surface, percent):
     return scaled
 
 
-def swatch(texture):
-    # Crop before any display scaling. Only retain the opaque 44 px composite.
-    sample = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+SAMPLE_WIDTH, SAMPLE_HEIGHT = 112, 52
+
+
+def swatch(texture, scale):
+    # Crop at device resolution so each visible grain uses one source pixel.
+    sample = cairo.ImageSurface(cairo.FORMAT_ARGB32, SAMPLE_WIDTH * scale, SAMPLE_HEIGHT * scale)
     context = cairo.Context(sample)
     context.set_source_rgb(244 / 255, 240 / 255, 232 / 255)
     context.paint()
     context.set_source_surface(tile(dict(texture=texture, tone="Original")))
     context.paint()
     context.paint()
+    sample.set_device_scale(scale, scale)
     return sample
 
 
@@ -327,24 +331,33 @@ class PaperButton(Gtk.RadioButton):
         self.texture = texture
         self.title = label(PAPERS[texture])
         self.get_accessible().set_name(self.title)
-        try:
-            self.sample = swatch(texture)
-        except (OSError, ValueError):
-            # A damaged unselected tile should not prevent opening settings.
-            self.sample = None
+        self.connect("notify::scale-factor", self.load_sample)
+        self.load_sample()
         self.progress = 1
         self.tick = None
         self.connect("style-updated", self.measure)
         self.connect("unmap", self.stop)
         self.measure()
 
-    def measure(self, *_):
-        # Leave room for the sample and check even with large system fonts.
+    def load_sample(self, *_):
+        try:
+            self.sample = swatch(self.texture, self.get_scale_factor())
+        except (OSError, ValueError):
+            # A damaged unselected tile should not prevent opening settings.
+            self.sample = None
+        self.queue_draw()
+
+    def caption(self, width):
         layout = self.create_pango_layout(self.title)
-        widest = max(self.create_pango_layout(word).get_pixel_size()[0] for word in self.title.split())
-        width = max(96, widest)
         layout.set_width(width * Pango.SCALE)
-        self.set_size_request(width + 84, max(58, layout.get_pixel_size()[1] + 14))
+        layout.set_alignment(Pango.Alignment.CENTER)
+        layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+        return layout
+
+    def measure(self, *_):
+        width = SAMPLE_WIDTH + 4
+        height = self.caption(width).get_pixel_size()[1]
+        self.set_size_request(width + 12, SAMPLE_HEIGHT + 20 + height)
 
     def stop(self, *_):
         if self.tick is not None:
@@ -377,46 +390,55 @@ class PaperButton(Gtk.RadioButton):
         text = (fg.red, fg.green, fg.blue)
         ink = (0.61, 0.86, 0.75) if sum(text) > 1.5 else (0.13, 0.33, 0.27)
         alpha = 1 if self.is_sensitive() else 0.5
-        tint = 0.2 if state & Gtk.StateFlags.ACTIVE else 0.11 if selected else 0.02
-        rounded_rect(context, 0.5, 0.5, width - 1, height - 1, 9)
+        hover = state & Gtk.StateFlags.PRELIGHT
+        pressed = state & Gtk.StateFlags.ACTIVE
+        tint = 0.22 if pressed else 0.14 if hover else 0.10 if selected else 0
+        rounded_rect(context, 1, 1, width - 2, height - 2, 10)
         context.set_source_rgba(*ink, tint * alpha)
         context.fill_preserve()
-        context.set_source_rgba(*(ink if selected else text), alpha if selected else 0.15)
-        context.set_line_width(1)
+        context.set_source_rgba(*ink, alpha if selected else 0.55 if hover else 0)
+        context.set_line_width(2 if selected else 1)
         context.stroke()
         if self.has_visible_focus():
-            Gtk.render_focus(self.get_style_context(), context, 2, 2, width - 4, height - 4)
+            Gtk.render_focus(self.get_style_context(), context, 4, 4, width - 8, height - 8)
 
         p = self.progress if selected else 1
         lift = math.sin(math.pi * min(1, p / 0.78)) ** 2
-        middle = height // 2
+        x, y = (width - SAMPLE_WIDTH) // 2, 8
         context.save()
-        context.translate(29, middle - 3 * lift)
-        context.rotate(-0.10 * lift)
-        if lift > 0.01:
-            for spread in range(4):
-                rounded_rect(context, -22 - spread, -20 - spread,
-                             44 + 2 * spread, 44 + 2 * spread, 5 + spread)
-                context.set_source_rgba(0, 0, 0, 0.07 * lift)
-                context.fill()
-        rounded_rect(context, -22, -22, 44, 44, 5)
-        context.clip()
+        context.translate(x + SAMPLE_WIDTH / 2, y + SAMPLE_HEIGHT / 2 - 3 * lift)
+        context.rotate(-0.06 * lift)
+        context.translate(-SAMPLE_WIDTH / 2, -SAMPLE_HEIGHT / 2)
+        rounded_rect(context, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT, 6)
+        context.clip_preserve()
         if self.sample is not None:
-            context.set_source_surface(self.sample, -22, -22)
+            context.set_source_surface(self.sample)
             context.get_source().set_extend(cairo.EXTEND_PAD)
             context.paint_with_alpha(alpha)
+        context.set_source_rgba(0, 0, 0, 0.20)
+        context.set_line_width(1)
+        context.stroke()
         context.restore()
 
-        layout = self.create_pango_layout(self.title)
-        layout.set_width((width - 84) * Pango.SCALE)
-        context.move_to(60, (height - layout.get_pixel_size()[1]) // 2)
+        layout = self.caption(width - 12)
+        top = y + SAMPLE_HEIGHT
+        context.move_to(6, top + (height - top - layout.get_pixel_size()[1]) // 2 - 1)
         context.set_source_rgba(*(ink if selected else text), alpha)
         PangoCairo.show_layout(context, layout)
         if selected and p > 0.32:
             down = min(1, (p - 0.32) / 0.2)
             up = max(0, (p - 0.52) / 0.48)
-            context.move_to(width - 19, middle)
-            context.rel_line_to(3 * down, 4 * down)
+            cx, cy = x + SAMPLE_WIDTH - 15, y + 15
+            context.new_sub_path()
+            context.arc(cx, cy, 10, 0, 2 * math.pi)
+            context.set_source_rgba(*ink, alpha)
+            context.fill_preserve()
+            contrast = 0.12 if sum(ink) > 1.5 else 1
+            context.set_source_rgba(contrast, contrast, contrast, alpha)
+            context.set_line_width(1.5)
+            context.stroke()
+            context.move_to(cx - 5, cy)
+            context.rel_line_to(4 * down, 4 * down)
             if up:
                 context.rel_line_to(6 * up, -8 * up)
             context.set_line_width(2)
@@ -475,7 +497,7 @@ class Paper(Gtk.Application):
         self.panel = Gtk.ApplicationWindow(application=self, title="MattePulp")
         self.panel.set_icon_from_file(str(ROOT / "app-icon.png"))
         self.panel.connect("destroy", self.close_panel)
-        # Request both columns by default, but allow scrolling when the
+        # Request four columns by default, but allow scrolling when the
         # monitor is narrower than the labels at the user's text scale.
         scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -483,7 +505,7 @@ class Paper(Gtk.Application):
         scroll.set_vexpand(True)
         root.add(scroll)
         self.panel.connect("key-press-event", self.key_press)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=16)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
         scroll.add(box)
         self.enabled = Gtk.CheckButton(label="启用屏幕纸纹" if ZH else "Enable paper overlay")
         box.add(self.enabled)
@@ -501,26 +523,37 @@ class Paper(Gtk.Application):
         self.pause_controls.add_named(self.durations, "durations")
         self.pause_controls.add_named(self.resume, "resume")
         box.add(self.pause_controls)
-        root.add(Gtk.Separator(margin_bottom=10))
-        self.notice = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=36, xalign=0)
+        root.add(Gtk.Separator())
+        self.hint = Gtk.Label(label=("质感调整可即时预览，点击「保存质感」保留更改。" if ZH else
+                                     "Finish changes are previews until you save."),
+                              wrap=True, xalign=0)
+        self.notice = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=54, xalign=0)
         self.notice.set_selectable(True)
         # Long recovery paths must not push the retry button off screen.
-        self.notice_scroll = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=180,
+        self.notice_scroll = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=116,
                                                 hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.notice_scroll.add(self.notice)
-        self.notice_scroll.get_child().show_all()
+        status = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for message in (self.hint, self.notice):
+            message.set_no_show_all(True)
+            status.pack_start(message, True, True, 0)
+        self.notice_scroll.add(status)
         self.panel.connect("focus-in-event", self.refresh_notice)
         self.retry = Gtk.Button(label=label("Retry 重试"))
         self.retry.connect("clicked", self.retry_settings)
         self.unsupported = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=36, xalign=0)
         for widget in (self.notice_scroll, self.retry, self.unsupported):
-            widget.set_no_show_all(True)
-            widget.set_margin_start(16)
-            widget.set_margin_end(16)
+            widget.set_no_show_all(widget is not self.notice_scroll)
+            widget.set_margin_start(18)
+            widget.set_margin_end(18)
             widget.set_margin_bottom(8)
             root.add(widget)
         self.enabled.connect("toggled", self.changed)
-        box.add(Gtk.Label(label=label("Texture 纸纹"), xalign=0))
+        heading = Gtk.Box(spacing=8, margin_top=4)
+        heading.add(Gtk.Label(label="<b>" + label("Paper 纸张") + "</b>", use_markup=True))
+        auto = Gtk.Label(label=("纸张、色调和强度自动保存" if ZH else
+                                "Paper, tone and intensity save automatically"), wrap=True, xalign=1)
+        heading.pack_end(auto, False, False, 0)
+        box.add(heading)
         self.grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True,
                              column_spacing=8, row_spacing=8)
         box.add(self.grid)
@@ -528,31 +561,33 @@ class Paper(Gtk.Application):
         for index, texture in enumerate(PAPERS):
             button = PaperButton(texture, next(iter(self.papers.values()), None))
             button.set_hexpand(True)
-            self.grid.attach(button, index % 2, index // 2, 1, 1)
+            self.grid.attach(button, index % 4, index // 4, 1, 1)
             self.papers[texture] = button
         for button in self.papers.values():
             button.connect("toggled", self.changed)
-        self.columns = 2
+        self.columns = 4
         scroll.connect("size-allocate", self.fit_papers)
-        self.tone = self.combo(box, "Tone 色调", TONES, self.changed)
-        self.slider = self.scale(box, "Intensity 强度", 0, 100, self.changed)
+        labels = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        self.tone = self.combo(box, "Tone 色调", TONES, self.changed, labels)
+        self.slider = self.scale(box, "Intensity 强度", 0, 100, self.changed, labels)
         box.add(Gtk.Separator())
-        self.finish = self.combo(box, "Finish 质感", {k: v[0] for k, v in PRESETS.items()},
-                                 self.edit_finish)
+        self.finish = self.combo(box, "Finish preview 质感预览", {k: v[0] for k, v in PRESETS.items()},
+                                 self.edit_finish, labels)
         self.advanced = Gtk.Expander(label=label("Advanced 高级调节"))
         details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8)
         self.advanced.add(details)
         box.add(self.advanced)
-        self.appearance = self.combo(details, "Background 底色", APPEARANCE, self.edit_finish)
         labels = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        self.appearance = self.combo(details, "Background 底色", APPEARANCE, self.edit_finish, labels)
         self.knobs = [self.scale(details, *knob, self.edit_finish, labels) for knob in KNOBS]
         # Reveal the sliders on expansion, without pinning the scroll position
         # while the user edits them or scrolls back up to choose another paper.
         self.reveal_pending = False
         self.advanced.connect("notify::expanded", self.expansion_changed)
         scroll.get_vadjustment().connect("changed", self.reveal_details)
-        self.actions = Gtk.Box(spacing=8, margin_start=16, margin_end=16, margin_bottom=12)
+        self.actions = Gtk.Box(spacing=8, margin_start=18, margin_end=18, margin_bottom=14)
         self.reset = Gtk.Button(label=label("Restore original 恢复原版"))
+        self.reset.set_tooltip_text(label("Reset this paper’s finish 恢复当前纸张的原版质感"))
         self.reset.connect("clicked", self.edit_finish)
         self.cancel = Gtk.Button(label=label("Cancel 取消"))
         self.cancel.connect("clicked", self.cancel_edits)
@@ -579,7 +614,8 @@ class Paper(Gtk.Application):
         width = max(button.get_preferred_width()[0] for button in self.papers.values())
         box = self.grid.get_parent()
         available = allocation.width - box.get_margin_start() - box.get_margin_end()
-        columns = 2 if available >= 2 * width + self.grid.get_column_spacing() else 1
+        gap = self.grid.get_column_spacing()
+        columns = next(n for n in (4, 2, 1) if n == 1 or available >= n * width + (n - 1) * gap)
         if columns != self.columns:
             self.columns = columns
             for index, button in enumerate(self.papers.values()):
@@ -587,9 +623,11 @@ class Paper(Gtk.Application):
                 self.grid.child_set_property(button, "top-attach", index // columns)
 
     @staticmethod
-    def combo(box, title, items, callback):
-        row = Gtk.Box(spacing=14)
-        row.add(Gtk.Label(label=label(title)))
+    def combo(box, title, items, callback, group):
+        row = Gtk.Box(spacing=8)
+        caption = Gtk.Label(label=label(title), xalign=0)
+        group.add_widget(caption)
+        row.add(caption)
         combo = Gtk.ComboBoxText(hexpand=True)
         combo.get_accessible().set_name(label(title))
         for item, name in items.items():
@@ -600,21 +638,29 @@ class Paper(Gtk.Application):
         return combo
 
     @staticmethod
-    def scale(box, title, low, high, callback, group=None):
+    def scale(box, title, low, high, callback, group):
         row = Gtk.Box(spacing=8)
         caption = Gtk.Label(label=label(title), xalign=0)
-        if group:
-            group.add_widget(caption)
+        group.add_widget(caption)
         row.add(caption)
         slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
         slider.get_accessible().set_name(label(title))
-        slider.set_size_request(180, -1)
+        slider.set_size_request(120, -1)
         slider.set_hexpand(True)
         slider.set_digits(0)
-        slider.set_value_pos(Gtk.PositionType.RIGHT)
-        slider.connect("format-value", lambda _, v: f"{round(v)}%")
+        slider.set_draw_value(False)
+        slider.set_round_digits(0)
+        value = Gtk.Label(xalign=1, width_chars=4)
+        value.get_style_context().add_class("monospace")
+
+        def display(scale):
+            value.set_text(f"{round(scale.get_value())}%")
+
+        display(slider)
+        slider.connect("value-changed", display)
         slider.connect("value-changed", callback)
         row.add(slider)
+        row.add(value)
         box.add(row)
         return slider
 
@@ -680,6 +726,8 @@ class Paper(Gtk.Application):
         self.refresh()
 
     def save_finishes(self, _):
+        # A failed save rolls previews back, but retry still covers this set.
+        self.saving_papers = tuple(self.drafts)
         papers = dict(mapping(self.settings.get("paperFinishes")))
         for texture, finish in self.drafts.items():
             finish.store(papers, texture)
@@ -723,13 +771,23 @@ class Paper(Gtk.Application):
         elif self.damaged:
             text = ("设置损坏，暂用默认值。首次保存时会备份原文件（.bak）。" if ZH else
                     "Invalid settings. Using defaults. The first save backs up the original (.bak).")
-        elif self.drafts:
-            count = len(self.drafts)
-            text = f"{count} 款纸张的质感尚未保存" if ZH else f"Unsaved paper finishes ({count})"
         elif saved:
             text = "质感已保存" if ZH else "Paper finishes saved"
         else:
             text = ""
+        retrying = self.pending and self.pending[1]
+        papers = self.saving_papers if retrying else self.drafts
+        if papers:
+            names = [button.title for key, button in self.papers.items() if key in papers]
+            if ZH:
+                action = "重试或取消" if retrying else "保存或取消"
+                scope = f"{action}以下 {len(names)} 款纸张的质感草稿：" + "、".join(names)
+            else:
+                action = "Retry" if retrying else "Save"
+                scope = f"{action} or cancel the finish draft for {names[0]}."
+                if len(names) > 1:
+                    scope = f"{action} or cancel all finish drafts ({len(names)}): " + ", ".join(names)
+            text = "\n".join(filter(None, (text, scope)))
         self.status_text = text
         self.refresh_notice()
         self.retry.set_visible(self.unreadable or self.pending is not None)
@@ -742,9 +800,11 @@ class Paper(Gtk.Application):
         if conflicts:
             hint = "请检查保留的恢复文件：" if ZH else "Review retained recovery files:"
             text = "\n".join(filter(None, [text, hint, *map(str, conflicts)]))
-        self.notice.set_text(text)
+        if text != self.notice.get_text():
+            self.notice.set_text(text)
+            self.notice_scroll.get_vadjustment().set_value(0)
+        self.hint.set_visible(not text)
         self.notice.set_visible(bool(text))
-        self.notice_scroll.set_visible(bool(text))
 
     def sync_controls(self):
         self.syncing = True

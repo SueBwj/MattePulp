@@ -80,7 +80,10 @@ class LinuxDesktop(unittest.TestCase):
                              app.panel.get_display().get_monitor_at_window(app.panel.get_window()).get_workarea().width)
         # GtkGrid relayout follows the first window allocation on narrow displays.
         first, second = list(app.papers.values())[:2]
-        settle(lambda: (first.get_allocation().y == second.get_allocation().y) == (app.columns == 2))
+        settle(lambda: (first.get_allocation().y == second.get_allocation().y) == (app.columns > 1))
+        self.assertIn(app.columns, (1, 2, 4))
+        if scroll.get_allocated_width() >= 572:
+            self.assertEqual(app.columns, 4)
         self.assertGreaterEqual(scroll.get_hadjustment().get_upper(), app.grid.get_allocated_width())
         for index, (texture, button) in enumerate(app.papers.items()):
             self.assertEqual(app.grid.get_child_at(index % app.columns, index // app.columns), button)
@@ -93,17 +96,23 @@ class LinuxDesktop(unittest.TestCase):
             self.assertIsNone(button.tick)
             self.assertEqual(button.progress, 1)
             layout = button.create_pango_layout(button.title)
-            available = button.get_allocated_width() - 84
+            available = button.get_allocated_width() - 12
             layout.set_width(available * module["Pango"].SCALE)
+            layout.set_wrap(module["Pango"].WrapMode.WORD_CHAR)
             width, height = layout.get_pixel_size()
             self.assertLessEqual(width, available)
-            self.assertLessEqual(height, button.get_allocated_height() - 14)
+            self.assertLessEqual(height, button.get_allocated_height() - 52 - 20)
+            self.assertGreaterEqual(button.get_allocated_width(), 112 + 16)
+            scale = button.get_scale_factor()
+            self.assertEqual(button.sample.get_device_scale(), (scale, scale))
+            self.assertEqual(button.sample.get_width(), 112 * scale)
+            self.assertEqual(button.sample.get_height(), 52 * scale)
 
             # Independent source-over reference for the top-left crop of a premultiplied tile.
             source = (module["TILES"] / f"{texture}-Original.bgra").read_bytes()
             expected = bytearray()
-            for y in range(44):
-                for x in range(44):
+            for y in range(52 * scale):
+                for x in range(112 * scale):
                     offset = 4 * (512 * y + x)
                     pixel = source[offset:offset + 4]
                     for component, background in zip(pixel, (232, 240, 244, 255)):
@@ -127,19 +136,28 @@ class LinuxDesktop(unittest.TestCase):
             stride = surface.get_stride()
             data = bytes(surface.get_data())
 
-            def strip(left, right):
+            def region(left, right, top=0, bottom=height):
                 return b"".join(data[row + int(left * scale) * 4:row + int(right * scale) * 4]
-                                for row in range(0, len(data), stride))
+                                for row in range(int(top * scale) * stride, int(bottom * scale) * stride, stride))
 
-            return strip(4, 55), strip(width - 22, width - 6)
+            center = (width - 112) // 2 + 97
+            badge = region(center - 7, center + 7, 16, 30)
+            return region(4, width // 2), badge, region(0, width, 64)
 
         for scale in (1, 1.25, 2):
-            resting, blank = frame(0, scale)
-            raised, before = frame(0.30, scale)
-            _, first_stroke = frame(0.52, scale)
-            settled, check = frame(1, scale)
+            resting, _, caption = frame(0, scale)
+            raised, _, _ = frame(0.30, scale)
+            settled, _, final_caption = frame(1, scale)
             self.assertNotEqual(resting, raised)
             self.assertEqual(resting, settled)
+            # The badge must never draw a line back to the caption origin.
+            self.assertEqual(caption, final_caption)
+            # Isolate the check strokes from the moving grain underneath.
+            with patch.object(button, "sample", None):
+                _, blank, _ = frame(0, scale)
+                _, before, _ = frame(0.30, scale)
+                _, first_stroke, _ = frame(0.52, scale)
+                _, check, _ = frame(1, scale)
             self.assertEqual(blank, before)
             self.assertNotEqual(blank, first_stroke)
             self.assertNotEqual(first_stroke, check)
@@ -158,7 +176,7 @@ class LinuxDesktop(unittest.TestCase):
         app.panel.get_window().focus(module["Gdk"].CURRENT_TIME)
         first.grab_focus()
         settle(first.has_focus)
-        direction = Gtk.DirectionType.RIGHT if app.columns == 2 else Gtk.DirectionType.DOWN
+        direction = Gtk.DirectionType.RIGHT if app.columns > 1 else Gtk.DirectionType.DOWN
         self.assertTrue(first.child_focus(direction))
         self.assertEqual(app.panel.get_focus(), second)
         self.assertTrue(second.get_active())
@@ -808,6 +826,7 @@ class LinuxDesktop(unittest.TestCase):
         settle(lambda: app.layers and app.panel.get_mapped())
         self.assertFalse(app.advanced.get_expanded())
         self.assertEqual(app.finish.get_active_id(), "original")
+        self.assertTrue(app.hint.get_visible())
         original = app.surface
         app.advanced.set_expanded(True)
         scroll = app.panel.get_child().get_children()[0]
@@ -815,6 +834,8 @@ class LinuxDesktop(unittest.TestCase):
         settle(lambda: app.knobs[-1].get_mapped() and
                adjustment.get_value() + adjustment.get_page_size() >= adjustment.get_upper())
         app.finish.set_active_id("fine")
+        self.assertIn(app.papers["ClassicMatte"].title, app.notice.get_text())
+        self.assertFalse(app.hint.get_visible())
         app.appearance.set_active_id("dark")
         settle(lambda: app.preview_id is None)
         self.assertNotEqual(bytes(app.surface.get_data()), bytes(original.get_data()))
@@ -828,6 +849,17 @@ class LinuxDesktop(unittest.TestCase):
         self.assertTrue(app.panel.emit("key-press-event", event))
         self.assertIsNone(app.preview_id)
         self.assertEqual(app.finish.get_active_id(), "original")
+        for button in app.papers.values():
+            button.clicked()
+            app.finish.set_active_id("fiber")
+        for button in app.papers.values():
+            self.assertIn(button.title, app.notice.get_text())
+        self.assertTrue(app.panel.emit("key-press-event", event))
+        self.assertFalse(app.drafts)
+        self.assertFalse(app.confirm.is_sensitive())
+        self.assertEqual(app.settings["texture"], "Mulberry")
+        self.assertEqual(json.loads(path.read_text()), dict(initial, texture="Mulberry"))
+        app.papers["ClassicMatte"].clicked()
         app.finish.set_active_id("adaptive")
         app.appearance.set_active_id("light")
         settle(lambda: app.preview_id is None)
@@ -855,6 +887,21 @@ class LinuxDesktop(unittest.TestCase):
         app.finish.set_active_id("coarse")
         app.papers["ClassicMatte"].clicked()
         self.assertEqual([k.get_value() for k in app.knobs], custom)
+        for texture in ("ClassicMatte", "RicePaper"):
+            self.assertIn(app.papers[texture].title, app.notice.get_text())
+        self.assertIn("2", app.notice.get_text())
+        self.assertIn("取消" if module["ZH"] else "cancel", app.notice.get_text())
+        for knob, value in zip(app.knobs, custom):
+            self.assertEqual(knob.get_parent().get_children()[-1].get_text(), f"{value}%")
+        for position in (0, adjustment.get_upper()):
+            adjustment.set_value(position)
+            for button in (app.reset, app.cancel, app.confirm):
+                self.assertTrue(button.get_mapped())
+                x, y = button.translate_coordinates(app.panel, 0, 0)
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, scroll.get_allocated_height())
+                self.assertLessEqual(x + button.get_allocated_width(), app.panel.get_allocated_width())
+                self.assertLessEqual(y + button.get_allocated_height(), app.panel.get_allocated_height())
         app.confirm.clicked()
         self.assertTrue(app.notice.get_visible())
         self.assertFalse(app.confirm.is_sensitive())
@@ -888,6 +935,8 @@ class LinuxDesktop(unittest.TestCase):
                 self.assertEqual(app.scale_percent, 100)
                 self.assertTrue(app.retry.get_visible())
                 self.assertTrue(app.notice.get_visible())
+                self.assertIn(app.papers["ClassicMatte"].title, app.notice.get_text())
+                self.assertIn("重试" if module["ZH"] else "Retry", app.notice.get_text())
         finally:
             path.chmod(0o600)
         (app.retry if app.pending else app.confirm).clicked()
@@ -936,7 +985,14 @@ class LinuxDesktop(unittest.TestCase):
 
             initial = pixels()
             self.assertEqual(initial[:2048], initial[2048:4096])
+            percent = app.slider.get_parent().get_children()[-1]
+            self.assertEqual(percent.get_text(), "67%")
+            self.assertTrue(percent.get_style_context().has_class("monospace"))
+            self.assertEqual(percent.get_xalign(), 1)
+            percent_width = percent.get_preferred_width()
             app.slider.set_value(0)
+            self.assertEqual(percent.get_text(), "0%")
+            self.assertEqual(percent.get_preferred_width(), percent_width)
             self.assertFalse(layer.get_visible())
             self.assertEqual(sum(pixels()[3::4]), 0)
             self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 0)
@@ -944,6 +1000,8 @@ class LinuxDesktop(unittest.TestCase):
             self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 15)
             self.assertLess(sum(pixels()[3::4]), sum(initial[3::4]))
             app.slider.set_value(100)
+            self.assertEqual(percent.get_text(), "100%")
+            self.assertEqual(percent.get_preferred_width(), percent_width)
             self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 30)
             self.assertGreater(sum(pixels()[3::4]), sum(initial[3::4]))
             self.check_pause(app)
