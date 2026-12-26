@@ -112,6 +112,7 @@ export function initPopup(root = document, api = chrome) {
 
   let uiSeq = 0;
   let pointerDragging = false;
+  let dragCancelled = false;
   let dragStartValue = DEFAULT_INTENSITY;
   let dragStartActive = false;
   let dragPreviewed = false;
@@ -135,22 +136,23 @@ export function initPopup(root = document, api = chrome) {
     previewPort.disconnect();
     previewPort = null;
   }
+  function beginPreview(kind) {
+    if (previewPort?.name.startsWith(kind + '/')) return;
+    endPreview();
+    const port = api.runtime.connect({name:kind + '/' + state.tabId + '/' + state.texture});
+    previewPort = port;
+    port.onDisconnect.addListener(() => {
+      if (previewPort !== port) return;
+      previewPort = null;
+      // The popup outlived its worker. Withdraw the draft through the new worker.
+      if (kind === 'finish') editor.dismiss();
+      else cancelDrag(true);
+    });
+  }
   async function updateFinish(type, finish) {
     const seq = ++uiSeq;
-    if (type === 'preview-finish') {
-      if (!previewPort) {
-        const port = api.runtime.connect({name:'finish/' + state.tabId + '/' + state.texture});
-        previewPort = port;
-        port.onDisconnect.addListener(() => {
-          if (previewPort !== port) return;
-          previewPort = null;
-          // The popup outlived its worker. Withdraw the draft through the new worker.
-          editor.dismiss();
-        });
-      }
-    } else {
-      endPreview();
-    }
+    if (type === 'preview-finish') beginPreview('finish');
+    else endPreview();
     if (type === 'save-finish') render();
     const response = await send({type, texture:state.texture, finish});
     if (seq !== uiSeq) return false;
@@ -171,9 +173,6 @@ export function initPopup(root = document, api = chrome) {
   });
   container?.querySelector('details').addEventListener('toggle', event => {
     if (event.target.open) requestAnimationFrame(() => toggleBtn.scrollIntoView({block:'nearest'}));
-  });
-  root.defaultView?.addEventListener('pagehide', () => {
-    if (pointerDragging && dragPreviewed) void send({type:'cancel-preview'});
   });
 
   function render() {
@@ -295,7 +294,8 @@ export function initPopup(root = document, api = chrome) {
   }
 
   async function previewIntensity(intensity) {
-    endPreview();
+    if (pointerDragging) beginPreview('intensity');
+    else endPreview();
     editor?.discard();
     const seq = ++uiSeq;
     state.intensity = intensity;
@@ -338,13 +338,16 @@ export function initPopup(root = document, api = chrome) {
 
   slider.addEventListener('pointerdown', () => {
     if (!state.ready || !state.supported) return;
+    dragCancelled = false;
     pointerDragging = true;
     dragStartValue = state.intensity;
     dragStartActive = state.active;
     dragPreviewed = false;
   });
 
+  slider.addEventListener('keydown', () => { dragCancelled = false; });
   slider.addEventListener('input', () => {
+    if (dragCancelled) return render();
     if (!state.ready || !state.supported) return;
     const value = sliderIntensity(slider);
     if (!isValidIntensity(value)) return;
@@ -353,9 +356,8 @@ export function initPopup(root = document, api = chrome) {
   });
 
   slider.addEventListener('change', () => {
-    if (!state.ready || !state.supported) return;
-    pointerDragging = false;
-    dragPreviewed = false;
+    // Chrome can dispatch change on popup teardown without a pointerup.
+    if (!state.ready || !state.supported || pointerDragging || dragCancelled) return;
     const value = sliderIntensity(slider);
     if (!isValidIntensity(value)) return;
     void commitApply(state.texture, value, ['intensity']);
@@ -380,23 +382,31 @@ export function initPopup(root = document, api = chrome) {
     });
   });
 
-  async function cancelPreview() {
+  async function cancelPreview(reconnect = false) {
+    endPreview();
     const seq = ++uiSeq;
     state.active = dragStartActive;
     state.intensity = dragStartValue;
     render();
-    const response = await send({type: 'cancel-preview'});
+    const response = await send({type: 'cancel-preview', reconnect});
     if (seq !== uiSeq || response?.cancelled) return;
     applyServerState(response ?? {});
     if (!response?.ok) applyErrorNotice(response ?? {});
     render();
   }
 
-  slider.addEventListener('pointercancel', () => {
+  function cancelDrag(reconnect = false) {
     if (!pointerDragging) return;
     pointerDragging = false;
-    if (dragPreviewed) void cancelPreview();
+    dragCancelled = true;
+    if (dragPreviewed) void cancelPreview(reconnect);
     dragPreviewed = false;
+  }
+  slider.addEventListener('pointercancel', () => cancelDrag());
+  root.defaultView?.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !pointerDragging || !dragPreviewed) return;
+    event.preventDefault();
+    cancelDrag();
   });
 
   toggleBtn.addEventListener('click', () => {

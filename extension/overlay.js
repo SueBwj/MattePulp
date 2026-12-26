@@ -10,7 +10,13 @@ export function inspectOverlay() {
   };
 }
 
-export function setOverlayIntensity(expectedTextureId, intensity, tone = 'Original', finish) {
+// Chrome serializes each injected function separately. Keep the last order
+// outside the controller so closing a layer also fences delayed injections.
+export function setOverlayIntensity(expectedTextureId, intensity, tone = 'Original', order, finish) {
+  if (order !== undefined) {
+    if (order < globalThis.__mattepulp_order__) return {status: 'cancelled'};
+    globalThis.__mattepulp_order__ = order;
+  }
   if (typeof intensity !== 'number' || !Number.isInteger(intensity * 10) || intensity < 0 || intensity > 30) {
     throw new RangeError('Invalid paper intensity');
   }
@@ -31,7 +37,11 @@ export function setOverlayIntensity(expectedTextureId, intensity, tone = 'Origin
   return {status: 'shown', textureId: controller.textureId, intensity: controller.intensity};
 }
 
-export async function applyOverlay(textureId, texturePng, intensity, tone = 'Original', finish) {
+export async function applyOverlay(textureId, texturePng, intensity, tone = 'Original', order, finish) {
+  if (order !== undefined) {
+    if (order < globalThis.__mattepulp_order__) return {status: 'cancelled'};
+    globalThis.__mattepulp_order__ = order;
+  }
   if (typeof textureId !== 'string' || !textureId) {
     throw new TypeError('Invalid paper texture');
   }
@@ -225,7 +235,11 @@ export async function applyOverlay(textureId, texturePng, intensity, tone = 'Ori
   }
 }
 
-export function closeOverlay() {
+export function closeOverlay(order) {
+  if (order !== undefined) {
+    if (order < globalThis.__mattepulp_order__) return {status: 'cancelled'};
+    globalThis.__mattepulp_order__ = order;
+  }
   const controller = globalThis.__mattepulp_overlay_controller__;
   controller?.remove();
   return {status: 'closed'};
