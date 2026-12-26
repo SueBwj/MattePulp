@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
 """MattePulp on composited X11 or Wayland with the layer-shell protocol."""
+from contextlib import contextmanager
+import ctypes
+from dataclasses import dataclass, replace
+from functools import lru_cache
+import errno
+import fcntl
+import hashlib
 import json
 import locale
 import math
 import os
 from pathlib import Path
+import signal
+import stat
 import sys
 import tempfile
+import time
 
 import cairo
 import gi
@@ -15,13 +25,26 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("PangoCairo", "1.0")
 gi.require_foreign("cairo")
-from gi.repository import Gdk, Gio, Gtk, Pango, PangoCairo
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo
 
 ROOT = Path(__file__).resolve().parent
 TILES = ROOT / "Textures"
 PAPERS = {entry["id"]: entry["name"] for entry in json.loads((TILES / "catalog.json").read_text())}
 TONES = {"Original": "Original 原色", "LightWarm": "Light Warm 浅暖", "WarmPaper": "Warm Paper 暖纸"}
+PRESETS = {
+    "original": ("Original 原版", (100, 100, 100, 0, 0, 0)),
+    "adaptive": ("Adaptive 明暗适配", (100, 110, 85, 0, 80, 0)),
+    "fine": ("Fine, low noise 细腻低噪", (85, 80, 80, 0, 18, 78)),
+    "coarse": ("Coarse grain 粗颗粒", (175, 150, 100, 0, 0, 0)),
+    "fiber": ("Natural fibers 自然长纤", (130, 125, 92, 65, 10, 0)),
+    "custom": ("Custom 自定义", None),
+}
+APPEARANCE = {"auto": "Follow GTK 跟随界面", "light": "Light 浅底", "dark": "Dark 深底"}
+KNOBS = (("Scale 纹理尺度", 50, 250), ("Grain contrast 颗粒反差", 0, 200),
+         ("Paper opacity 纸底浓度", 0, 100), ("Fiber density 纤维密度", 0, 100),
+         ("Adaptation 明暗适配", 0, 100), ("Softening 颗粒柔化", 0, 100))
 BASE_INTENSITY = 30
+DEFAULTS = dict(texture=next(iter(PAPERS)), tone=next(iter(TONES)), intensity=20, enabled=True)
 ZH = (locale.getlocale()[0] or "").startswith("zh")
 
 
@@ -29,41 +52,245 @@ def label(name):
     return name.rsplit(" ", 1)[int(ZH)]
 
 
-def load(path):
+def read_document(path):
     try:
-        data = json.loads(path.read_text())
+        return path.read_bytes()
     except FileNotFoundError:
-        data = {}
+        return None
+
+
+def decode(document):
+    data = {} if document is None else json.loads(document)
     if not isinstance(data, dict):
         raise ValueError("Invalid settings document")
+    # Older versions may omit fields. Only flag values actually present on disk.
+    data = {**DEFAULTS, **data}
+    repaired = []
     for key, choices in (("texture", PAPERS), ("tone", TONES)):
-        if not isinstance(data.get(key), str) or data[key] not in choices:
-            data[key] = next(iter(choices))
-    opacity = data.get("intensity")
+        if not isinstance(data[key], str) or data[key] not in choices:
+            repaired.append(key)
+    opacity = data["intensity"]
     if (type(opacity) not in (int, float) or not 0 <= opacity <= BASE_INTENSITY
             or round(opacity, 1) != opacity):
-        data["intensity"] = 20
-    if not isinstance(data.get("enabled"), bool):
-        data["enabled"] = True
+        repaired.append("intensity")
+    if not isinstance(data["enabled"], bool):
+        repaired.append("enabled")
+    for key in repaired:
+        data[key] = DEFAULTS[key]
+    return data, repaired
+
+
+def write_backup(path, original):
+    # Reuse the same independent copy across retries and restarts. Only publish
+    # a complete backup, and never overwrite an existing directory entry.
+    backup = path.with_name(f"{path.name}.{hashlib.sha256(original).hexdigest()}.bak")
+    if backup.exists():
+        if backup.is_symlink() or backup.samefile(path) or backup.read_bytes() != original:
+            raise FileExistsError(backup)
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent) as temp:
+        temp.write(original)
+        temp.flush()
+        os.fsync(temp.fileno())
+        os.link(temp.name, backup)
+
+
+CHANGED = "设置已更改，请重新打开。" if ZH else "Settings changed on disk. Reopen the app."
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+RENAME_EXCHANGE = 2
+rename_api = ctypes.CDLL(None, use_errno=True)
+if not hasattr(rename_api, "renameat2"):
+    try:
+        rename_api = ctypes.CDLL(str(ROOT / "libmatte_rename.so"), use_errno=True)
+    except OSError:
+        pass  # Keep the panel readable even if the compatibility library is missing.
+
+
+def renameat2(source, target, flags):
+    # Never fall back to a destructive rename on unsupported libc/kernel/filesystems.
+    if not hasattr(rename_api, "renameat2"):
+        raise OSError(errno.ENOSYS, "缺少 renameat2，请在本机重新构建。" if ZH else
+                      "Missing renameat2 support. Rebuild on this system.")
+    if rename_api.renameat2(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(target), flags):
+        code = ctypes.get_errno()
+        if code in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+            raise OSError(code, "安全保存需要内核和配置文件系统支持 renameat2。" if ZH else
+                          "Safe saving requires renameat2 support in the kernel and settings filesystem.")
+        if code == errno.EEXIST and flags == RENAME_NOREPLACE:
+            raise ValueError(CHANGED)
+        raise OSError(code, os.strerror(code), target)
+
+
+@contextmanager
+def read_lease(path):
+    # A Linux read lease excludes even uncooperative open writers. Keep the
+    # lease through unlink, and poll for breaks instead of taking SIGIO.
+    previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise ValueError(CHANGED)
+            try:
+                fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            except BlockingIOError as error:
+                raise ValueError("请关闭以可写方式打开设置文件的编辑器后重试。" if ZH else
+                                 "Close any editor writing to the settings file and retry.") from error
+            except (AttributeError, OSError) as error:
+                raise ValueError("安全保存需要支持文件租约 (F_SETLEASE)。" if ZH else
+                                 "Safe saving requires file leases (F_SETLEASE).") from error
+            yield file
+    finally:
+        signal.signal(signal.SIGIO, previous)
+
+
+def remove_verified(staged, expected, candidate=None):
+    # Only the exchanged entry tells us which inode we actually displaced.
+    with read_lease(staged) as file:
+        identity = os.fstat(file.fileno())
+        if candidate is not None and not os.path.samestat(identity, candidate):
+            raise ValueError(CHANGED)
+        if (file.read() != expected or not os.path.samestat(identity, staged.lstat())
+                or fcntl.fcntl(file, fcntl.F_GETLEASE) != fcntl.F_RDLCK):
+            raise ValueError(CHANGED)
+        staged.unlink()
+
+
+def verify_exchange(path, staged, original, candidate, document):
+    try:
+        remove_verified(staged, original)
+    except (OSError, ValueError):
+        # Restore the displaced file only while our candidate is still live.
+        # A third writer can also open or replace it during this exchange.
+        if os.path.samestat(path.lstat(), candidate) and path.read_bytes() == document:
+            renameat2(staged, path, RENAME_EXCHANGE)
+            remove_verified(staged, document, candidate)
+        raise
+
+
+def save(path, values, original, damaged):
+    document = json.dumps(values, indent=2, allow_nan=False).encode()
+
+    if read_document(path) != original:
+        raise ValueError(CHANGED)
+    if original is not None and not os.access(path, os.W_OK):
+        raise PermissionError("设置文件只读。" if ZH else "Settings are read-only.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".",
+                                     suffix=".conflict", delete=False) as temp:
+        staged = Path(temp.name)
+        candidate = os.fstat(temp.fileno())
+        try:
+            temp.write(document)
+            temp.flush()
+            if damaged:
+                write_backup(path, original)
+            if original is not None:
+                # Fail before publishing on filesystems without lease support.
+                # Release before exchange: the actual displaced inode may differ.
+                with read_lease(path) as current:
+                    if current.read() != original:
+                        raise ValueError(CHANGED)
+            renameat2(staged, path, RENAME_NOREPLACE if original is None else RENAME_EXCHANGE)
+        except (OSError, ValueError):
+            if staged.exists() and os.path.samestat(staged.lstat(), candidate):
+                staged.unlink()
+            raise
+
+    # Close our writable descriptor before checking a rolled-back candidate.
+    if original is not None:
+        verify_exchange(path, staged, original, candidate, document)
+    return document
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+@dataclass(frozen=True)
+class Finish:
+    preset: str = "original"
+    appearance: str = "auto"
+    custom: tuple = None
+
+    @classmethod
+    def read(cls, data):
+        entry = mapping(mapping(data.get("paperFinishes")).get(data["texture"]))
+        custom = entry.get("custom")
+        if (isinstance(custom, list) and len(custom) == len(KNOBS)
+                and all(type(v) in (int, float) and low <= v <= high and int(v) == v
+                        for v, (_, low, high) in zip(custom, KNOBS))):
+            custom = tuple(map(int, custom))
+        else:
+            custom = None
+        preset = entry.get("preset")
+        if not isinstance(preset, str) or preset not in PRESETS or (preset == "custom" and not custom):
+            preset = "original"
+        mode = entry.get("appearance")
+        return cls(preset, mode if isinstance(mode, str) and mode in APPEARANCE else "auto", custom)
+
+    @property
+    def controls(self):
+        return PRESETS[self.preset][1] or self.custom
+
+    def store(self, papers, texture):
+        entry = dict(mapping(papers.get(texture)), preset=self.preset, appearance=self.appearance)
+        # Only confirming Custom may replace the user's last saved sliders.
+        if self.preset == "custom":
+            entry["custom"] = list(self.custom)
+        papers[texture] = entry
+
+
+@lru_cache(maxsize=1)
+def renderer():
+    apply = ctypes.CDLL(str(ROOT / "libsue_paper.so")).matte_apply_finish
+    byte_ptr = ctypes.POINTER(ctypes.c_uint8)
+    apply.argtypes = (byte_ptr, ctypes.c_size_t, ctypes.c_uint8, byte_ptr, ctypes.c_bool)
+    apply.restype = ctypes.c_bool
+    return apply
+
+
+@lru_cache(maxsize=8)
+def source(texture, tone):
+    data = (TILES / f"{texture}-{tone}.bgra").read_bytes()
+    if len(data) != 512 * 512 * 4 or sys.byteorder != "little":
+        raise ValueError("Expected a little-endian 512 px BGRA tile")
     return data
 
 
-def save(path, values):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-        try:
-            temp.write(json.dumps(values, indent=2).encode())
-            temp.close()
-            os.replace(temp.name, path)
-        finally:
-            Path(temp.name).unlink(missing_ok=True)
-
-
-def tile(values):
-    data = bytearray((TILES / f"{values['texture']}-{values['tone']}.bgra").read_bytes())
-    if len(data) != 512 * 512 * 4 or sys.byteorder != "little":
-        raise ValueError("Expected a little-endian 512 px BGRA tile")
+@lru_cache(maxsize=8)
+def render(texture, tone, effects, dark):
+    original = effects == PRESETS["original"][1][1:]
+    data = bytearray(source(texture, tone if original else "Original"))
+    if not original:
+        pixels = (ctypes.c_uint8 * len(data)).from_buffer(data)
+        knobs = (ctypes.c_uint8 * 6)(100, *effects)
+        if not renderer()(pixels, len(data), list(TONES).index(tone), knobs, dark):
+            raise ValueError("Invalid paper finish")
     return cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32, 512, 512)
+
+
+def tile(values, finish=Finish(), system_dark=False):
+    knobs = finish.controls
+    dark = system_dark if finish.appearance == "auto" else finish.appearance == "dark"
+    return render(values["texture"], values["tone"], knobs[1:], dark and knobs[4] > 0)
+
+
+@lru_cache(maxsize=1)
+def scaled_tile(surface, percent):
+    if percent == 100:
+        return surface
+    # Cairo quantizes a repeating pattern's inverse transform. Resample one
+    # period only, so even 150% (inverse 2/3) repeats at an exact pixel edge.
+    size = round(512 * percent / 100)
+    scaled = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    context = cairo.Context(scaled)
+    context.scale(size / 512, size / 512)
+    context.set_source_surface(surface)
+    context.get_source().set_extend(cairo.EXTEND_REPEAT)
+    context.get_source().set_filter(cairo.FILTER_BILINEAR)
+    context.paint()
+    return scaled
 
 
 def swatch(texture):
@@ -212,10 +439,30 @@ class Paper(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="io.github.SueBwj.MattePulp", flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.path = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "MattePulp/settings.json"
-        self.settings = load(self.path)
-        self.surface = tile(self.settings)
+        self.syncing = False
+        self.pending = None
+        self.drafts = {}
+        self.preview_id = None
+        self.dark = False
+        self.read_settings()
         self.layers = []
         self.panel = None
+        self.timer = None
+
+    def read_settings(self):
+        self.unreadable = self.damaged = False
+        self.repaired = []
+        try:
+            self.original = read_document(self.path)
+            self.settings, self.repaired = decode(self.original)
+            self.damaged = bool(self.repaired)
+        except OSError:
+            self.unreadable = True
+            self.settings = DEFAULTS.copy()
+        except (ValueError, RecursionError):
+            self.damaged = True
+            self.settings = DEFAULTS.copy()
+        self.update_tile()
 
     def do_activate(self):
         if self.panel:
@@ -223,16 +470,51 @@ class Paper(Gtk.Application):
             return
         self.panel = Gtk.ApplicationWindow(application=self, title="MattePulp")
         self.panel.set_icon_from_file(str(ROOT / "app-icon.png"))
-        self.panel.connect("destroy", lambda *_: self.clear_layers())
+        self.panel.connect("destroy", self.close_panel)
         # Request both columns by default, but allow scrolling when the
         # monitor is narrower than the labels at the user's text scale.
         scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True)
-        self.panel.add(scroll)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.panel.add(root)
+        scroll.set_vexpand(True)
+        root.add(scroll)
+        self.panel.connect("key-press-event", self.key_press)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=16)
         scroll.add(box)
         self.enabled = Gtk.CheckButton(label="启用屏幕纸纹" if ZH else "Enable paper overlay")
-        self.enabled.set_active(self.settings["enabled"])
         box.add(self.enabled)
+        self.pause_controls = Gtk.Stack()
+        self.durations = Gtk.Box(spacing=8, homogeneous=True)
+        for minutes in (5, 15):
+            title = f"暂停 {minutes} 分钟" if ZH else f"Pause {minutes} minutes"
+            button = Gtk.Button(label=title)
+            button.get_child().set_line_wrap(True)
+            button.get_child().set_justify(Gtk.Justification.CENTER)
+            button.connect("clicked", self.pause, minutes * 60)
+            self.durations.add(button)
+        self.resume = Gtk.Button()
+        self.resume.connect("clicked", self.end_pause)
+        self.pause_controls.add_named(self.durations, "durations")
+        self.pause_controls.add_named(self.resume, "resume")
+        box.add(self.pause_controls)
+        root.add(Gtk.Separator(margin_bottom=10))
+        self.notice = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=36, xalign=0)
+        self.notice.set_selectable(True)
+        # Long recovery paths must not push the retry button off screen.
+        self.notice_scroll = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=180,
+                                                hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.notice_scroll.add(self.notice)
+        self.notice_scroll.get_child().show_all()
+        self.panel.connect("focus-in-event", self.refresh_notice)
+        self.retry = Gtk.Button(label=label("Retry 重试"))
+        self.retry.connect("clicked", self.retry_settings)
+        self.unsupported = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=36, xalign=0)
+        for widget in (self.notice_scroll, self.retry, self.unsupported):
+            widget.set_no_show_all(True)
+            widget.set_margin_start(16)
+            widget.set_margin_end(16)
+            widget.set_margin_bottom(8)
+            root.add(widget)
         self.enabled.connect("toggled", self.changed)
         box.add(Gtk.Label(label=label("Texture 纸纹"), xalign=0))
         self.grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True,
@@ -244,73 +526,351 @@ class Paper(Gtk.Application):
             button.set_hexpand(True)
             self.grid.attach(button, index % 2, index // 2, 1, 1)
             self.papers[texture] = button
-        self.papers[self.settings["texture"]].set_active(True)
         for button in self.papers.values():
             button.connect("toggled", self.changed)
-        row = Gtk.Box(spacing=14)
-        row.add(Gtk.Label(label=label("Tone 色调")))
-        self.tone = Gtk.ComboBoxText(hexpand=True)
-        for item, name in TONES.items():
-            self.tone.append(item, label(name))
-        self.tone.set_active_id(self.settings["tone"])
-        self.tone.connect("changed", self.changed)
-        row.add(self.tone)
-        box.add(row)
-        box.add(Gtk.Label(label=label("Intensity 强度"), xalign=0))
-        self.slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-        self.slider.set_digits(0)
-        self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
-        self.slider.connect("format-value", lambda _, v: f"{round(v)}%")
-        self.slider.connect("value-changed", self.changed)
-        box.add(self.slider)
-        self.notice = Gtk.Label(wrap=True, max_width_chars=36)
-        self.notice.set_no_show_all(True)
-        box.add(self.notice)
+        self.columns = 2
+        scroll.connect("size-allocate", self.fit_papers)
+        self.tone = self.combo(box, "Tone 色调", TONES, self.changed)
+        self.slider = self.scale(box, "Intensity 强度", 0, 100, self.changed)
+        box.add(Gtk.Separator())
+        self.finish = self.combo(box, "Finish 质感", {k: v[0] for k, v in PRESETS.items()},
+                                 self.edit_finish)
+        self.advanced = Gtk.Expander(label=label("Advanced 高级调节"))
+        details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8)
+        self.advanced.add(details)
+        box.add(self.advanced)
+        self.appearance = self.combo(details, "Background 底色", APPEARANCE, self.edit_finish)
+        labels = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        self.knobs = [self.scale(details, *knob, self.edit_finish, labels) for knob in KNOBS]
+        # Reveal the sliders on expansion, without pinning the scroll position
+        # while the user edits them or scrolls back up to choose another paper.
+        self.reveal_pending = False
+        self.advanced.connect("notify::expanded", self.expansion_changed)
+        scroll.get_vadjustment().connect("changed", self.reveal_details)
+        self.actions = Gtk.Box(spacing=8, margin_start=16, margin_end=16, margin_bottom=12)
+        self.reset = Gtk.Button(label=label("Restore original 恢复原版"))
+        self.reset.connect("clicked", self.edit_finish)
+        self.cancel = Gtk.Button(label=label("Cancel 取消"))
+        self.cancel.connect("clicked", self.cancel_edits)
+        self.confirm = Gtk.Button(label=label("Save finishes 保存质感"))
+        self.confirm.get_style_context().add_class("suggested-action")
+        self.confirm.connect("clicked", self.save_finishes)
+        for button in (self.reset, self.cancel, self.confirm):
+            button.get_child().set_line_wrap(True)
+            button.get_child().set_justify(Gtk.Justification.CENTER)
+        self.actions.add(self.reset)
+        self.actions.pack_end(self.confirm, False, False, 0)
+        self.actions.pack_end(self.cancel, False, False, 0)
+        root.add(self.actions)
+        self.panel.connect("style-updated", self.theme_changed)
+        self.sync_controls()
+        self.settings_notice()
         self.panel.show_all()
         screen = self.panel.get_screen()
-        screen.connect("monitors-changed", self.rebuild)
-        screen.connect("composited-changed", self.rebuild)
+        self.screen_handlers = [screen.connect(signal, self.rebuild)
+                                for signal in ("monitors-changed", "composited-changed")]
         self.rebuild(screen)
+
+    def fit_papers(self, scroll, allocation):
+        width = max(button.get_preferred_width()[0] for button in self.papers.values())
+        box = self.grid.get_parent()
+        available = allocation.width - box.get_margin_start() - box.get_margin_end()
+        columns = 2 if available >= 2 * width + self.grid.get_column_spacing() else 1
+        if columns != self.columns:
+            self.columns = columns
+            for index, button in enumerate(self.papers.values()):
+                self.grid.child_set_property(button, "left-attach", index % columns)
+                self.grid.child_set_property(button, "top-attach", index // columns)
+
+    @staticmethod
+    def combo(box, title, items, callback):
+        row = Gtk.Box(spacing=14)
+        row.add(Gtk.Label(label=label(title)))
+        combo = Gtk.ComboBoxText(hexpand=True)
+        combo.get_accessible().set_name(label(title))
+        for item, name in items.items():
+            combo.append(item, label(name))
+        combo.connect("changed", callback)
+        row.add(combo)
+        box.add(row)
+        return combo
+
+    @staticmethod
+    def scale(box, title, low, high, callback, group=None):
+        row = Gtk.Box(spacing=8)
+        caption = Gtk.Label(label=label(title), xalign=0)
+        if group:
+            group.add_widget(caption)
+        row.add(caption)
+        slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
+        slider.get_accessible().set_name(label(title))
+        slider.set_size_request(180, -1)
+        slider.set_hexpand(True)
+        slider.set_digits(0)
+        slider.set_value_pos(Gtk.PositionType.RIGHT)
+        slider.connect("format-value", lambda _, v: f"{round(v)}%")
+        slider.connect("value-changed", callback)
+        row.add(slider)
+        box.add(row)
+        return slider
+
+    def expansion_changed(self, expander, _):
+        self.reveal_pending = expander.get_expanded()
+
+    def reveal_details(self, adjustment):
+        if self.reveal_pending:
+            self.reveal_pending = False
+            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+
+    def theme_changed(self, panel):
+        found, bg = panel.get_style_context().lookup_color("theme_bg_color")
+        dark = (bg.red + bg.green + bg.blue < 1.5 if found else
+                panel.get_settings().props.gtk_application_prefer_dark_theme)
+        if self.dark != dark:
+            self.dark = dark
+            if self.current().appearance == "auto" and self.current().controls[4]:
+                self.queue_preview()
+
+    def current(self):
+        return self.drafts.get(self.settings["texture"]) or Finish.read(self.settings)
+
+    def edit_finish(self, widget):
+        if self.syncing or self.unreadable:
+            return
+        finish = self.current()
+        saved = Finish.read(self.settings)
+        if widget is self.reset:
+            finish = Finish(custom=saved.custom)
+        elif widget is self.finish:
+            preset = widget.get_active_id()
+            if preset == "custom" and not finish.custom:
+                finish = replace(finish, custom=finish.controls)
+            finish = replace(finish, preset=preset)
+        elif widget is self.appearance:
+            finish = replace(finish, appearance=widget.get_active_id())
+        else:
+            finish = replace(finish, preset="custom",
+                             custom=tuple(round(k.get_value()) for k in self.knobs))
+        texture = self.settings["texture"]
+        if finish == saved:
+            self.drafts.pop(texture, None)
+        else:
+            self.drafts[texture] = finish
+        self.pending = None
+        self.sync_controls()
+        self.settings_notice()
+        self.queue_preview()
+
+    def key_press(self, _, event):
+        if event.keyval == Gdk.KEY_Escape and (self.drafts or self.pending):
+            self.cancel_edits()
+            return True
+        return False
+
+    def cancel_edits(self, *_):
+        self.pending = None
+        self.drafts.clear()
+        self.update_tile()
+        self.sync_controls()
+        self.settings_notice()
+        self.refresh()
+
+    def save_finishes(self, _):
+        papers = dict(mapping(self.settings.get("paperFinishes")))
+        for texture, finish in self.drafts.items():
+            finish.store(papers, texture)
+        self.apply_settings(dict(self.settings, paperFinishes=papers), saving_finishes=True)
+
+    def queue_preview(self):
+        if self.preview_id is None:
+            self.preview_id = GLib.timeout_add(16, self.preview)
+
+    def stop_preview(self):
+        if self.preview_id is not None:
+            GLib.source_remove(self.preview_id)
+            self.preview_id = None
+
+    def preview(self):
+        self.preview_id = None
+        try:
+            self.update_tile()
+        except (OSError, ValueError, AttributeError) as error:
+            self.cancel_edits()
+            self.settings_notice(error)
+        else:
+            self.refresh()
+        return False
+
+    def update_tile(self):
+        self.stop_preview()
+        finish = self.current()
+        self.surface = tile(self.settings, finish, self.dark)
+        self.scale_percent = finish.controls[0]
+
+    def settings_notice(self, error=None, saved=False):
+        if self.unreadable:
+            text = "无法读取设置，请检查权限后重试。" if ZH else "Cannot read settings. Check permissions and retry."
+        elif error:
+            text = f"保存失败。{error}" if ZH else f"Could not save. {error}"
+        elif self.repaired:
+            fields = ", ".join(self.repaired)
+            text = (f"设置项 {fields} 无效，暂用默认值。首次保存时会备份原文件（.bak）。" if ZH else
+                    f"Using defaults for invalid fields ({fields}). The first save backs up the original (.bak).")
+        elif self.damaged:
+            text = ("设置损坏，暂用默认值。首次保存时会备份原文件（.bak）。" if ZH else
+                    "Invalid settings. Using defaults. The first save backs up the original (.bak).")
+        elif self.drafts:
+            count = len(self.drafts)
+            text = f"{count} 款纸张的质感尚未保存" if ZH else f"Unsaved paper finishes ({count})"
+        elif saved:
+            text = "质感已保存" if ZH else "Paper finishes saved"
+        else:
+            text = ""
+        self.status_text = text
+        self.refresh_notice()
+        self.retry.set_visible(self.unreadable or self.pending is not None)
+
+    def refresh_notice(self, *_):
+        # Recovery files outlive a pending edit and even the process. Recheck
+        # when returning from the file manager, including after a manual move.
+        text = self.status_text
+        conflicts = sorted(self.path.parent.glob(self.path.name + ".*.conflict"))
+        if conflicts:
+            hint = "请检查保留的恢复文件：" if ZH else "Review retained recovery files:"
+            text = "\n".join(filter(None, [text, hint, *map(str, conflicts)]))
+        self.notice.set_text(text)
+        self.notice.set_visible(bool(text))
+        self.notice_scroll.set_visible(bool(text))
+
+    def sync_controls(self):
+        self.syncing = True
+        try:
+            finish = self.current()
+            self.finish.set_active_id(finish.preset)
+            self.appearance.set_active_id(finish.appearance)
+            for knob, value in zip(self.knobs, finish.controls):
+                knob.set_value(value)
+            self.cancel.set_sensitive(bool(self.drafts or self.pending))
+            self.confirm.set_sensitive(bool(self.drafts))
+            self.enabled.set_active(self.settings["enabled"])
+            self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
+            self.tone.set_active_id(self.settings["tone"])
+            self.papers[self.settings["texture"]].set_active(True)
+        finally:
+            self.syncing = False
+
+    def retry_settings(self, _):
+        if self.unreadable:
+            self.read_settings()
+            self.sync_controls()
+            self.settings_notice()
+            self.rebuild(self.panel.get_screen())
+        elif self.pending is not None:
+            self.apply_settings(*self.pending)
 
     def changed(self, widget):
         if isinstance(widget, PaperButton) and not widget.get_active():
             widget.stop()
             return
+        if self.syncing or self.unreadable:
+            return
         texture = widget.texture if isinstance(widget, PaperButton) else self.settings["texture"]
         candidate = dict(self.settings, texture=texture, tone=self.tone.get_active_id(),
                          enabled=self.enabled.get_active())
         if widget is self.slider:
-            candidate["intensity"] = round(self.slider.get_value()) * BASE_INTENSITY / 100
+            # GTK can emit value-changed again after rollback. A displayed
+            # 67% must not turn an existing 20 into 20.1 or replace the retry.
+            strength = round(self.slider.get_value())
+            if strength == round(self.settings["intensity"] * 100 / BASE_INTENSITY):
+                return
+            candidate["intensity"] = strength * BASE_INTENSITY / 100
         if candidate == self.settings:
             return
+        self.apply_settings(candidate)
+
+    def apply_settings(self, candidate, saving_finishes=False):
+        texture = candidate["texture"]
         paper_changed = texture != self.settings["texture"]
+        finish = Finish.read(candidate) if saving_finishes else self.drafts.get(texture) or Finish.read(candidate)
         try:
-            surface = self.surface
-            if paper_changed or candidate["tone"] != self.settings["tone"]:
-                surface = tile(candidate)
-            save(self.path, candidate)
-        except (OSError, ValueError) as error:
-            self.notice.set_text(str(error))
-            self.notice.show()
-            # Do not round a saved opacity back through the whole-percent slider.
-            self.enabled.set_active(self.settings["enabled"])
-            self.slider.handler_block_by_func(self.changed)
-            try:
-                self.slider.set_value(round(self.settings["intensity"] * 100 / BASE_INTENSITY))
-            finally:
-                self.slider.handler_unblock_by_func(self.changed)
-            self.tone.set_active_id(self.settings["tone"])
-            self.papers[self.settings["texture"]].set_active(True)
+            surface = tile(candidate, finish, self.dark)
+            self.original = save(self.path, candidate, self.original, self.damaged)
+        except (OSError, ValueError, RecursionError, AttributeError) as error:
+            self.pending = candidate, saving_finishes
+            if saving_finishes:
+                self.drafts.clear()
+                self.update_tile()
+            self.settings_notice(error)
+            self.sync_controls()
+            self.refresh()
             return
-        self.notice.hide()
+        self.stop_preview()
+        self.pending = None
+        self.damaged = False
+        self.repaired = []
+        if saving_finishes:
+            self.drafts.clear()
         self.settings, self.surface = candidate, surface
+        self.scale_percent = finish.controls[0]
+        self.settings_notice(saved=saving_finishes)
+        self.sync_controls()
         self.refresh()
         if paper_changed:
             self.papers[texture].animate()
 
+    def close_panel(self, panel):
+        self.stop_preview()
+        self.drafts.clear()
+        self.pending = None
+        for handler in self.screen_handlers:
+            panel.get_screen().disconnect(handler)
+        self.cancel_timer()
+        self.clear_layers()
+        self.panel = None
+
+    def cancel_timer(self):
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+
+    def pause(self, _, seconds):
+        self.cancel_timer()
+        # Count suspend time too, without depending on wall-clock changes.
+        self.deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + seconds
+        self.timer = GLib.timeout_add(1000, self.tick_pause)
+        self.refresh()
+
+    def end_pause(self, _):
+        self.cancel_timer()
+        self.refresh()
+
+    def remaining(self):
+        return max(0, math.ceil(self.deadline - time.clock_gettime(time.CLOCK_BOOTTIME)))
+
+    def tick_pause(self):
+        remaining = self.remaining()
+        if remaining <= 0:
+            self.timer = None
+            self.refresh()
+            return False
+        self.show_countdown(remaining)
+        return True
+
+    def show_countdown(self, remaining):
+        if self.settings["enabled"] and self.settings["intensity"]:
+            action = "立即恢复" if ZH else "Resume now"
+        else:
+            action = "结束暂停" if ZH else "End pause"
+        self.resume.set_label(f"{action} ({remaining // 60}:{remaining % 60:02d})")
+
     def refresh(self):
+        active = self.settings["enabled"] and self.settings["intensity"] > 0 and not self.unreadable
+        self.durations.set_sensitive(active)
+        self.pause_controls.set_visible_child(self.resume if self.timer is not None else self.durations)
+        if self.timer is not None:
+            self.show_countdown(self.remaining())
         for layer in self.layers:
-            layer.set_visible(self.settings["enabled"])
+            layer.set_visible(active and self.timer is None)
             layer.queue_draw()
 
     def clear_layers(self):
@@ -321,14 +881,15 @@ class Paper(Gtk.Application):
     def rebuild(self, screen):
         self.clear_layers()
         shell = backend(screen)
-        for widget in [self.enabled, self.slider, self.grid, self.tone]:
-            widget.set_sensitive(shell is not None)
+        for widget in [self.enabled, self.pause_controls, self.slider, self.grid, self.tone,
+                       self.finish, self.advanced, self.actions]:
+            widget.set_sensitive(shell is not None and not self.unreadable)
         if not shell:
-            self.notice.set_text("请开启 X11 合成或使用支持图层协议的 Wayland 桌面。" if ZH else
-                                 "Enable X11 compositing or use Wayland with GTK Layer Shell.")
-            self.notice.show()
+            self.unsupported.set_text("请开启 X11 合成或使用支持图层协议的 Wayland 桌面。" if ZH else
+                                      "Enable X11 compositing or use Wayland with GTK Layer Shell.")
+            self.unsupported.show()
             return
-        self.notice.hide()
+        self.unsupported.hide()
         display = screen.get_display()
         for index in range(display.get_n_monitors()):
             monitor = display.get_monitor(index)
@@ -371,7 +932,7 @@ class Paper(Gtk.Application):
         context.set_operator(cairo.OPERATOR_CLEAR)
         context.paint()
         context.set_operator(cairo.OPERATOR_OVER)
-        paper = cairo.SurfacePattern(self.surface)
+        paper = cairo.SurfacePattern(scaled_tile(self.surface, self.scale_percent))
         paper.set_extend(cairo.EXTEND_REPEAT)
         paper.set_filter(cairo.FILTER_NEAREST)
         scale = layer.get_scale_factor()

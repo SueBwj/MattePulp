@@ -52,7 +52,10 @@
 - **Windows：** 解压后运行程序（v0.1.0 为 `sue-paper.exe`，源码构建为 `matte-pulp.exe`），右键系统托盘图标即可调整纹理、色调、强度、打盹、应用排除与定时规则。配置文件位于 `%APPDATA%\Sue-Paper\settings.json`。
 - **macOS：** 打开 `.dmg` 并启动 **MattePulp**，点击菜单栏图标，在「纸纹设置」中即时调节纹理、色调和强度。配置文件位于 `~/Library/Application Support/Sue-Paper/settings.json`，显示范围细节见 [macOS 说明](macos/README.md#display-behavior)。
 
-- **Linux 源码版** 在配置窗口切换纸纹、强度或色调，改动立即生效。最小化窗口保留覆盖，关闭窗口退出。设置位于 `$XDG_CONFIG_HOME/MattePulp/settings.json`，默认在 `~/.config/MattePulp/`。打盹、应用排除、登录启动和定时目前仅在 Windows 与 macOS 上提供。
+- **Linux 源码版** 会立即保存纸张、色调和强度。旧配置的 `intensity` 值 `20` 显示为 67%，不调节滑杆就保留原值 `20`。
+  - 可按纸张预览质感。点击「保存质感」会保存所有纸张的草稿，点击「取消」或按 Esc 会丢弃全部草稿。已保存的纸张、色调和强度不受影响。
+  - 可暂停 5 或 15 分钟，也可提前恢复。手动关闭纸纹后，倒计时结束也不会自动开启。最小化窗口可保持运行，关闭窗口则退出并结束计时。
+  - 设置位于 `$XDG_CONFIG_HOME/MattePulp/settings.json`，默认在 `~/.config/MattePulp/`。遇到未知纸纹时，应用暂用默认纸张，在首次保存前将原文件备份为 `.bak`。应用排除、登录启动和定时目前仅在 Windows 与 macOS 上提供。
 - **Windows 源码版** 菜单高亮时预览纸纹、强度或色调，确认后保存，按 Esc 取消。桌面版本的强度步长统一为 1%。
 
 ### 纹理一览
@@ -77,14 +80,18 @@
 
 ### Linux（实验性）
 
-使用 Rust stable 编译资源，运行时需要 Python 3.9+、GTK 3、PyGObject 和 Pycairo。Ubuntu 可安装 `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme`。在启用合成的 X11 桌面运行。Wayland 还需合成器支持 layer-shell 并安装 `gir1.2-gtklayershell-0.1`。不支持透明覆盖时会禁用控件，仍可使用试纸间和 Chrome 扩展。
+在目标架构的 Linux 上用 Rust stable 编译动态库和资源，运行时需要 Python 3.9+、GTK 3、PyGObject 和 Pycairo。Ubuntu 可安装 `python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common shared-mime-info adwaita-icon-theme`。在启用合成的 X11 桌面运行。Wayland 还需合成器支持 layer-shell 并安装 `gir1.2-gtklayershell-0.1`。不支持透明覆盖时会禁用控件，仍可使用试纸间和 Chrome 扩展。
+
+安全保存要求内核和配置目录所在的文件系统支持 `renameat2` 的独占创建和原子交换。若 libc 未提供此函数（如使用 musl 的 Alpine），构建脚本会使用 C 编译器和目标系统头文件编译兼容库。请在目标系统上构建。若无法执行这些操作，应用会提示原因并保留原配置。
+
+更新已有设置还需要 Linux 读租约（`F_SETLEASE`）。请关闭以可写方式打开设置文件的编辑器后重试。若文件已更改，请重新打开应用。保存或回滚时若留下 `settings.json.*.conflict`，面板在重试和重启后仍会显示路径。请与 `settings.json` 对比，恢复后将文件移到别处。保存期间请勿操作恢复文件。应用会检查被换出的文件是否仍有写入者，但无法阻止其他进程替换或删除目录项。
 
 ```sh
 ./build-linux.sh
 ./target/linux/matte-pulp
 ```
 
-打包产物为 `target/matte-pulp-linux.tar.gz`。三平台测试、纸纹再生成及限制见[验证指南](tests/README.md)。
+打包产物为 `target/matte-pulp-linux-<arch>.tar.gz`。三平台测试、纸纹再生成及限制见[验证指南](tests/README.md)。
 
 ### Windows
 
