@@ -294,7 +294,7 @@ impl Visibility {
 }
 
 impl MenuRequest<'_> {
-    fn visibility_label(&self, language: Language) -> &'static str {
+    pub fn visibility(&self) -> Visibility {
         Visibility::resolve(
             self.enabled,
             self.snoozed,
@@ -302,7 +302,6 @@ impl MenuRequest<'_> {
             self.schedule_visible,
             self.opacity_tenths,
         )
-        .label(language)
     }
 }
 
@@ -406,7 +405,7 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
     let mut items = vec![
         MenuNode::Command {
             id: ID_VISIBILITY,
-            label: request.visibility_label(language).into(),
+            label: request.visibility().label(language).into(),
             checked: false,
             enabled: false,
         },
