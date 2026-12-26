@@ -234,7 +234,7 @@ func settingsTests(_ scratch: URL) throws {
         settings.exclusions = excluded ? ["fixture"] : []
         let visibility = Visibility(snoozeUntil: snoozed ? now.addingTimeInterval(60) : nil)
         require(
-          visibility.isVisible(settings: settings, foreground: "fixture", now: now)
+          visibility.evaluate(settings: settings, foreground: "fixture", now: now).state.isVisible
             == (enabled && !snoozed && !excluded), "visibility truth table")
       }
     }
@@ -242,7 +242,8 @@ func settingsTests(_ scratch: URL) throws {
   settings.enabled = true
   settings.exclusions = []
   require(
-    Visibility(snoozeUntil: now).isVisible(settings: settings, foreground: nil, now: now),
+    Visibility(snoozeUntil: now).evaluate(settings: settings, foreground: nil, now: now).state
+      .isVisible,
     "snooze expires at deadline")
   print(
     "PASS: settings defaults, normalization, atomic replacement, corruption and visibility states")
@@ -556,6 +557,72 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     require(view.percentLabel.stringValue == "\(percent)%", "one-percent slider steps")
   }
   print("PASS: approved reduction native menus and slider")
+}
+
+@MainActor
+func visibilityMenuTests(resources: URL, scratch: URL) throws {
+  let directory = scratch.appendingPathComponent("visibility-menu")
+  let app = try AppController(settingsDirectory: directory, resources: resources)
+  var settings = Settings()
+  settings.language = "en"
+  settings.enabled = false
+  settings.intensity = 0
+  try settings.save(to: app.settingsURL)
+  app.foregroundIdentityProvider = { nil }
+  try app.start(presentUI: false)
+  defer { app.shutdown() }
+  let menu = NSMenu()
+  func check(_ title: String) {
+    app.populateMenu(menu, foreground: nil)
+    let row = menu.item(withTitle: title)
+    require(
+      row != nil && row?.action == nil && row?.accessibilityLabel() == title,
+      "expected native visibility row \(title), got \(menu.items.map(\.title))")
+  }
+  check("Manually disabled")
+  app.snooze(for: 60)
+  check("Manually disabled")
+  menu.performActionForItem(at: 0)
+  check("Snoozed")
+  app.resume()
+  check("Hidden at 0% intensity")
+  app.previewIntensity(1)
+  check("Paper visible")
+  app.cancelIntensityPreview()
+  check("Hidden at 0% intensity")
+  for language in AppLanguage.allCases {
+    let titles = Visibility.State.allCases.map(language.visibilityTitle)
+    require(
+      Set(titles).count == titles.count && !titles.contains(""),
+      "each visibility reason has a distinct localized title")
+  }
+
+  let zone = TimeZone(secondsFromGMT: 0)!
+  let noon = Date(timeIntervalSince1970: 12 * 3600)
+  func state(_ visibility: Visibility = Visibility()) -> Visibility.State {
+    visibility.evaluate(settings: settings, foreground: "fixture", now: noon, zone: zone).state
+  }
+  settings.schedule.timed = true
+  settings.schedule.sunset = true
+  settings.exclusions = ["fixture"]
+  let snoozed = Visibility(snoozeUntil: noon.addingTimeInterval(10))
+  require(state(snoozed) == .disabled, "manual off overrides all suppressors")
+  settings.enabled = true
+  require(state(snoozed) == .snoozed, "snooze overrides exclusion")
+  require(state() == .excluded, "exclusion overrides inactive hours")
+  settings.exclusions = []
+  require(state() == .outsideSchedule, "inactive daily rule with missing sunset beats zero")
+  settings.schedule.start = "11:00"
+  settings.schedule.end = "13:00"
+  require(state() == .zeroIntensity, "active rule cannot show zero opacity")
+  settings.intensity = 1
+  require(state() == .scheduled, "valid active rule wins despite missing sunset")
+  settings.schedule.start = "invalid"
+  require(state() == .visible, "unavailable rules fall back to manual visibility")
+  settings = try JSONDecoder().decode(Settings.self, from: Data(#"{"intensity":0.1}"#.utf8))
+  require(state() == .visible, "positive legacy opacity does not count as zero")
+  print("PASS: visibility precedence, schedule fallback and localized reasons")
+  print("PASS: manual, snooze, zero and live preview status in the native menu")
 }
 
 @MainActor
@@ -1312,6 +1379,10 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Drag from 68 through interior stops (50, 25) to interior 17, then test endpoints 0 and 100.
     exerciseDrag(view, from: 68, through: [50, 25], to: 17) {
       self.exerciseDrag(view, from: 17, through: [14, 9], to: 0) {
+        require(
+          self.controller.overlays.allSatisfy { !$0.isVisible }
+            && self.controller.statusItem?.button?.appearsDisabled == true,
+          "zero strength hides the overlays and dims the menu bar icon")
         // Left arrow at lower endpoint 0 stays clamped at 0.
         self.sliderStep(view, keyCode: 123, characters: "\u{F702}", target: 0) {
           self.exerciseDrag(view, from: 0, through: [12, 50, 75], to: 100) {
@@ -1695,6 +1766,10 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       controller.overlays.allSatisfy { !$0.isVisible },
       "daily rule remains active when sunset is unavailable")
     require(
+      menu.item(withTitle: "当前不在定时时段内") != nil
+        && fields.contains { $0.stringValue.contains("当前不在定时时段内") },
+      "menu and schedule window agree on inactive hours")
+    require(
       fields.contains { $0.stringValue.contains("请输入坐标") }
         && fields.contains { $0.stringValue.contains("下次自动变化") },
       "native status shows missing location and the next change")
@@ -1870,6 +1945,7 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     menu.performActionForItem(at: index)
     require(
       controller.overlays.allSatisfy { !$0.isVisible }, "menu excludes separate frontmost process")
+    require(menu.item(withTitle: "前台应用已排除") != nil, "live menu explains exclusion")
     // While the excluded fixture remains the frontmost application, the panel must take
     // keyboard focus without activating this app and without unhiding its overlays.
     controller.menuNeedsUpdate(menu)
@@ -2004,6 +2080,7 @@ struct Tests {
     try scheduleTests(fixture: URL(fileURLWithPath: CommandLine.arguments[4]), scratch: scratch)
     try textureTests(resources: resources, evidence: evidence)
     try toneTextureTests(resources: resources, evidence: evidence)
+    try visibilityMenuTests(resources: resources, scratch: scratch)
     try recoveryTests(resources: resources, scratch: scratch)
     try toneMenuTests(resources: resources, scratch: scratch)
     try nativeMenuTests(resources: resources, scratch: scratch)

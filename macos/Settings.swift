@@ -160,12 +160,31 @@ struct Visibility {
 
   func isSnoozed(at now: Date) -> Bool { snoozeUntil.map { $0 > now } ?? false }
 
-  func isVisible(
-    settings: Settings, foreground: String?, now: Date = Date(), zone: TimeZone = .current
-  ) -> Bool {
-    settings.schedule.evaluate(
-      now: now, zone: zone, manual: settings.enabled,
-      suppressed: isSnoozed(at: now) || settings.exclusions.contains(foreground ?? "")
-    ).visible != 0
+  enum State: CaseIterable {
+    case disabled, snoozed, excluded, outsideSchedule, zeroIntensity, scheduled, visible
+
+    var isVisible: Bool { self == .visible || self == .scheduled }
+  }
+
+  func evaluate(
+    settings: Settings, foreground: String?, previewIntensity: Int? = nil,
+    now: Date = Date(), zone: TimeZone = .current
+  ) -> (rules: MatteScheduleEvaluation, state: State) {
+    let snoozed = isSnoozed(at: now)
+    let excluded = foreground.map(settings.exclusions.contains) ?? false
+    let rules = settings.schedule.evaluate(
+      now: now, zone: zone, manual: settings.enabled, suppressed: snoozed || excluded)
+    if !settings.enabled { return (rules, .disabled) }
+    if snoozed { return (rules, .snoozed) }
+    if excluded { return (rules, .excluded) }
+    if rules.visible == 0 { return (rules, .outsideSchedule) }
+    // A legacy opacity can be positive even if it rounds to 0% on the slider.
+    if previewIntensity.map({ $0 == 0 }) ?? (settings.opacity == 0) {
+      return (rules, .zeroIntensity)
+    }
+    if rules.timed == MATTE_RULE_ACTIVE || rules.sunset == MATTE_RULE_ACTIVE {
+      return (rules, .scheduled)
+    }
+    return (rules, .visible)
   }
 }

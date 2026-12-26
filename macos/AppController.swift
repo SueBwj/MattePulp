@@ -52,6 +52,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   /// Synthetic tests can supply no screens to avoid creating overlays.
   var screensProvider: () -> [NSScreen] = { NSScreen.screens }
   private var menuForeground: String?
+  private weak var visibilityItem: NSMenuItem?
 
   init(settingsDirectory: URL, resources: URL, loginItem: LoginItem = .unavailable) throws {
     settingsURL = settingsDirectory.appendingPathComponent("settings.json")
@@ -188,11 +189,17 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     updateScheduleTimer()
     let now = Date()
     let zone = TimeZone.current
-    let snoozed = visibility.isSnoozed(at: now)
-    let excluded = foreground.map(settings.exclusions.contains) ?? false
-    let result = settings.schedule.evaluate(
-      now: now, zone: zone, manual: settings.enabled, suppressed: snoozed || excluded)
-    let visible = result.visible != 0
+    let result = visibility.evaluate(
+      settings: settings, foreground: foreground, previewIntensity: previewIntensity,
+      now: now, zone: zone)
+    let visible = result.state.isVisible
+    if let visibilityItem {
+      let title = AppLanguage.resolved(saved: settings.language).visibilityTitle(result.state)
+      if visibilityItem.title != title {
+        visibilityItem.title = title
+        visibilityItem.setAccessibilityLabel(title)
+      }
+    }
     for overlay in overlays {
       guard reorder || overlay.isVisible != visible else { continue }
       if visible { overlay.orderFrontRegardless() } else { overlay.orderOut(nil) }
@@ -200,8 +207,8 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     statusItem?.button?.appearsDisabled = !visible
     if let panel = scheduleWindow, panel.window?.isVisible == true {
       panel.refresh(
-        result, settings: settings.schedule, now: now, zone: zone, manual: settings.enabled,
-        snoozed: snoozed, excluded: excluded)
+        result.rules, settings: settings.schedule, now: now, zone: zone, manual: settings.enabled,
+        state: result.state)
     }
   }
 
@@ -548,6 +555,11 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       represented: "", parent: languageMenu)
     submenu(text.languageMenu, languageMenu)
     menu.addItem(.separator())
+    let result = visibility.evaluate(
+      settings: settings, foreground: Self.identity(foreground), previewIntensity: previewIntensity)
+    item(text.language.visibilityTitle(result.state), nil)
+    visibilityItem = menu.items.last
+    visibilityItem?.isEnabled = false
     item(ScheduleWindow.title(text.language) + "…", #selector(showSchedule))
     item(text.snooze5, #selector(snooze(_:)), tag: 5)
     item(text.snooze15, #selector(snooze(_:)), tag: 15)

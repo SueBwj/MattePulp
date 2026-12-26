@@ -52,6 +52,43 @@ enum AppLanguage: String, CaseIterable {
     }
   }
 
+  func visibilityTitle(_ state: Visibility.State) -> String {
+    switch state {
+    case .disabled:
+      text(
+        "手动关闭", "Manually disabled", hant: "手動關閉", ja: "手動でオフ", ko: "수동으로 끔",
+        es: "Desactivado manualmente", fr: "Désactivation manuelle", de: "Manuell deaktiviert")
+    case .snoozed:
+      text(
+        "打盹中", "Snoozed", hant: "暫停中", ja: "一時停止中", ko: "일시 정지됨", es: "En pausa", fr: "En pause",
+        de: "Pausiert")
+    case .excluded:
+      text(
+        "前台应用已排除", "Frontmost app is excluded", hant: "已排除前景應用程式", ja: "最前面のアプリは対象外",
+        ko: "현재 앱 제외됨", es: "App activa excluida", fr: "App active exclue",
+        de: "Aktive App ausgeschlossen")
+    case .outsideSchedule:
+      text(
+        "当前不在定时时段内", "Outside scheduled hours", hant: "目前不在排程時段內",
+        ja: "スケジュール時間外", ko: "예약 시간 외", es: "Fuera del horario",
+        fr: "En dehors des horaires", de: "Außerhalb des Zeitplans")
+    case .zeroIntensity:
+      text(
+        "强度为 0%，纸纹不可见", "Hidden at 0% intensity", hant: "強度為 0%，紙紋不可見",
+        ja: "強度が 0% のため非表示", ko: "강도가 0%여서 숨김", es: "Oculta por intensidad del 0 %",
+        fr: "Masqué à 0 % d’intensité", de: "Bei 0 % Stärke ausgeblendet")
+    case .scheduled:
+      text(
+        "按定时规则显示纸纹", "Visible on schedule", hant: "依排程顯示紙紋",
+        ja: "スケジュールに従って表示中", ko: "예약에 따라 표시 중", es: "Visible según el horario",
+        fr: "Visible selon les horaires", de: "Nach Zeitplan sichtbar")
+    case .visible:
+      text(
+        "纸纹显示中", "Paper visible", hant: "紙紋顯示中", ja: "紙の質感を表示中", ko: "종이 질감 표시 중",
+        es: "Textura visible", fr: "Texture visible", de: "Papierstruktur sichtbar")
+    }
+  }
+
   var followTitle: String {
     text(
       "跟随系统", "Follow system", hant: "跟隨系統", ja: "システムに合わせる", ko: "시스템 언어 사용",

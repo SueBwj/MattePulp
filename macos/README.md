@@ -22,6 +22,8 @@ The source build reads each setting and exclusion independently. Missing fields 
 
 If the file is unreadable or the JSON is damaged, the app uses read-only defaults. Choose Open Settings Folder, fix permissions or repair or move `settings.json`, then relaunch. A failed atomic save keeps the active settings. Retry after restoring write access. If another editor changed the file, relaunch to load its changes. A file lock prevents two instances sharing the same settings directory. Snooze is intentionally session-only.
 
+The menu and schedule window show the same visibility reason. Manual off takes priority, followed by snooze, foreground exclusion, inactive scheduled hours, then zero opacity. Daily and sunset rules share the existing union logic. If neither rule is usable, the manual switch applies. The menu updates during slider previews and when snooze expires.
+
 For a short launch/exit check without writing normal user settings:
 
 ```sh
