@@ -136,6 +136,10 @@ def read_lease(path):
             except BlockingIOError as error:
                 raise ValueError("请关闭以可写方式打开设置文件的编辑器后重试。" if ZH else
                                  "Close any editor writing to the settings file and retry.") from error
+            except PermissionError as error:
+                raise ValueError("权限不足。请检查设置文件的所有者和权限，修正后重试。" if ZH else
+                                 "Permission denied. Check the settings file’s owner and permissions, "
+                                 "correct any issues and retry.") from error
             except (AttributeError, OSError) as error:
                 raise ValueError("安全保存需要支持文件租约 (F_SETLEASE)。" if ZH else
                                  "Safe saving requires file leases (F_SETLEASE).") from error

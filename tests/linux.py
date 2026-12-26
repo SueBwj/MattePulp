@@ -520,8 +520,15 @@ class LinuxDesktop(unittest.TestCase):
             app.retry.clicked()
         self.assertIn("F_SETLEASE", app.notice.get_text())
         self.assertEqual(app.path.read_bytes(), original)
+        for code in (errno.EACCES, errno.EPERM):
+            with patch.object(fcntl, "fcntl", side_effect=OSError(code, os.strerror(code))):
+                app.retry.clicked()
+            self.assertIn("所有者和权限" if module["ZH"] else "owner and permissions", app.notice.get_text())
+            self.assertTrue(app.retry.get_visible())
+            self.assertEqual(app.path.read_bytes(), original)
         with app.path.open("r+b"):
             app.retry.clicked()
+            self.assertIn("编辑器" if module["ZH"] else "editor", app.notice.get_text())
             self.assertTrue(app.retry.get_visible())
             self.assertEqual(app.path.read_bytes(), original)
         app.retry.clicked()
