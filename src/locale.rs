@@ -10,9 +10,9 @@ use windows::Win32::Globalization::{
 use crate::login_item::State as LoginItemState;
 use crate::texture::KIND_NAMES;
 use crate::{
-    ID_EXCLUDE, ID_EXIT, ID_INT_BASE, ID_LANG_EN, ID_LANG_ZH, ID_LOGIN_DISABLE, ID_LOGIN_ENABLE,
-    ID_LOGIN_ERROR, ID_LOGIN_STATUS, ID_PICKER, ID_RESUME, ID_SCHEDULE, ID_SNOOZE_15, ID_SNOOZE_5,
-    ID_TEX_BASE, ID_TOGGLE, ID_TONE_BASE, MAX_STRENGTH,
+    ID_EXCLUDE, ID_EXIT, ID_INT_BASE, ID_LANG_EN, ID_LANG_SYSTEM, ID_LANG_ZH, ID_LOGIN_DISABLE,
+    ID_LOGIN_ENABLE, ID_LOGIN_ERROR, ID_LOGIN_STATUS, ID_PICKER, ID_RESUME, ID_SCHEDULE,
+    ID_SNOOZE_15, ID_SNOOZE_5, ID_TEX_BASE, ID_TOGGLE, ID_TONE_BASE, ID_VISIBILITY, MAX_STRENGTH,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,10 +228,11 @@ pub enum MenuNode {
 
 #[derive(Clone, Copy)]
 pub struct MenuRequest<'a> {
-    pub language: Language,
+    pub language: Option<Language>,
+    pub schedule_visible: bool,
     pub enabled: bool,
     pub texture_index: usize,
-    pub intensity_index: usize,
+    pub opacity_tenths: u32,
     pub tone: Tone,
     pub foreground: Option<&'a str>,
     pub snoozed: bool,
@@ -240,12 +241,38 @@ pub struct MenuRequest<'a> {
     pub login_change_failed: bool,
 }
 
+impl MenuRequest<'_> {
+    fn visibility_label(&self, language: Language) -> &'static str {
+        let (zh, en) = if !self.enabled {
+            ("已隐藏 · 手动关闭", "Hidden · Manually disabled")
+        } else if self.snoozed {
+            ("已隐藏 · 打盹中", "Hidden · Snoozed")
+        } else if self.foreground_excluded {
+            ("已隐藏 · 前台应用已排除", "Hidden · Current app excluded")
+        } else if !self.schedule_visible {
+            (
+                "已隐藏 · 不在定时或日落时段内",
+                "Hidden · Outside scheduled hours",
+            )
+        } else if self.opacity_tenths == 0 {
+            ("已隐藏 · 强度为 0%", "Hidden · Intensity is 0%")
+        } else {
+            ("纸张纹理显示中", "Paper texture visible")
+        };
+        match language {
+            Language::ZhHans => zh,
+            Language::En => en,
+        }
+    }
+}
+
 pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
     let MenuRequest {
-        language,
+        language: selected,
         enabled,
         texture_index,
-        intensity_index,
+        opacity_tenths,
+        schedule_visible: _,
         tone,
         foreground,
         snoozed,
@@ -253,6 +280,8 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
         login_item,
         login_change_failed,
     } = *request;
+    let intensity_index = crate::windows_app::paper::percent(opacity_tenths) as usize;
+    let language = effective_language(selected);
     let copy = menu_copy(language);
 
     let textures = KIND_NAMES
@@ -336,6 +365,12 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
 
     let mut items = vec![
         MenuNode::Command {
+            id: ID_VISIBILITY,
+            label: request.visibility_label(language).into(),
+            checked: false,
+            enabled: false,
+        },
+        MenuNode::Command {
             id: ID_TOGGLE,
             label: if enabled {
                 copy.toggle_on.to_string()
@@ -372,15 +407,25 @@ pub fn menu_model(request: &MenuRequest<'_>) -> Vec<MenuNode> {
             label: copy.language_menu.to_string(),
             items: vec![
                 MenuNode::Command {
+                    id: ID_LANG_SYSTEM,
+                    label: match language {
+                        Language::ZhHans => "跟随系统",
+                        Language::En => "Follow system",
+                    }
+                    .into(),
+                    checked: selected.is_none(),
+                    enabled: true,
+                },
+                MenuNode::Command {
                     id: ID_LANG_ZH,
                     label: "中文".to_string(),
-                    checked: language == Language::ZhHans,
+                    checked: selected == Some(Language::ZhHans),
                     enabled: true,
                 },
                 MenuNode::Command {
                     id: ID_LANG_EN,
                     label: "English".to_string(),
-                    checked: language == Language::En,
+                    checked: selected == Some(Language::En),
                     enabled: true,
                 },
             ],
@@ -532,6 +577,7 @@ mod tests {
         assert_eq!(
             language_entries(&chinese),
             vec![
+                (ID_LANG_SYSTEM, "跟随系统".into(), false),
                 (ID_LANG_ZH, "中文".to_string(), true),
                 (ID_LANG_EN, "English".to_string(), false),
             ]
@@ -539,6 +585,7 @@ mod tests {
         assert_eq!(
             language_entries(&english),
             vec![
+                (ID_LANG_SYSTEM, "Follow system".into(), false),
                 (ID_LANG_ZH, "中文".to_string(), false),
                 (ID_LANG_EN, "English".to_string(), true),
             ]
@@ -623,6 +670,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn first_row_explains_the_effective_state_and_system_is_a_distinct_choice() {
+        let mut request = MenuRequest {
+            language: None,
+            enabled: false,
+            texture_index: 0,
+            opacity_tenths: 0,
+            tone: Tone::Original,
+            foreground: Some("notes.exe"),
+            snoozed: true,
+            foreground_excluded: true,
+            schedule_visible: false,
+            login_item: LoginItemState::Off,
+            login_change_failed: false,
+        };
+        let system = menu_model(&request);
+        assert!(command_checked(&system, ID_LANG_SYSTEM));
+        assert!(!command_checked(&system, ID_LANG_EN) && !command_checked(&system, ID_LANG_ZH));
+        let check = |request: &MenuRequest, zh: &str, en: &str| {
+            for (language, reason) in [(Language::ZhHans, zh), (Language::En, en)] {
+                let nodes = menu_model(&MenuRequest {
+                    language: Some(language),
+                    ..*request
+                });
+                assert!(
+                    matches!(&nodes[0], MenuNode::Command {id: ID_VISIBILITY, label, enabled:false, ..} if label.contains(reason))
+                );
+            }
+        };
+        check(&request, "手动关闭", "Manually disabled");
+        request.enabled = true;
+        check(&request, "打盹", "Snoozed");
+        request.snoozed = false;
+        check(&request, "已排除", "excluded");
+        request.foreground_excluded = false;
+        check(&request, "定时", "scheduled");
+        request.schedule_visible = true;
+        check(&request, "强度", "Intensity");
+        request.opacity_tenths = 1;
+        check(&request, "显示中", "visible");
+    }
+
     fn opened(
         language: Language,
         enabled: bool,
@@ -633,10 +722,11 @@ mod tests {
         foreground_excluded: bool,
     ) -> Vec<MenuNode> {
         menu_model(&MenuRequest {
-            language,
+            language: Some(language),
+            schedule_visible: true,
             enabled,
             texture_index,
-            intensity_index,
+            opacity_tenths: intensity_index as u32 * 3,
             tone: Tone::Original,
             foreground,
             snoozed,
@@ -655,7 +745,7 @@ mod tests {
         collect_commands(nodes, &mut labels);
         labels
             .into_iter()
-            .filter(|(id, _)| !matches!(*id, ID_LANG_ZH | ID_LANG_EN))
+            .filter(|(id, _)| !matches!(*id, ID_LANG_SYSTEM | ID_LANG_ZH | ID_LANG_EN))
             .map(|(_, label)| label)
             .collect::<Vec<_>>()
             .join("\n")
@@ -676,7 +766,7 @@ mod tests {
         collect_commands(nodes, &mut labels);
         labels
             .into_iter()
-            .filter(|(id, _)| matches!(*id, ID_LANG_ZH | ID_LANG_EN))
+            .filter(|(id, _)| matches!(*id, ID_LANG_SYSTEM | ID_LANG_ZH | ID_LANG_EN))
             .map(|(id, label)| {
                 let checked = command_checked(nodes, id);
                 (id, label, checked)
