@@ -154,5 +154,14 @@
   },
   "finishSaved": {
     "message": "저장됨"
+  },
+  "tabScope": {
+    "message": "현재 탭"
+  },
+  "autoSave": {
+    "message": "바로 적용하고 기기에 자동 저장"
+  },
+  "finishDraft": {
+    "message": "미리보기 중 · 이 종이의 질감만 저장"
   }
 }

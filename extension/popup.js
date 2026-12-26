@@ -49,7 +49,7 @@ async function paintSwatches(root) {
       bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
       context.fillStyle = '#f4f0e8';
       context.fillRect(0, 0, canvas.width, canvas.height);
-      // The canvas clips the original 30% tile to its top-left 44 x 44 pixels.
+      // The canvas clips the original 30% tile to its top-left 184 x 48 pixels.
       context.drawImage(bitmap, 0, 0);
       context.drawImage(bitmap, 0, 0);
     } catch {
@@ -66,6 +66,8 @@ export function initPopup(root = document, api = chrome) {
   root.documentElement.lang = message('documentLanguage');
   root.getElementById('texture-label').textContent = message('texture');
   root.getElementById('intensity-label').textContent = message('intensity');
+  root.getElementById('tab-scope').textContent = message('tabScope');
+  root.getElementById('auto-save').textContent = message('autoSave');
   const statusPill = root.getElementById('status-pill');
   const notice = root.getElementById('notice');
   const noticeText = root.getElementById('notice-text');
@@ -73,22 +75,31 @@ export function initPopup(root = document, api = chrome) {
   retryBtn.textContent = message('retry');
   const grid = root.getElementById('texture-grid');
   if (grid) {
-    grid.replaceChildren(...TEXTURES.map(({id}) => {
+    const pairs = [];
+    for (const {id} of TEXTURES) {
+      if (!pairs.length || pairs.at(-1).childElementCount === 2) {
+        const pair = root.createElement('div');
+        pair.className = 'texture-pair';
+        pairs.push(pair);
+      }
       const button = root.createElement('button');
       button.type = 'button';
       button.className = 'texture-card';
       button.dataset.texture = id;
       const canvas = root.createElement('canvas');
       canvas.className = 'swatch';
-      canvas.width = canvas.height = 44;
+      // Allow a pair to fill the row for long captions without stretching the grain.
+      canvas.width = 184;
+      canvas.height = 48;
       canvas.setAttribute('aria-hidden', 'true');
       const name = root.createElement('span');
       name.className = 'texture-name';
       name.textContent = message(id);
       const check = root.getElementById('texture-check').content.cloneNode(true);
       button.append(canvas, name, check);
-      return button;
-    }));
+      pairs.at(-1).append(button);
+    }
+    grid.replaceChildren(...pairs);
   }
   root.getElementById('tones').setAttribute('aria-label', message('tone'));
   const toneButtons = Array.from(root.querySelectorAll('[data-tone]'));
@@ -171,9 +182,29 @@ export function initPopup(root = document, api = chrome) {
     save: entry => updateFinish('save-finish', entry),
     settled: render,
   });
-  container?.querySelector('details').addEventListener('toggle', event => {
-    if (event.target.open) requestAnimationFrame(() => toggleBtn.scrollIntoView({block:'nearest'}));
-  });
+  if (container) {
+    const draft = root.createElement('div');
+    draft.id = 'finish-draft';
+    draft.className = 'hint';
+    draft.setAttribute('role', 'status');
+    const actions = container.querySelector('#finish-actions');
+    const save = actions.querySelector('#finish-save');
+    const details = container.querySelector('details');
+    actions.prepend(draft);
+    // Keep the whole editor in view when it fits. Taller editors scroll in document order.
+    function revealEditor() {
+      requestAnimationFrame(() => container.scrollIntoView({block:'nearest'}));
+    }
+    details.addEventListener('toggle', () => {
+      if (details.open) revealEditor();
+    });
+    new MutationObserver(() => {
+      const text = save.hidden ? '' : message('finishDraft');
+      if (draft.textContent === text) return;
+      draft.textContent = text;
+      if (text) revealEditor();
+    }).observe(save, {attributes:true, attributeFilter:['hidden']});
+  }
 
   function render() {
     if (!state.ready) {
@@ -211,6 +242,7 @@ export function initPopup(root = document, api = chrome) {
     intensityValue.textContent = `${percent}%`;
 
     toggleBtn.disabled = disabled;
+    toggleBtn.setAttribute('aria-checked', String(state.active));
     toggleBtn.dataset.state = state.active ? 'on' : 'off';
     toggleBtn.textContent = state.active ? message('disable') : message('enable');
 

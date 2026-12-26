@@ -154,5 +154,14 @@
   },
   "finishSaved": {
     "message": "Saved"
+  },
+  "tabScope": {
+    "message": "This tab"
+  },
+  "autoSave": {
+    "message": "Auto-saved on this device"
+  },
+  "finishDraft": {
+    "message": "Preview only · Save for this paper"
   }
 }

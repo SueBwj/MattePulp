@@ -1,5 +1,7 @@
 :root {
   color-scheme: light dark;
+  /* Leave room for the outer focus ring when Tab scrolls a zoomed editor. */
+  scroll-padding-block: 10px;
   --bg: #f8f6f1;
   --surface: #ffffff;
   --surface-hover: #f2efe8;
@@ -9,16 +11,10 @@
   --border-strong: #9c9588;
   --accent: #175540;
   --accent-fill: #175540;
-  --accent-fill-hover: #124433;
   --accent-fg: #ffffff;
   --accent-tint: #e6f0ec;
   --track: #ded8cc;
-  --ok-fg: #14533c;
-  --ok-bg: #e4f2ec;
-  --ok-border: #9bc4b4;
-  --idle-fg: #525861;
   --idle-bg: #ece8df;
-  --idle-border: #cfc8ba;
   --danger-fg: #9f1d1d;
   --danger-bg: #fdeeee;
   --danger-border: #e5b4b4;
@@ -39,16 +35,10 @@
     --border-strong: #676b73;
     --accent: #54b991;
     --accent-fill: #1f6f53;
-    --accent-fill-hover: #278564;
     --accent-fg: #ffffff;
     --accent-tint: #1d322a;
-    --track: #3e4147;
-    --ok-fg: #7dd9b3;
-    --ok-bg: #1a3329;
-    --ok-border: #356955;
-    --idle-fg: #c2bfb6;
     --idle-bg: #2a2c30;
-    --idle-border: #484b52;
+    --track: #3e4147;
     --danger-fg: #ff9c9c;
     --danger-bg: #3b1f21;
     --danger-border: #7a3b3e;
@@ -93,52 +83,36 @@ body {
 .panel {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 16px;
+  container-type: inline-size;
+  gap: 10px;
+  padding: 12px 10px;
 }
 
 .header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding-bottom: 4px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
 
 .brand {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--fg);
+  margin: 0 auto 0 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
 }
 
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--idle-border);
-  background-color: var(--idle-bg);
-  color: var(--idle-fg);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
+#auto-save { text-align: right }
+
+#tab-scope, .hint {
+  font-size: 12px;
+  color: var(--fg-muted);
 }
 
-.status-pill[data-state="on"] {
-  border-color: var(--ok-border);
-  background-color: var(--ok-bg);
-  color: var(--ok-fg);
-}
-
-.status-pill[data-state="unavailable"] {
-  border-color: var(--danger-border);
-  background-color: var(--danger-bg);
-  color: var(--danger-fg);
-}
+.status-pill { font-weight: 600 }
+.status-pill[data-state="on"] { color: var(--paper-ink) }
+.status-pill[data-state="unavailable"] { color: var(--danger-fg) }
 
 .notice {
   display: flex;
@@ -152,16 +126,6 @@ body {
   color: var(--danger-fg);
   font-size: 12px;
   line-height: 1.35;
-}
-
-/* Keep the recovery action and the toggle visible together on short screens. */
-.panel:has(.notice:not([hidden])) {
-  gap: 4px;
-}
-
-.notice:not([hidden]) ~ .section .texture-card {
-  min-height: 50px;
-  padding-block: 2px;
 }
 
 .notice[hidden] {
@@ -197,50 +161,80 @@ body {
 }
 
 .section {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  gap: 5px;
 }
 
 .section-label {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 600;
 }
 
+/* Pairs wrap together if two adjacent pairs cannot fit their longest words. */
 .texture-grid {
-  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.texture-pair {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 8px;
+  grid-template-columns: repeat(2, 1fr);
+  flex: 1 0 42%;
+  gap: 6px;
 }
 
 .texture-card {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 1fr;
+  grid-template-rows: 48px auto;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 54px;
-  padding: 4px 6px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background-color: var(--surface);
+  justify-items: center;
+  gap: 4px;
+  padding: 4px 1.5px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: none;
   color: var(--fg);
-  font: inherit;
-  font-weight: 500;
-  text-align: left;
+  font: 500 12px/1.25 system-ui, sans-serif;
   cursor: pointer;
 }
 
-.texture-card[aria-pressed="false"]:hover:not(:disabled) {
+.swatch {
+  grid-area: 1 / 1;
+  object-fit: none;
+  object-position: left top;
+  width: 18cqi;
+  min-width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  background-color: #f4f0e8;
+  outline: 1px solid rgb(0 0 0 / 15%);
+  outline-offset: -1px;
+}
+
+.texture-name {
+  grid-area: 2 / 1;
+  align-self: start;
+  padding-inline: 1.5px;
+  letter-spacing: -0.01em;
+  word-break: keep-all;
+  hyphens: none;
+}
+
+.texture-card:lang(de) { font-size: 11.5px }
+
+.texture-card:hover:enabled {
   background-color: var(--surface-hover);
   border-color: var(--border-strong);
 }
 
+.texture-card:hover:enabled .texture-name { text-decoration: underline }
+
 .texture-card[aria-pressed="true"] {
   border-color: var(--paper-ink);
-  background: linear-gradient(var(--paper-tint), var(--paper-tint)), var(--surface);
+  box-shadow: inset 0 0 0 1px var(--paper-ink);
+  background-color: var(--paper-tint);
   color: var(--paper-ink);
 }
 
@@ -249,57 +243,19 @@ body {
   cursor: not-allowed;
 }
 
-.swatch {
-  grid-area: 1 / 1;
-  border-radius: 5px;
-  background-color: #f4f0e8;
-}
-
-.texture-name {
-  grid-area: 1 / 2;
-  word-break: keep-all;
-  /* Reserve room for long German names with wider system fonts. */
-  font-size: 12px;
-  letter-spacing: -0.01em;
-}
-
 .texture-check {
   grid-area: 1 / 1;
-  place-self: end;
+  place-self: start end;
+  margin: 4px;
   z-index: 1;
-  width: 18px;
-  height: 18px;
-  padding: 2px;
+  width: 19px;
+  height: 19px;
+  padding: 3px;
   border-radius: 50%;
   color: var(--accent-fg);
   background: var(--accent-fill);
+  box-shadow: 0 0 0 1px white;
   visibility: hidden;
-}
-
-/* Use the actual grid width when Chrome caps the popup on scaled displays. */
-@container (max-width: 359px) {
-  .texture-card {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 32px auto;
-    gap: 3px;
-    padding: 4px;
-    justify-items: center;
-    text-align: center;
-  }
-
-  .swatch {
-    width: 32px;
-    height: 32px;
-  }
-
-  .texture-name {
-    grid-area: 2 / 1;
-    align-self: start;
-  }
-
-  .texture-check {
-    place-self: center end;
-  }
 }
 
 .texture-card[aria-pressed="true"] .texture-check {
@@ -315,7 +271,8 @@ body {
 }
 
 .tones button {
-  flex: 1;
+  flex: 1 1 0;
+  overflow-wrap: anywhere;
   background: transparent;
   padding: 6px 2px;
   border: 1px solid transparent;
@@ -343,10 +300,12 @@ body {
 }
 
 .intensity-value {
-  font-size: 12.5px;
+  min-width: 5ch;
+  text-align: right;
+  font-size: 16px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--fg);
+  color: var(--paper-ink);
 }
 
 .slider-wrap {
@@ -396,34 +355,31 @@ body {
 }
 
 .action-btn {
-  width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 7px;
-  border: 1px solid var(--accent-fill);
-  background-color: var(--accent-fill);
-  color: var(--accent-fg);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  flex: none;
+  width: 42px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  background: var(--fg-muted);
+  font-size: 0;
   cursor: pointer;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  transition: background-color var(--transition-fast);
 }
 
-.action-btn[data-state="off"]:hover:not(:disabled) {
-  background-color: var(--accent-fill-hover);
-  border-color: var(--accent-fill-hover);
+.action-btn::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+  transition: transform var(--transition-fast);
 }
 
-.action-btn[data-state="on"] {
-  border-color: var(--border-strong);
-  background-color: var(--surface);
-  color: var(--fg);
-}
-
-.action-btn[data-state="on"]:hover:not(:disabled) {
-  background-color: var(--surface-hover);
-}
+.action-btn[aria-checked="true"] { background: var(--accent-fill) }
+.action-btn[aria-checked="true"]::before { transform: translateX(18px) }
+.action-btn:enabled:hover { outline: 1px solid var(--fg-muted); outline-offset: 2px }
 
 .action-btn:disabled {
   opacity: 0.5;
@@ -451,18 +407,56 @@ body {
   }
 }
 
-#finish-editor { border-top: 1px solid var(--border); padding-top: 5px }
-#finish-editor #finish-reset { font-size: 12px; padding: 4px 6px; color: var(--accent) }
-#finish-editor:not(:has(details[open])) #finish-actions:has(#finish-save[hidden]) #finish-reset {
+#finish-editor {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  scroll-margin-block: 12px;
+}
+#finish-editor > label select { flex: 1 }
+#finish-editor :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+#finish-details summary { font-weight: 600; padding: 4px 0 }
+#finish-actions {
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+#finish-actions button { padding: 5px 7px }
+#finish-actions #finish-reset {
+  margin-right: auto;
+  font-size: 12px;
+  padding: 5px;
+  color: var(--paper-ink);
+}
+#finish-draft { flex: 0 0 100%; color: var(--paper-ink) }
+#finish-draft:empty,
+#finish-editor:not(:has(details[open])) #finish-actions:has(#finish-save[hidden]) #finish-reset,
+#finish-editor:not(:has(details[open])) #finish-actions:has(#finish-save[hidden]):has(#finish-status[hidden]) {
   display: none;
 }
 
-/* Some Chrome windows cap the popup at 498px, including the switch. */
-#finish-editor:not(:has(details[open])) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(34%);
-  column-gap: 10px;
-  align-items: center;
+@container (min-width: 360px) {
+  #finish-editor { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px }
+  #finish-editor:has(details[open]) { grid-template-columns: auto }
+  #finish-actions { grid-column: 1 / -1 }
 }
-#finish-editor > label select { flex: 1 }
-#finish-actions { grid-column: 1 / -1 }
+
+@container (max-width: 359px) {
+  .texture-card { grid-template-rows: 36px auto; font-size: 11.5px; padding-block: 3px }
+  /* German compounds need four rows at this width. */
+  .texture-grid:lang(de) { row-gap: 4px }
+  .texture-card:lang(de) { grid-template-rows: 32px auto; gap: 2px; padding-block: 2px }
+  .header:lang(de) { padding-bottom: 6px }
+  .section:lang(de) { gap: 3px }
+  #finish-editor:lang(de) { padding-top: 4px; gap: 2px }
+  .tones button { font-size: 12px; flex-basis: auto }
+  #finish-actions #finish-reset { max-width: 39% }
+  #finish-actions button { font-size: 12px }
+}
+
+@media (forced-colors: active) {
+  .action-btn::before { forced-color-adjust: none; background: ButtonText }
+  .texture-check { background: Highlight; color: HighlightText }
+  .texture-card[aria-pressed="true"], .tones button[aria-pressed="true"] { border-color: Highlight }
+}

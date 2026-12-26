@@ -154,5 +154,14 @@
   },
   "finishSaved": {
     "message": "Guardado"
+  },
+  "tabScope": {
+    "message": "Esta pestaña"
+  },
+  "autoSave": {
+    "message": "Guardado automático local"
+  },
+  "finishDraft": {
+    "message": "Vista previa · Guardar solo para este papel"
   }
 }

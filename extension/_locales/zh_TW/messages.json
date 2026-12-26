@@ -154,5 +154,14 @@
   },
   "finishSaved": {
     "message": "已儲存"
+  },
+  "tabScope": {
+    "message": "目前分頁"
+  },
+  "autoSave": {
+    "message": "立即套用，自動儲存於本機"
+  },
+  "finishDraft": {
+    "message": "預覽中 · 僅為這張紙儲存質感"
   }
 }

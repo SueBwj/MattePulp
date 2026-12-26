@@ -154,5 +154,14 @@
   },
   "finishSaved": {
     "message": "保存しました"
+  },
+  "tabScope": {
+    "message": "このタブ"
+  },
+  "autoSave": {
+    "message": "すぐに適用し、端末に自動保存"
+  },
+  "finishDraft": {
+    "message": "プレビュー中 · この紙の質感のみ保存"
   }
 }
