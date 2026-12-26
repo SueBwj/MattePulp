@@ -1,5 +1,6 @@
 """Exercise the packaged GTK application on Xvfb with an X11 compositor."""
 from pathlib import Path
+import json
 import os
 import runpy
 import subprocess
@@ -146,6 +147,86 @@ class LinuxDesktop(unittest.TestCase):
         first.clicked()
         prefs.props.gtk_enable_animations = True
 
+    def test_settings_recovery(self):
+        # Each launch needs its own application bus name.
+        for document in (b'{"broken":', b'[]', b'\xff', b'{"enabled":false,"intensity":20,'
+                         b'"texture":[],"tone":"WarmPaper","extra":{"v":42}}'):
+            with self.subTest(document=document), tempfile.TemporaryDirectory() as scratch:
+                path = Path(scratch) / "MattePulp/settings.json"
+                path.parent.mkdir()
+                path.write_bytes(document)
+                case = "check_damaged"
+                if b"extra" in document:
+                    if os.geteuid() == 0:
+                        continue  # root bypasses the permission checks
+                    path.chmod(0)
+                    case = "check_permissions"
+                subprocess.run(["dbus-run-session", "--", sys.executable, __file__, "LinuxDesktop." + case],
+                               env=dict(os.environ, XDG_CONFIG_HOME=scratch), check=True)
+
+    def open_panel(self):
+        app = Paper()
+        self.assertTrue(app.register(None))
+        app.activate()
+        self.addCleanup(app.panel.destroy)
+        settle(app.panel.get_mapped)
+        self.assertTrue(app.notice.get_visible())
+        return app
+
+    def check_damaged(self):
+        path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"
+        original = path.read_bytes()
+        app = self.open_panel()
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(app.slider.get_value(), 67)
+        app.tone.set_active_id("WarmPaper")
+        self.assertEqual([p.read_bytes() for p in path.parent.glob("*.bak")], [original])
+        self.assertFalse(app.notice.get_visible())
+        app.papers["Parchment"].clicked()
+        saved = json.loads(path.read_bytes())
+        self.assertEqual(saved["tone"], "WarmPaper")
+        self.assertEqual(saved["intensity"], 20)
+        self.assertEqual(saved["texture"], "Parchment")
+        self.assertEqual(len(list(path.parent.iterdir())), 2)
+
+    def check_permissions(self):
+        app = self.open_panel()
+        self.assertFalse(app.enabled.get_sensitive())
+        self.assertTrue(app.retry.get_visible())
+        app.retry.clicked()
+        self.assertTrue(app.notice.get_visible())
+        app.path.chmod(0o444)
+        original = app.path.read_bytes()
+        app.retry.clicked()
+        self.assertFalse(app.notice.get_visible())
+        self.assertFalse(app.enabled.get_active())
+        self.assertEqual(app.tone.get_active_id(), "WarmPaper")
+        self.assertTrue(app.papers["ClassicMatte"].get_active())
+        app.enabled.set_active(True)
+        self.assertFalse(app.enabled.get_active())
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual(app.path.read_bytes(), original)
+        app.path.chmod(0o600)
+        app.retry.clicked()
+        self.assertTrue(app.enabled.get_active())
+        self.assertFalse(app.retry.get_visible())
+        self.assertFalse(app.notice.get_visible())
+        saved = json.loads(app.path.read_bytes())
+        self.assertEqual(saved["extra"], {"v": 42})
+        self.assertEqual(saved["intensity"], 20)
+        self.assertTrue(saved["enabled"])
+        app.path.parent.chmod(0o500)
+        try:
+            app.slider.set_value(50)
+            self.assertEqual(app.slider.get_value(), 67)
+            self.assertEqual(app.settings, saved)
+            self.assertEqual(json.loads(app.path.read_bytes()), saved)
+        finally:
+            app.path.parent.chmod(0o700)
+        app.retry.clicked()
+        self.assertEqual(app.slider.get_value(), 50)
+        self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 15)
+
     def test_overlay(self):
         with tempfile.TemporaryDirectory() as scratch:
             os.environ["XDG_CONFIG_HOME"] = scratch
@@ -176,9 +257,9 @@ class LinuxDesktop(unittest.TestCase):
             self.assertEqual(initial[:2048], initial[2048:4096])
             app.slider.set_value(0)
             self.assertEqual(sum(pixels()[3::4]), 0)
-            self.assertEqual(module["load"](app.path)["intensity"], 0)
+            self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 0)
             app.slider.set_value(50)
-            self.assertEqual(module["load"](app.path)["intensity"], 15)
+            self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 15)
             self.assertLess(sum(pixels()[3::4]), sum(initial[3::4]))
             app.slider.set_value(100)
             self.assertGreater(sum(pixels()[3::4]), sum(initial[3::4]))
@@ -197,7 +278,7 @@ class LinuxDesktop(unittest.TestCase):
             app.enabled.set_active(True)
             self.assertTrue(layer.get_visible())
             self.check_pointer_target(app)
-            saved = module["load"](app.path)
+            saved = json.loads(app.path.read_bytes())
             self.assertEqual(saved, dict(enabled=True, texture="Mulberry", tone="WarmPaper", intensity=5.1))
             app.path = app.path / "not-a-directory"
             old_surface = app.surface
