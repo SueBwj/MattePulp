@@ -11,8 +11,8 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private let loginItem: LoginItem
   private var loginItemChangeFailed = false
   private var settingsFile: SettingsFile?
-  private let defaults = Settings()
-  var settings: Settings { settingsFile?.settings ?? defaults }
+  private var sessionSettings = Settings()
+  var settings: Settings { settingsFile?.settings ?? sessionSettings }
   private(set) var visibility = Visibility()
   private(set) var overlays: [Overlay] = []
   private(set) var statusItem: NSStatusItem?
@@ -52,6 +52,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   /// Synthetic tests can supply no screens to avoid creating overlays.
   var screensProvider: () -> [NSScreen] = { NSScreen.screens }
   private var menuForeground: String?
+  private weak var toggleItem: NSMenuItem?
   private weak var visibilityItem: NSMenuItem?
 
   init(settingsDirectory: URL, resources: URL, loginItem: LoginItem = .unavailable) throws {
@@ -193,6 +194,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       settings: settings, foreground: foreground, previewIntensity: previewIntensity,
       now: now, zone: zone)
     let visible = result.state.isVisible
+    toggleItem?.state = settings.enabled ? .on : .off
     if let visibilityItem {
       let title = AppLanguage.resolved(saved: settings.language).visibilityTitle(result.state)
       if visibilityItem.title != title {
@@ -275,6 +277,12 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   }
 
   @objc func toggle() {
+    // Only a failed load permits a session-only switch. Save failures still roll back.
+    guard settingsFile != nil else {
+      sessionSettings.enabled.toggle()
+      applyVisibility()
+      return
+    }
     var updated = settings
     updated.enabled.toggle()
     change(updated)
@@ -522,7 +530,10 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       entry.setAccessibilityLabel(title)
       menu.addItem(entry)
     }
-    item(text.toggle, #selector(toggle), checked: settings.enabled)
+    item(
+      settingsFile == nil ? text.sessionToggle : text.toggle, #selector(toggle),
+      checked: settings.enabled)
+    toggleItem = menu.items.last
     let textureMenu = NSMenu(title: text.textureMenu)
     for (index, texture) in textures.catalog.enumerated() {
       item(

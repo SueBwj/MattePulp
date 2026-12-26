@@ -626,6 +626,107 @@ func visibilityMenuTests(resources: URL, scratch: URL) throws {
 }
 
 @MainActor
+func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throws {
+  let fm = FileManager.default
+  for scenario in ["corrupt", "denied"] {
+    let directory = scratch.appendingPathComponent("toggle-\(scenario)")
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("settings.json")
+    var saved = Settings()
+    saved.enabled = false
+    saved.texture = "RicePaper"
+    let original = scenario == "corrupt" ? Data("{".utf8) : try JSONEncoder().encode(saved)
+    try original.write(to: url)
+    if scenario == "denied" {
+      try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+    }
+
+    func launch() throws -> AppController {
+      let app = try AppController(settingsDirectory: directory, resources: resources)
+      app.foregroundIdentityProvider = { "com.example.fixture" }
+      if fixturesOnly { app.screensProvider = { [] } }
+      try app.start()
+      return app
+    }
+    let app = try launch()
+    let menu = app.statusItem!.menu!
+    let text = MenuText.resolved(saved: nil)
+    func check(enabled: Bool) {
+      require(
+        menu.items[0].state == (enabled ? .on : .off),
+        "the current menu reflects the manual switch immediately")
+      app.populateMenu(menu, foreground: nil)
+      let title = text.language.visibilityTitle(enabled ? .visible : .disabled)
+      require(
+        app.settings.enabled == enabled && menu.items[0].title == text.sessionToggle
+          && menu.items[0].state == (enabled ? .on : .off)
+          && menu.item(withTitle: title)?.accessibilityLabel() == title
+          && app.statusItem?.button?.appearsDisabled == !enabled
+          && (fixturesOnly || !app.overlays.isEmpty)
+          && app.overlays.allSatisfy { $0.isVisible == enabled },
+        "\(scenario): manual switch, status, menu and overlays must agree on enabled=\(enabled)")
+      require(
+        app.lastError == .loadFailed && menu.item(withTitle: text.loadFailed) != nil
+          && menu.item(withTitle: text.showSettingsFolder)?.action
+            == #selector(AppController.showSettingsFolder),
+        "session changes retain the recovery notice and settings folder action")
+    }
+    check(enabled: true)
+    menu.performActionForItem(at: 0)
+    check(enabled: false)
+    app.previewIntensity(42)
+    app.commitIntensity()
+    require(app.settings.intensity == Settings().intensity, "other edits still roll back")
+    let workspace = NSWorkspace.shared.notificationCenter
+    for name in [
+      NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+      NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+    ] {
+      workspace.post(name: name, object: nil)
+      check(enabled: false)
+    }
+    NotificationCenter.default.post(
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    check(enabled: false)
+    if !fixturesOnly && scenario == "corrupt" {
+      app.presentScheduleWindow = { window in
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderBack(nil)
+      }
+      app.showSchedule()
+      app.snooze(for: 0.05)
+      // Let both the snooze and the two-second schedule refresh fire.
+      RunLoop.main.run(until: Date().addingTimeInterval(2.2))
+      require(app.visibility.snoozeUntil == nil, "snooze expired")
+      check(enabled: false)
+    }
+    menu.performActionForItem(at: 0)
+    check(enabled: true)
+    menu.performActionForItem(at: 0)
+    check(enabled: false)
+    app.shutdown()
+
+    let restarted = try launch()
+    require(
+      restarted.lastError == .loadFailed && restarted.settings.enabled,
+      "temporary off expires on relaunch")
+    restarted.shutdown()
+    if scenario == "denied" {
+      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    require((try? Data(contentsOf: url)) == original, "original bytes survive both launches")
+    if scenario == "corrupt" { try saved.save(to: url) }
+    let recovered = try launch()
+    defer { recovered.shutdown() }
+    require(recovered.lastError == nil && recovered.settings == saved, "repair reloads on launch")
+    recovered.toggle()
+    saved.enabled = true
+    require((try? Settings.load(from: url)) == saved, "repair restores normal persistence")
+    print("PASS: \(scenario) settings, temporary off, visibility refresh, restart and repair")
+  }
+}
+
+@MainActor
 func recoveryTests(resources: URL, scratch: URL) throws {
   let fm = FileManager.default
   for scenario in ["mixed", "corrupt", "read", "write"] {
@@ -688,6 +789,11 @@ func recoveryTests(resources: URL, scratch: URL) throws {
             == #selector(AppController.showSettingsFolder),
         "storage failure rolls back both editing paths and offers recovery")
       if scenario == "write" {
+        menu.performActionForItem(at: 0)
+        app.populateMenu(menu, foreground: nil)
+        require(
+          app.settings == before && menu.items[0].state == .on && app.lastError == .saveFailed,
+          "a failed save after successful load rolls back the switch")
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         require((try? Settings.load(from: url)) == before, "failed atomic write keeps original")
         app.toggle()
@@ -2082,6 +2188,7 @@ struct Tests {
     try toneTextureTests(resources: resources, evidence: evidence)
     try visibilityMenuTests(resources: resources, scratch: scratch)
     try recoveryTests(resources: resources, scratch: scratch)
+    try readOnlyToggleTests(resources: resources, scratch: scratch, fixturesOnly: fixturesOnly)
     try toneMenuTests(resources: resources, scratch: scratch)
     try nativeMenuTests(resources: resources, scratch: scratch)
     try renderSyntheticLanguagePickerSnapshots(to: evidence)
