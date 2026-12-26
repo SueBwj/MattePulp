@@ -2,6 +2,7 @@
 from pathlib import Path
 import ctypes
 import errno
+import fcntl
 import json
 import os
 import runpy
@@ -19,6 +20,7 @@ Gtk = module["Gtk"]
 Paper = module["Paper"]
 EXTERNAL = (b'{"texture":"RicePaper","intensity":15,"extra":{"v":99},'
             b'"paperFinishes":{"RicePaper":{"preset":"adaptive"},"Unknown":{"preset":"future"}}}\r\n')
+THIRD = b'{"intensity":7,"external":3}'
 PARTIAL_FINISHES = (
     b'{"texture":"FuturePaper","tone":"LightWarm","enabled":true,"intensity":20,\r\n'
     b' "extra":{"v":42},"paperFinishes":{"ClassicMatte":{"preset":"fine","extra":1},'
@@ -148,6 +150,11 @@ class LinuxDesktop(unittest.TestCase):
         prefs.props.gtk_enable_animations = True
         first, second = list(app.papers.values())[:2]
         self.check_frames(first)
+        display = app.panel.get_display()
+        if "Wayland" in type(display).__name__:
+            # GDK still exposes a master keyboard on a seat with no input devices.
+            keyboards = display.get_default_seat().get_slaves(module["Gdk"].SeatCapabilities.KEYBOARD)
+            self.assertTrue(keyboards, "No Wayland keyboard. Run nested Sway with WLR_BACKENDS=x11.")
         app.panel.get_window().focus(module["Gdk"].CURRENT_TIME)
         first.grab_focus()
         settle(first.has_focus)
@@ -193,6 +200,10 @@ class LinuxDesktop(unittest.TestCase):
             (partial, "check_missing_at_commit"),
             (partial, "check_rollback_race"),
             (partial, "check_rollback_failure"),
+            (partial, "check_lease_retry"),
+            (partial, "check_open_writer"),
+            (PARTIAL_FINISHES, "check_rollback_writer"),
+            (PARTIAL_FINISHES, "check_finish_rollback"),
             (PARTIAL_FINISHES, "check_preview_and_tone"),
             (PARTIAL_FINISHES, "check_first_finish"),
             (PARTIAL_FINISHES, "check_finish_retry"),
@@ -501,34 +512,139 @@ class LinuxDesktop(unittest.TestCase):
         self.assertFalse(app.path.exists())
         self.assertEqual([p.read_bytes() for p in app.path.parent.iterdir()], [original])
 
+    def check_lease_retry(self):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        with patch.object(fcntl, "fcntl", side_effect=OSError(errno.EINVAL, "leases unsupported")):
+            app.tone.set_active_id("WarmPaper")
+            app.retry.clicked()
+        self.assertIn("F_SETLEASE", app.notice.get_text())
+        self.assertEqual(app.path.read_bytes(), original)
+        with app.path.open("r+b"):
+            app.retry.clicked()
+            self.assertTrue(app.retry.get_visible())
+            self.assertEqual(app.path.read_bytes(), original)
+        app.retry.clicked()
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(json.loads(app.path.read_bytes())["tone"], "WarmPaper")
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+        self.assertFalse(list(app.path.parent.glob("*.conflict")))
+
+    def check_open_writer(self):
+        self.late_write(rollback=False)
+
+    def check_rollback_writer(self):
+        self.late_write(rollback=True)
+
+    def late_write(self, rollback):
+        app = self.open_panel()
+        original = app.path.read_bytes()
+        writer = None
+
+        def hold_writer():
+            nonlocal writer
+            writer = app.path.open("r+b")
+            self.addCleanup(writer.close)
+
+        def publish():
+            writer.truncate(0)
+            writer.write(THIRD)
+            writer.close()
+
+        unlink = Path.unlink
+
+        def before_unlink(entry):
+            # On the old launcher, write through the real Linux fd between
+            # the last comparison and deletion of its only directory entry.
+            if writer and not writer.closed and os.path.samestat(entry.stat(), os.fstat(writer.fileno())):
+                publish()
+            unlink(entry)
+
+        # Open after the last preflight check, immediately before the relevant exchange.
+        steps = (lambda: app.path.write_bytes(EXTERNAL), hold_writer) if rollback else (hold_writer,)
+        with patch.object(Path, "unlink", before_unlink), at_commit(*steps):
+            if rollback:
+                app.finish.set_active_id("coarse")
+                app.confirm.clicked()
+            else:
+                app.tone.set_active_id("WarmPaper")
+        self.assertIsNotNone(writer)
+        if not writer.closed:
+            publish()  # A safe launcher left the inode linked.
+        if rollback:
+            self.assertEqual(app.path.read_bytes(), EXTERNAL)
+            self.assertEqual(app.scale_percent, 85)
+            conflict, = app.path.parent.glob("*.conflict")
+            self.assertIn(str(conflict), app.notice.get_text())
+            self.assertEqual(conflict.read_bytes(), THIRD)
+        else:
+            self.assertEqual(app.path.read_bytes(), THIRD)
+            self.assertEqual(app.tone.get_active_id(), "LightWarm")
+        self.assertTrue(app.retry.get_visible())
+        self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+
     def check_rollback_race(self):
-        self.rollback_conflict(fail=False)
+        self.rollback_conflict()
+
+    def check_finish_rollback(self):
+        self.rollback_conflict(finish=True)
 
     def check_rollback_failure(self):
         self.rollback_conflict(fail=True)
 
-    def rollback_conflict(self, fail):
+    def rollback_conflict(self, fail=False, finish=False):
         app = self.open_panel()
         original = app.path.read_bytes()
-        third = b'{"intensity":7,"external":3}'
 
         def interrupt_rollback():
             if fail:
                 raise OSError("rollback failed")
-            app.path.write_bytes(third)  # Same inode as our candidate.
+            if finish:
+                other = app.path.with_suffix(".new")
+                other.write_bytes(THIRD)
+                other.replace(app.path)
+            else:
+                app.path.write_bytes(THIRD)  # Same inode as our candidate.
 
         with at_commit(lambda: app.path.write_bytes(EXTERNAL), interrupt_rollback):
-            app.tone.set_active_id("WarmPaper")
-        self.assertTrue(app.retry.get_visible())
+            if finish:
+                app.finish.set_active_id("coarse")
+                app.confirm.clicked()
+            else:
+                app.tone.set_active_id("WarmPaper")
         conflict, = app.path.parent.glob("*.conflict")
-        self.assertIn(conflict.name, app.notice.get_text())
-        self.assertEqual(conflict.read_bytes(), EXTERNAL if fail else third)
-        if not fail:
-            self.assertEqual(app.path.read_bytes(), EXTERNAL)
-        app.retry.clicked()
-        self.assertTrue(app.retry.get_visible())
-        self.assertEqual(conflict.read_bytes(), EXTERNAL if fail else third)
+        for attempt in range(3):
+            if attempt:
+                app.retry.clicked()
+            self.assertTrue(app.retry.get_visible())
+            self.assertTrue(app.notice.get_visible())
+            self.assertIn(str(conflict), app.notice.get_text())
+            self.assertEqual(conflict.read_bytes(), EXTERNAL if fail else THIRD)
+            if not fail:
+                self.assertEqual(app.path.read_bytes(), EXTERNAL)
         self.assertEqual([p.read_bytes() for p in app.path.parent.glob("*.bak")], [original])
+        app.cancel.clicked()
+        self.assertFalse(app.retry.get_visible())
+        self.assertIn(str(conflict), app.notice.get_text())
+        if not fail:
+            app.panel.destroy()
+            subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
+                            "LinuxDesktop.check_conflict_restart"], check=True)
+
+    def check_conflict_restart(self):
+        app = self.open_panel()
+        conflict, = app.path.parent.glob("*.conflict")
+        self.assertIn(str(conflict), app.notice.get_text())
+        self.assertEqual(app.path.read_bytes(), EXTERNAL)
+        app.tone.set_active_id("WarmPaper")
+        self.assertIn(str(conflict), app.notice.get_text())
+        self.assertEqual(conflict.read_bytes(), THIRD)
+        recovered = conflict.with_suffix(".recovered")
+        conflict.rename(recovered)
+        app.tone.set_active_id("LightWarm")
+        self.assertFalse(app.notice.get_visible())
+        self.assertEqual(recovered.read_bytes(), THIRD)
+        self.assertFalse(list(app.path.parent.glob("*.conflict")))
 
     def check_damaged(self):
         path = Path(os.environ["XDG_CONFIG_HOME"]) / "MattePulp/settings.json"

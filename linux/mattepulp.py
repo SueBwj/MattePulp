@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """MattePulp on composited X11 or Wayland with the layer-shell protocol."""
+from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import errno
+import fcntl
 import hashlib
 import json
 import locale
 import math
 import os
 from pathlib import Path
+import signal
 import stat
 import sys
 import tempfile
@@ -119,34 +122,50 @@ def renameat2(source, target, flags):
         raise OSError(code, os.strerror(code), target)
 
 
+@contextmanager
+def read_lease(path):
+    # A Linux read lease excludes even uncooperative open writers. Keep the
+    # lease through unlink, and poll for breaks instead of taking SIGIO.
+    previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise ValueError(CHANGED)
+            try:
+                fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            except BlockingIOError as error:
+                raise ValueError("请关闭以可写方式打开设置文件的编辑器后重试。" if ZH else
+                                 "Close any editor writing to the settings file and retry.") from error
+            except (AttributeError, OSError) as error:
+                raise ValueError("安全保存需要支持文件租约 (F_SETLEASE)。" if ZH else
+                                 "Safe saving requires file leases (F_SETLEASE).") from error
+            yield file
+    finally:
+        signal.signal(signal.SIGIO, previous)
+
+
+def remove_verified(staged, expected, candidate=None):
+    # Only the exchanged entry tells us which inode we actually displaced.
+    with read_lease(staged) as file:
+        identity = os.fstat(file.fileno())
+        if candidate is not None and not os.path.samestat(identity, candidate):
+            raise ValueError(CHANGED)
+        if (file.read() != expected or not os.path.samestat(identity, staged.lstat())
+                or fcntl.fcntl(file, fcntl.F_GETLEASE) != fcntl.F_RDLCK):
+            raise ValueError(CHANGED)
+        staged.unlink()
+
+
 def verify_exchange(path, staged, original, candidate, document):
-    # The exchange captured the actual previous entry, even if a writer won
-    # the race immediately after the last read. Never blindly unlink it.
     try:
-        if stat.S_ISREG(staged.lstat().st_mode) and staged.read_bytes() == original:
-            staged.unlink()
-            return
-    except OSError:
-        # If we cannot verify the displaced entry, try to put it back too.
-        pass
-
-    def is_candidate(entry):
-        return os.path.samestat(entry.lstat(), candidate) and entry.read_bytes() == document
-
-    retained = True
-    try:
-        if is_candidate(path):
+        remove_verified(staged, original)
+    except (OSError, ValueError):
+        # Restore the displaced file only while our candidate is still live.
+        # A third writer can also open or replace it during this exchange.
+        if os.path.samestat(path.lstat(), candidate) and path.read_bytes() == document:
             renameat2(staged, path, RENAME_EXCHANGE)
-            # A third writer may have replaced or edited our file during rollback.
-            if is_candidate(staged):
-                staged.unlink()
-                retained = False
-    except OSError:
-        pass
-    message = CHANGED
-    if retained:
-        message += f" 已保留冲突文件 {staged}" if ZH else f" Conflict file retained at {staged}"
-    raise ValueError(message)
+            remove_verified(staged, document, candidate)
+        raise
 
 
 def save(path, values, original, damaged):
@@ -166,16 +185,21 @@ def save(path, values, original, damaged):
             temp.flush()
             if damaged:
                 write_backup(path, original)
-            if read_document(path) != original:
-                raise ValueError(CHANGED)
+            if original is not None:
+                # Fail before publishing on filesystems without lease support.
+                # Release before exchange: the actual displaced inode may differ.
+                with read_lease(path) as current:
+                    if current.read() != original:
+                        raise ValueError(CHANGED)
             renameat2(staged, path, RENAME_NOREPLACE if original is None else RENAME_EXCHANGE)
         except (OSError, ValueError):
             if staged.exists() and os.path.samestat(staged.lstat(), candidate):
                 staged.unlink()
             raise
 
-        if original is not None:
-            verify_exchange(path, staged, original, candidate, document)
+    # Close our writable descriptor before checking a rolled-back candidate.
+    if original is not None:
+        verify_exchange(path, staged, original, candidate, document)
     return document
 
 
@@ -475,10 +499,17 @@ class Paper(Gtk.Application):
         box.add(self.pause_controls)
         root.add(Gtk.Separator(margin_bottom=10))
         self.notice = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=36, xalign=0)
+        self.notice.set_selectable(True)
+        # Long recovery paths must not push the retry button off screen.
+        self.notice_scroll = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=180,
+                                                hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.notice_scroll.add(self.notice)
+        self.notice_scroll.get_child().show_all()
+        self.panel.connect("focus-in-event", self.refresh_notice)
         self.retry = Gtk.Button(label=label("Retry 重试"))
         self.retry.connect("clicked", self.retry_settings)
         self.unsupported = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=36, xalign=0)
-        for widget in (self.notice, self.retry, self.unsupported):
+        for widget in (self.notice_scroll, self.retry, self.unsupported):
             widget.set_no_show_all(True)
             widget.set_margin_start(16)
             widget.set_margin_end(16)
@@ -695,9 +726,21 @@ class Paper(Gtk.Application):
             text = "质感已保存" if ZH else "Paper finishes saved"
         else:
             text = ""
+        self.status_text = text
+        self.refresh_notice()
+        self.retry.set_visible(self.unreadable or self.pending is not None)
+
+    def refresh_notice(self, *_):
+        # Recovery files outlive a pending edit and even the process. Recheck
+        # when returning from the file manager, including after a manual move.
+        text = self.status_text
+        conflicts = sorted(self.path.parent.glob(self.path.name + ".*.conflict"))
+        if conflicts:
+            hint = "请检查保留的恢复文件：" if ZH else "Review retained recovery files:"
+            text = "\n".join(filter(None, [text, hint, *map(str, conflicts)]))
         self.notice.set_text(text)
         self.notice.set_visible(bool(text))
-        self.retry.set_visible(self.unreadable or self.pending is not None)
+        self.notice_scroll.set_visible(bool(text))
 
     def sync_controls(self):
         self.syncing = True

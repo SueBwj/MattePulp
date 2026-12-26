@@ -84,6 +84,8 @@ Build the native library and resources with Rust stable on the target Linux arch
 
 Safe saving requires a kernel and settings filesystem that support both exclusive creation and atomic exchange via `renameat2`. If libc lacks this function (for example, on Alpine with musl), the build uses a C compiler and the target system headers to provide it. Build on the target system. If these operations are unavailable, the app reports the error and leaves the existing settings intact.
 
+Updating an existing file also requires Linux read leases (`F_SETLEASE`). Close any editor holding the file open for writing and retry. If the file changed, reopen the app. If a save or rollback leaves a `settings.json.*.conflict` file, the panel shows its path across retries and restarts. Compare it with `settings.json` and move it elsewhere after recovery. Leave recovery files untouched while a save is in progress. The app checks for open writers on the displaced file, but cannot prevent another process from replacing or removing directory entries.
+
 ```sh
 ./build-linux.sh
 ./target/linux/matte-pulp
