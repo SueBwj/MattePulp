@@ -1,4 +1,4 @@
-"""Exercise the packaged GTK application on Xvfb with an X11 compositor."""
+"""Exercise the packaged GTK application on composited X11 or layer-shell Wayland."""
 from pathlib import Path
 import json
 import os
@@ -227,6 +227,56 @@ class LinuxDesktop(unittest.TestCase):
         self.assertEqual(app.slider.get_value(), 50)
         self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 15)
 
+    def check_pause(self, app):
+        original = app.path.read_bytes()
+        short, long = app.durations.get_children()
+        short.clicked()
+        self.assertIn(app.remaining(), (299, 300))
+        self.assertEqual(app.pause_controls.get_visible_child(), app.resume)
+        self.assertTrue(app.enabled.get_active())
+        self.assertEqual(app.path.read_bytes(), original)
+        self.assertFalse(any(layer.get_visible() for layer in app.layers))
+        app.activate()
+        app.rebuild(app.panel.get_screen())
+        app.slider.set_value(50)
+        self.assertFalse(any(layer.get_visible() for layer in app.layers))
+        app.resume.clicked()
+        self.assertTrue(all(layer.get_visible() for layer in app.layers))
+        self.assertIsNone(app.timer)
+        long.clicked()
+        self.assertIn(app.remaining(), (899, 900))
+        app.enabled.set_active(False)
+        app.resume.clicked()
+        self.assertFalse(any(layer.get_visible() for layer in app.layers))
+        self.assertFalse(app.durations.is_sensitive())
+        app.enabled.set_active(True)
+        app.pause(None, 0.05)
+        app.enabled.set_active(False)
+        settle(lambda: app.timer is None)
+        self.assertFalse(any(layer.get_visible() for layer in app.layers))
+        self.assertFalse(json.loads(app.path.read_bytes())["enabled"])
+        app.enabled.set_active(True)
+        app.pause(None, 0.05)
+        settle(lambda: all(layer.get_mapped() for layer in app.layers))
+        self.assertIsNone(app.timer)
+        self.assertEqual(app.pause_controls.get_visible_child(), app.durations)
+
+    def check_unsupported(self):
+        # Run separately under Xvfb without xcompmgr.
+        with tempfile.TemporaryDirectory() as scratch:
+            os.environ["XDG_CONFIG_HOME"] = scratch
+            app = Paper()
+            self.assertTrue(app.register(None))
+            app.activate()
+            self.addCleanup(app.panel.destroy)
+            settle(app.panel.get_mapped)
+            self.assertTrue(app.unsupported.get_visible())
+            self.assertIn("X11", app.unsupported.get_text())
+            self.assertFalse(app.enabled.is_sensitive())
+            self.assertFalse(app.pause_controls.is_sensitive())
+            self.assertFalse(app.layers)
+            self.assertFalse(app.path.exists())
+
     def test_overlay(self):
         with tempfile.TemporaryDirectory() as scratch:
             os.environ["XDG_CONFIG_HOME"] = scratch
@@ -243,6 +293,7 @@ class LinuxDesktop(unittest.TestCase):
             self.assertEqual(app.slider.get_value(), 67)
             self.check_picker(app)
             self.check_selection(app)
+            self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 20)
             # Render the actual drawing callback into an isolated surface. The
             # layer must repeat at 512 physical pixels and respond to the slider.
             cairo = module["cairo"]
@@ -256,13 +307,17 @@ class LinuxDesktop(unittest.TestCase):
             initial = pixels()
             self.assertEqual(initial[:2048], initial[2048:4096])
             app.slider.set_value(0)
+            self.assertFalse(layer.get_visible())
             self.assertEqual(sum(pixels()[3::4]), 0)
             self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 0)
             app.slider.set_value(50)
             self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 15)
             self.assertLess(sum(pixels()[3::4]), sum(initial[3::4]))
             app.slider.set_value(100)
+            self.assertEqual(json.loads(app.path.read_bytes())["intensity"], 30)
             self.assertGreater(sum(pixels()[3::4]), sum(initial[3::4]))
+            self.check_pause(app)
+            layer = app.layers[0]
             self.assertIsNone(app.papers["ClassicMatte"].tick)
             app.enabled.set_active(False)
             self.assertFalse(layer.get_visible())
@@ -296,7 +351,10 @@ class LinuxDesktop(unittest.TestCase):
             app.rebuild(app.panel.get_screen())
             self.assertFalse(layer.get_visible())
             self.assertTrue(app.layers[0].get_visible())
+            app.durations.get_children()[0].clicked()
             app.panel.destroy()
+            self.assertIsNone(app.timer)
+            self.assertFalse(app.layers)
 
             # Start a fresh process with the same XDG settings and a free application bus name.
             subprocess.run(["dbus-run-session", "--", sys.executable, __file__,
@@ -312,6 +370,8 @@ class LinuxDesktop(unittest.TestCase):
                                                  tone="WarmPaper", intensity=5.1))
         self.assertEqual(restored.tone.get_active_id(), "WarmPaper")
         self.assertEqual(restored.slider.get_value(), 17)
+        self.assertIsNone(restored.timer)
+        self.assertTrue(all(layer.get_visible() for layer in restored.layers))
         self.check_picker(restored)
 
 
