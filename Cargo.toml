@@ -16,6 +16,7 @@ name = "matte-pulp"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Globalization",
