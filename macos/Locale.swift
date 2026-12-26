@@ -112,7 +112,7 @@ struct MenuText {
         product: "柔纸",
         toggle: "启用纸张纹理",
         textureMenu: "纹理",
-        intensityMenu: "强度",
+        intensityMenu: "纸纹强度",
         snooze5: "暂停 5 分钟",
         snooze15: "暂停 15 分钟",
         resume: "立即恢复",
@@ -317,6 +317,12 @@ struct MenuText {
     return language.text(
       "排除 \(name)", "Exclude \(name)", hant: "排除 \(name)", ja: "\(name) を除外", ko: "\(name) 제외",
       es: "Excluir \(name)", fr: "Exclure \(name)", de: "\(name) ausschließen")
+  }
+
+  var paperTextures: String {
+    language.text(
+      "纸张纹理", "Paper textures", hant: "紙張紋理", ja: "紙の質感", ko: "종이 질감", es: "Texturas de papel",
+      fr: "Textures du papier", de: "Papierstrukturen")
   }
 
   var paperSettings: String {

@@ -229,12 +229,31 @@ func settingsTests(_ scratch: URL) throws {
 }
 
 @MainActor
-func renderSyntheticSliderSnapshots(to evidence: URL) throws {
+func renderSyntheticSliderSnapshots(store: TextureStore, to evidence: URL) throws {
   try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
+  let swatches = store.swatches()
+  require(swatches.count == Settings.textures.count, "paper swatches cover the catalog")
+  require(swatches.values.allSatisfy { $0.width == 44 && $0.height == 44 }, "Pages crop size")
   for intensity in [15, 17, 20, 30] {
-    let view = IntensitySliderView(intensity: intensity)
+    let language: AppLanguage = intensity == 15 || intensity == 30 ? .en : .zhHans
+    let view = IntensitySliderView(
+      intensity: intensity, swatches: swatches, text: .make(language))
+    var settings = Settings()
+    settings.texture = language == .en ? "Parchment" : "BambooLaid"
+    settings.tone = .lightWarm
+    view.syncPaper(settings)
+    let panel = IntensityPanel(view: view)
+    panel.appearance = NSAppearance(named: intensity == 15 || intensity == 17 ? .darkAqua : .aqua)
+    require(
+      view.paperButtons.map(\.texture) == Settings.textures, "paper grid follows catalog order")
+    require(
+      view.paperButtons.filter { $0.state == .on }.map(\.texture) == [settings.texture],
+      "exactly the saved paper is checked")
+    require(view.tonePicker.selectedSegment == 1, "panel reflects the saved tone")
     view.wantsLayer = true
-    view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    view.effectiveAppearance.performAsCurrentDrawingAppearance {
+      view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
     view.layoutSubtreeIfNeeded()
     guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
       require(false, "slider bitmap rep creation")
@@ -359,7 +378,7 @@ func textureTests(resources: URL, evidence: URL) throws {
   require(
     fingerprints.count == Settings.textures.count * Settings.intensityRange.count,
     "all texture/intensity combinations differ")
-  try renderSyntheticSliderSnapshots(to: evidence)
+  try renderSyntheticSliderSnapshots(store: store, to: evidence)
   print(
     "PASS: \(store.catalog.count) textures x 16 intensities, monotonic strength, seamless repeats and 1x/2x equality"
   )
@@ -447,6 +466,7 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
       toggleItem.action == #selector(AppController.toggle) && toggleItem.state == .off,
       "approved reduction: native toggle title, action and state")
     let textureMenu = menu.item(withTitle: texture)!.submenu!
+    require(textureMenu.items.allSatisfy { $0.image != nil }, "every menu paper has a swatch")
     require(textureMenu.items.map(\.title) == textures, "approved reduction: native texture titles")
     require(
       textureMenu.items.map(\.state) == textures.indices.map({ $0 == 0 ? .on : .off }),
@@ -491,7 +511,7 @@ func nativeMenuTests(resources: URL, scratch: URL) throws {
     ],
     intensity: "Paper Settings - 17%…", snooze5: "Snooze 5 minutes", snooze15: "Snooze 15 minutes",
     resume: "Resume now", quit: "Quit MattePulp")
-  let slider = IntensitySliderView(intensity: 17).slider
+  let slider = IntensitySliderView(intensity: 17, swatches: controller.textures.swatches()).slider
   require(
     slider.minValue == 15 && slider.maxValue == 30 && slider.numberOfTickMarks == 16
       && slider.allowsTickMarkValuesOnly, "approved reduction: native slider bounds and ticks")
@@ -1036,7 +1056,11 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       windowNumber: panel.windowNumber, context: nil,
       characters: characters, charactersIgnoringModifiers: characters,
       isARepeat: false, keyCode: keyCode)!
-    if skipForegroundTests {
+    if skipForegroundTests && !panel.isKeyWindow {
+      // AppKit ignores keyDown on non-key sliders. Exercise the same key bindings
+      // without forcing the offscreen panel to take keyboard focus.
+      panel.firstResponder?.interpretKeyEvents([event])
+    } else if skipForegroundTests {
       panel.sendEvent(event)
     } else {
       NSApp.postEvent(event, atStart: false)
@@ -1056,19 +1080,19 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let view = panel!.contentView as! IntensitySliderView
     let slider = view.slider
     require(slider.window === panel, "slider lives in the native panel window")
-    require(view.texturePicker.indexOfSelectedItem == 2, "panel reflects menu texture")
-    view.texturePicker.selectItem(at: 4)
-    _ = view.texturePicker.sendAction(view.texturePicker.action, to: view.texturePicker.target)
+    require(view.paperButtons[2].state == .on, "panel reflects menu texture")
+    view.paperButtons[4].performClick(nil)
     require(
-      controller.settings.texture == "RicePaper" && currentOverlayIntensity() == 20,
+      controller.settings.texture == "RicePaper" && currentOverlayIntensity() == 20
+        && view.paperButtons[4].state == .on && view.paperButtons[2].state == .off
+        && (try? Settings.load(from: controller.settingsURL))?.texture == "RicePaper",
       "panel updates the texture without closing")
-    view.tonePicker.selectItem(at: 2)
+    view.tonePicker.selectedSegment = 2
     _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
     require(controller.settings.tone == .warmPaper && panel!.isVisible, "panel applies tone")
-    view.tonePicker.selectItem(at: 0)
+    view.tonePicker.selectedSegment = 0
     _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
-    view.texturePicker.selectItem(at: 2)
-    _ = view.texturePicker.sendAction(view.texturePicker.action, to: view.texturePicker.target)
+    view.paperButtons[2].performClick(nil)
     require(
       controller.settings.tone == .original && controller.settings.texture == "Parchment",
       "panel restores original combination")
@@ -1351,6 +1375,12 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       try FileManager.default.moveItem(at: url, to: backup)
       // Replacing settings.json with a directory guarantees atomic save fails predictably.
       try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      let savedTexture = controller.settings.texture
+      view.paperButtons.first { $0.texture != savedTexture }!.performClick(nil)
+      require(
+        controller.lastError == .saveFailed && controller.settings.texture == savedTexture
+          && view.paperButtons.filter { $0.state == .on }.map(\.texture) == [savedTexture],
+        "failed paper change restores the previous checkmark")
       view.percent = 24
       controller.previewIntensity(24)
       require(currentOverlayIntensity() == 24, "preview shows 24 before commit attempt")
@@ -1827,6 +1857,8 @@ struct Tests {
     if !fixturesOnly && !skipForeground, let reason = foregroundSessionFailure() {
       require(false, reason)
     }
+    // Establish the activation policy before any fixture creates an AppKit window.
+    app.setActivationPolicy(fixturesOnly || skipForeground ? .prohibited : .regular)
     try loginItemTests(resources: resources, scratch: scratch)
     try settingsTests(scratch)
     try scheduleTests(fixture: URL(fileURLWithPath: CommandLine.arguments[4]), scratch: scratch)
@@ -1836,12 +1868,10 @@ struct Tests {
     try nativeMenuTests(resources: resources, scratch: scratch)
     try renderSyntheticLanguagePickerSnapshots(to: evidence)
     if fixturesOnly {
-      app.setActivationPolicy(.prohibited)
       let fixture = TestDelegate(resources: resources, scratch: scratch, skipForegroundTests: true)
       try fixture.exerciseLanguagePicker()
       return
     }
-    app.setActivationPolicy(skipForeground ? .prohibited : .regular)
     let delegate = TestDelegate(
       resources: resources, scratch: scratch, skipForegroundTests: skipForeground)
     app.delegate = delegate

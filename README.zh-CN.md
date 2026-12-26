@@ -24,7 +24,7 @@
 
 ## 下载
 
-**macOS · Apple Silicon**　[本机编译](macos/README.md#build-and-run)后直接打开输出目录中的 `Sue-Paper.app`。首次启动时可选择界面语言。[新版下载页](https://suebwj.github.io/MattePulp/download.html)自动跟随浏览器语言，通过[签名与公证](macos/README.md#distribution)后才启用下载。下方为旧版公开下载。
+**macOS · Apple Silicon**　[本机编译](macos/README.md#build-and-run)后直接打开输出目录中的 `matte-pulp.app`。首次启动时可选择界面语言。[新版下载页](https://suebwj.github.io/MattePulp/download.html)自动跟随浏览器语言，通过[签名与公证](macos/README.md#distribution)后才启用下载。下方为旧版公开下载。
 
 | 平台 | 版本 | 下载 |
 |---|---|---|
@@ -109,7 +109,7 @@ cargo test --all-targets
 ```sh
 ./build-macos.sh /tmp/mattepulp-build
 ./test-macos.sh /tmp/mattepulp-build
-open /tmp/mattepulp-build/Sue-Paper.app
+open /tmp/mattepulp-build/matte-pulp.app
 ```
 
 如需只运行夹具检查而不启动应用，可使用 `./test-macos.sh /tmp/mattepulp-build --fixtures-only`。两种测试模式都会将构建出的应用图标与产品源图比较。

@@ -109,7 +109,7 @@ Requires macOS 12+, Rust stable, and Xcode 16+ (Swift 6):
 ```sh
 ./build-macos.sh /tmp/mattepulp-build
 ./test-macos.sh /tmp/mattepulp-build
-open /tmp/mattepulp-build/Sue-Paper.app
+open /tmp/mattepulp-build/matte-pulp.app
 ```
 
 For fixture-only checks without launching the app, use `./test-macos.sh /tmp/mattepulp-build --fixtures-only`. Both test modes check the built bundle's icon against the product source.
