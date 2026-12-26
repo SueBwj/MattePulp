@@ -438,6 +438,28 @@ struct MenuText {
 }
 
 extension AppLanguage {
+  var paperAutoSave: String {
+    text(
+      "纸张、强度和色调自动保存", "Paper, intensity and tone save automatically",
+      hant: "紙張、強度和色調自動儲存", ja: "用紙・強さ・色調は自動保存", ko: "종이, 강도, 색조는 자동 저장됩니다",
+      es: "Papel, intensidad y tono se guardan al instante",
+      fr: "Papier, intensité et teinte enregistrés aussitôt",
+      de: "Papier, Stärke und Farbton werden automatisch gespeichert")
+  }
+  var finishHint: String {
+    text(
+      "预览满意后，保存这张纸的质感", "Preview the finish, then save it for this paper.",
+      hant: "預覽滿意後，儲存這張紙的質感", ja: "プレビュー後、この用紙の質感を保存できます",
+      ko: "미리 본 후 이 종이의 질감을 저장하세요.", es: "Previsualiza el acabado y guárdalo para este papel.",
+      fr: "Prévisualisez la finition puis enregistrez-la pour ce papier.",
+      de: "Struktur prüfen und für dieses Papier speichern.")
+  }
+  var finishCancelled: String {
+    text(
+      "已取消质感预览", "Finish preview cancelled", hant: "已取消質感預覽", ja: "質感のプレビューを取り消しました",
+      ko: "질감 미리 보기 취소됨", es: "Vista previa del acabado cancelada",
+      fr: "Aperçu de la finition annulé", de: "Strukturvorschau abgebrochen")
+  }
   var finishTitle: String {
     text(
       "质感", "Finish", hant: "質感", ja: "質感", ko: "질감", es: "Acabado", fr: "Finition", de: "Struktur")

@@ -250,42 +250,54 @@ func settingsTests(_ scratch: URL) throws {
 }
 
 @MainActor
+func paperSnapshot(
+  _ panel: IntensityPanel, _ name: String, _ appearance: NSAppearance.Name, _ evidence: URL
+) throws {
+  panel.appearance = NSAppearance(named: appearance)
+  let view = panel.contentView!
+  panel.editor.wantsLayer = true
+  view.wantsLayer = true
+  view.effectiveAppearance.performAsCurrentDrawingAppearance {
+    let color = NSColor.windowBackgroundColor.cgColor
+    view.layer?.backgroundColor = color
+    panel.editor.layer?.backgroundColor = color
+  }
+  view.layoutSubtreeIfNeeded()
+  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+  view.cacheDisplay(in: view.bounds, to: rep)
+  try rep.representation(using: .png, properties: [:])!.write(
+    to: evidence.appendingPathComponent(name + ".png"))
+}
+
+@MainActor
 func renderSyntheticSliderSnapshots(store: TextureStore, to evidence: URL) throws {
   try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
   let swatches = store.swatches()
   require(swatches.count == Settings.textures.count, "paper swatches cover the catalog")
   require(swatches.values.allSatisfy { $0.width == 44 && $0.height == 44 }, "Pages crop size")
+  let samples = store.swatches(size: PaperButton.sampleSize)
+  require(
+    samples.count == swatches.count
+      && samples.values.allSatisfy { $0.width >= 100 && $0.height >= 48 },
+    "panel samples cover the wider crops")
   for intensity in [0, 5, 50, 67, 100] {
     let language: AppLanguage = intensity == 0 || intensity == 100 ? .en : .zhHans
     let view = IntensitySliderView(
-      intensity: intensity, swatches: swatches, text: .make(language))
+      intensity: intensity, swatches: samples, text: .make(language))
     var settings = Settings()
     settings.texture = language == .en ? "Parchment" : "BambooLaid"
     settings.tone = .lightWarm
     view.syncPaper(settings)
     let panel = IntensityPanel(view: view)
-    panel.appearance = NSAppearance(named: intensity == 0 || intensity == 5 ? .darkAqua : .aqua)
     require(
       view.paperButtons.map(\.texture) == Settings.textures, "paper grid follows catalog order")
     require(
       view.paperButtons.filter { $0.state == .on }.map(\.texture) == [settings.texture],
       "exactly the saved paper is checked")
     require(view.tonePicker.selectedSegment == 1, "panel reflects the saved tone")
-    view.wantsLayer = true
-    view.effectiveAppearance.performAsCurrentDrawingAppearance {
-      view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-    }
-    view.layoutSubtreeIfNeeded()
-    guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-      require(false, "slider bitmap rep creation")
-      return
-    }
-    view.cacheDisplay(in: view.bounds, to: rep)
-    guard let png = rep.representation(using: .png, properties: [:]) else {
-      require(false, "slider synthetic PNG encoding")
-      return
-    }
-    try png.write(to: evidence.appendingPathComponent("slider-\(intensity)-synthetic.png"))
+    try paperSnapshot(
+      panel, "slider-\(intensity)-synthetic", intensity == 0 || intensity == 5 ? .darkAqua : .aqua,
+      evidence)
   }
 }
 
@@ -710,7 +722,9 @@ func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throw
       "the preview callback reports a render error, not a failed save")
     check(enabled: false, renderFailed: true)
     editor.cancel.performClick(nil)
-    require(editor.status.stringValue.isEmpty, "cancel clears the failed preview")
+    require(
+      editor.status.stringValue == text.language.finishCancelled, "cancel clears the failed preview"
+    )
     check(enabled: false)
     app.intensityPanel?.close()
     app.previewIntensity(42)
@@ -1435,7 +1449,29 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let slider = view.slider
     require(slider.window === panel, "slider lives in the native panel window")
     require(view.paperButtons[2].state == .on, "panel reflects menu texture")
-    view.paperButtons[4].performClick(nil)
+    let rice = view.paperButtons[4]
+    let point = rice.convert(NSPoint(x: rice.bounds.midX, y: 25), to: nil)
+    require(panel!.contentView?.hitTest(point) === rice, "paper sample is clickable")
+    require(panel!.makeFirstResponder(rice) && panel!.firstResponder === rice, "paper takes focus")
+    func click(_ type: NSEvent.EventType) -> NSEvent {
+      NSEvent.mouseEvent(
+        with: type, location: point, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: panel!.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+        pressure: type == .leftMouseUp ? 0 : 1)!
+    }
+    let down = click(.leftMouseDown)
+    require(
+      rice.cell!.hitTest(for: down, in: rice.bounds, of: rice).contains(.trackableArea),
+      "the sample above the native radio title tracks clicks")
+    if rice.gestureRecognizers.isEmpty {
+      print("LIMIT: paper click via performClick on cell-tracking systems")
+      rice.performClick(nil)
+    } else {
+      panel!.sendEvent(down)
+      panel!.sendEvent(click(.leftMouseUp))
+    }
+    require(panel!.makeFirstResponder(slider), "return focus to intensity")
     require(
       controller.settings.texture == "RicePaper" && currentOverlayIntensity() == 67
         && view.paperButtons[4].state == .on && view.paperButtons[2].state == .off
@@ -1446,7 +1482,18 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     require(controller.settings.tone == .warmPaper && panel!.isVisible, "panel applies tone")
     view.tonePicker.selectedSegment = 0
     _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
-    view.paperButtons[2].performClick(nil)
+    let parchment = view.paperButtons[2]
+    require(panel!.makeFirstResponder(parchment), "focus another paper")
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+      panel!.sendEvent(
+        NSEvent.keyEvent(
+          with: type, location: .zero, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel!.windowNumber,
+          context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false,
+          keyCode: 49)!)
+    }
+    require(panel!.makeFirstResponder(slider), "return from paper selection")
+    print("PASS: paper sample hit testing, focus, selection, tone and Space key")
     require(
       controller.settings.tone == .original && controller.settings.texture == "Parchment",
       "panel restores original combination")
@@ -1759,6 +1806,10 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       "aborted tracking reverts overlay and slider UI without writing to disk")
     // Uncommitted preview cancelled by Escape must also revert overlay and leave disk untouched.
     let panel = slider.window as! IntensityPanel
+    view.finishEditor.presets.selectItem(at: 3)
+    _ = view.finishEditor.presets.sendAction(
+      view.finishEditor.presets.action, to: view.finishEditor.presets.target)
+    require(view.finishEditor.draft != controller.settings.finish, "finish pending before Escape")
     view.percent = 26
     controller.previewIntensity(26)
     require(
@@ -1782,6 +1833,9 @@ final class TestDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     controller.menuNeedsUpdate(menu)
     menu.performActionForItem(at: 2)
     let view = controller.intensityPanel!.editor
+    require(
+      view.finishEditor.draft == controller.settings.finish, "reopening discards the escaped finish"
+    )
     let url = controller.settingsURL
     let backup = url.deletingLastPathComponent().appendingPathComponent("settings-backup.json")
     do {
@@ -2306,23 +2360,59 @@ func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) thro
   print("PASS: shared finish vectors for both appearances, overrides, tones and damaged entries")
 
   for language in AppLanguage.allCases {
-    let view = IntensitySliderView(intensity: 67, swatches: store.swatches(), text: .make(language))
+    let view = IntensitySliderView(
+      intensity: 67, swatches: store.swatches(size: PaperButton.sampleSize), text: .make(language))
     view.syncPaper(Settings())
+    let initialHeight = view.frame.height
     let small = NSRect(x: 0, y: 0, width: 800, height: 480)
     let panel = IntensityPanel(view: view, visibleFrame: small)
     let editor = view.finishEditor
     require(
       editor.disclosure.state == .off && editor.sliders.count == 6, "advanced initially closed")
     require(editor.reset.frame.maxX < editor.cancel.frame.minX, "localized actions fit \(language)")
+    let labels = view.subviews.compactMap { $0 as? NSTextField }
+    let heading = labels.first { $0.stringValue == MenuText.make(language).paperTextures }!
+    let hint = labels.first { $0.stringValue == language.paperAutoSave }!
+    require(hint.frame.minX - heading.frame.maxX >= 12, "heading and save hint fit")
+    require(editor.presets.frame.maxX < editor.disclosure.frame.minX, "disclosure is clear")
+    require(
+      view.paperButtons.allSatisfy {
+        $0.cell?.accessibilityRole() == .radioButton && $0.accessibilityLabel() == $0.title
+      }, "radio labels")
+    require(panel.contentView!.bounds.contains(editor.footer.frame), "actions stay visible")
+    if language == .fr {
+      let paper = view.paperButtons[5]
+      let event = NSEvent.enterExitEvent(
+        with: .mouseEntered, location: paper.convert(NSPoint(x: 20, y: 20), to: nil),
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: panel.windowNumber, context: nil, eventNumber: 1,
+        trackingNumber: 0, userData: nil)!
+      paper.mouseEntered(with: event)
+      require(paper.state == .off, "hover does not change paper")
+      try paperSnapshot(panel, "finish-hover", .aqua, evidence)
+    }
     editor.disclosure.performClick(nil)
     require(
-      panel.frame.height <= small.height - 16 && view.frame.height > 800, "small panel scrolls")
+      panel.frame.height <= small.height - 16 && view.frame.height > panel.frame.height,
+      "small panel scrolls")
+    if language == .de {
+      editor.presets.selectItem(at: 4)
+      _ = editor.presets.sendAction(editor.presets.action, to: editor.presets.target)
+      try paperSnapshot(panel, "finish-small", .aqua, evidence)
+    }
     panel.makeFirstResponder(editor.sliders.last)
-    require(editor.sliders.last!.visibleRect.height > 0, "last knob reachable")
+    require(
+      panel.firstResponder === editor.sliders.last && editor.sliders.last!.visibleRect.height > 0,
+      "last knob reachable")
+    require(
+      panel.contentView!.bounds.contains(editor.footer.frame), "actions stay visible on expansion")
     panel.makeFirstResponder(view.paperButtons[0])
     require(view.paperButtons[0].visibleRect.height > 0, "scroll back to papers")
     editor.disclosure.performClick(nil)
-    require(view.frame.height == 620, "collapse restores height")
+    require(view.frame.height == initialHeight, "collapse restores height")
+    if language == .de {
+      try paperSnapshot(panel, "finish-small-top", .aqua, evidence)
+    }
   }
 
   let directory = scratch.appendingPathComponent("finish")
@@ -2345,18 +2435,6 @@ func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) thro
   let panel = app.makeIntensityPanel(visibleFrame: NSRect(x: 0, y: 0, width: 1200, height: 1000))
   let view = panel.editor
   let editor = view.finishEditor
-  func snapshot(_ name: String, _ appearance: NSAppearance.Name) throws {
-    panel.appearance = NSAppearance(named: appearance)
-    view.wantsLayer = true
-    view.effectiveAppearance.performAsCurrentDrawingAppearance {
-      view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-    }
-    view.layoutSubtreeIfNeeded()
-    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-    view.cacheDisplay(in: view.bounds, to: rep)
-    try rep.representation(using: .png, properties: [:])!.write(
-      to: evidence.appendingPathComponent(name + ".png"))
-  }
   func select(_ popup: NSPopUpButton, _ index: Int) {
     popup.selectItem(at: index)
     _ = popup.sendAction(popup.action, to: popup.target)
@@ -2390,9 +2468,10 @@ func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) thro
   print(
     "PASS: 100 continuous slider actions in \(elapsed * 1000) ms, settled in \(settled * 1000) ms, final pixels and scale reuse"
   )
-  try snapshot("finish-preview-dark", .darkAqua)
+  try paperSnapshot(panel, "finish-preview-dark", .darkAqua, evidence)
   editor.cancel.performClick(nil)
   require(app.paperImage === original && editor.draft == baseline.finish, "cancel restores pixels")
+  try paperSnapshot(panel, "finish-cancel", .darkAqua, evidence)
   select(editor.presets, 4)
   select(editor.backgrounds, 1)
   require(editor.sliders[2].accessibilityPerformDecrement(), "density adjusts")
@@ -2402,7 +2481,7 @@ func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) thro
     app.settings.finish == custom && app.settings.opacity == 20 && view.percent == 67,
     "save preserves precision")
   require(editor.status.stringValue == AppLanguage.zhHans.finishSaved, "success is visible")
-  try snapshot("finish-saved-light", .aqua)
+  try paperSnapshot(panel, "finish-saved-light", .aqua, evidence)
   require(editor.sliders[2].accessibilityPerformDecrement(), "try a different custom value")
   select(editor.presets, 1)
   editor.save.performClick(nil)
@@ -2433,7 +2512,7 @@ func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) thro
   require(
     app.settings == restored && app.paperImage === original
       && editor.status.stringValue == AppLanguage.zhHans.finishFailed, "save conflict rolls back")
-  try snapshot("finish-failure", .aqua)
+  try paperSnapshot(panel, "finish-failure", .aqua, evidence)
   try persisted.write(to: app.settingsURL)
   select(editor.presets, 5)
   require(
@@ -2442,6 +2521,25 @@ func finishTests(resources: URL, scratch: URL, evidence: URL, fixture: URL) thro
   select(editor.backgrounds, 1)
   editor.save.performClick(nil)
   require(app.settings.finish == custom, "retry saved custom")
+  try paperSnapshot(panel, "finish-retry", .aqua, evidence)
+  select(editor.presets, 3)
+  let current = try Data(contentsOf: app.settingsURL)
+  try source.write(to: app.settingsURL)
+  view.tonePicker.selectedSegment = 2
+  _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
+  require(
+    editor.status.stringValue == AppLanguage.zhHans.finishFailed && app.settings.tone == .lightWarm,
+    "tone failure is visible and reverts")
+  try current.write(to: app.settingsURL)
+  view.tonePicker.selectedSegment = 2
+  _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
+  require(
+    app.settings.tone == .warmPaper && editor.status.stringValue == AppLanguage.zhHans.finishPreview
+      && editor.draft.preset == .coarse,
+    "tone retry clears the failure")
+  view.tonePicker.selectedSegment = 1
+  _ = view.tonePicker.sendAction(view.tonePicker.action, to: view.tonePicker.target)
+  editor.cancel.performClick(nil)
   panel.setFrameOrigin(NSPoint(x: -10000, y: -10000))
   panel.orderBack(nil)
   select(editor.presets, 3)

@@ -11,26 +11,34 @@ final class FinishEditor: NSView {
   let status = NSTextField(labelWithString: "")
   private(set) var sliders: [NSSlider] = []
   private var percentages: [NSTextField] = []
-  private let advanced = NSView(frame: NSRect(x: 0, y: 74, width: 400, height: 232))
+  let footer: NSView
+  private let advanced: NSView
+  private let statusIcon = NSImageView()
   private let language: AppLanguage
   private var saved = PaperFinish()
-  private var showingRenderFailure = false
+  private enum Failure { case render, save }
+  private var failure: Failure?
   private(set) var draft = PaperFinish()
   var onPreview: ((PaperFinish) -> Void)?
   var onSave: ((PaperFinish) -> Bool)?
   var onCancel: (() -> Void)?
   var onExpand: ((CGFloat) -> Void)?
 
-  init(language: AppLanguage) {
+  init(language: AppLanguage, width: CGFloat) {
     self.language = language
-    super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 146))
+    footer = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 80))
+    advanced = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 232))
+    super.init(frame: NSRect(x: 0, y: 0, width: width, height: 58))
+    let separator = NSBox(frame: NSRect(x: 20, y: 56, width: width - 40, height: 1))
+    separator.boxType = .separator
+    separator.autoresizingMask = .minYMargin
+    addSubview(separator)
     let title = NSTextField(labelWithString: language.finishTitle)
-    title.font = .systemFont(ofSize: 13, weight: .semibold)
-    title.frame = NSRect(x: 16, y: 117, width: 125, height: 20)
+    title.font = .systemFont(ofSize: 14, weight: .semibold)
+    title.frame = NSRect(x: 20, y: 18, width: 76, height: 20)
     title.autoresizingMask = .minYMargin
     addSubview(title)
     presets.addItems(withTitles: language.presetLabels)
-    presets.frame = NSRect(x: 154, y: 110, width: 233, height: 30)
     presets.autoresizingMask = .minYMargin
     presets.setAccessibilityLabel(language.finishTitle)
     presets.target = self
@@ -45,9 +53,14 @@ final class FinishEditor: NSView {
     disclosure.alternateImage = NSImage(
       systemSymbolName: "chevron.down", accessibilityDescription: nil)
     disclosure.setButtonType(.toggle)
-    disclosure.frame = NSRect(x: 16, y: 79, width: 190, height: 22)
+    disclosure.sizeToFit()
+    let disclosureWidth = disclosure.frame.width + 8
+    disclosure.frame = NSRect(
+      x: width - 20 - disclosureWidth, y: 15, width: disclosureWidth, height: 28)
+    presets.frame = NSRect(x: 93, y: 14, width: disclosure.frame.minX - 105, height: 30)
     disclosure.autoresizingMask = .minYMargin
     disclosure.setAccessibilityLabel(language.finishAdvanced)
+    disclosure.setAccessibilityExpanded(false)
     disclosure.target = self
     disclosure.action = #selector(expand)
     addSubview(disclosure)
@@ -55,10 +68,10 @@ final class FinishEditor: NSView {
     advanced.isHidden = true
     addSubview(advanced)
     let background = NSTextField(labelWithString: language.finishBackground)
-    background.frame = NSRect(x: 16, y: 202, width: 135, height: 20)
+    background.frame = NSRect(x: 20, y: 202, width: 135, height: 20)
     advanced.addSubview(background)
     backgrounds.addItems(withTitles: language.modeLabels)
-    backgrounds.frame = NSRect(x: 154, y: 195, width: 233, height: 30)
+    backgrounds.frame = NSRect(x: 156, y: 195, width: width - 173, height: 30)
     backgrounds.setAccessibilityLabel(language.finishBackground)
     backgrounds.target = self
     backgrounds.action = #selector(chooseBackground)
@@ -67,10 +80,10 @@ final class FinishEditor: NSView {
     for (index, caption) in language.knobLabels.enumerated() {
       let y = CGFloat(5 - index) * 32 + 5
       let label = NSTextField(labelWithString: caption)
-      label.frame = NSRect(x: 16, y: y, width: 137, height: 20)
+      label.frame = NSRect(x: 20, y: y, width: 137, height: 20)
       label.font = .systemFont(ofSize: 12)
       advanced.addSubview(label)
-      let slider = PercentSlider(frame: NSRect(x: 155, y: y - 2, width: 179, height: 24))
+      let slider = PercentSlider(frame: NSRect(x: 159, y: y - 2, width: width - 237, height: 24))
       slider.minValue = Double(PaperFinish.limits[index].lowerBound)
       slider.maxValue = Double(PaperFinish.limits[index].upperBound)
       slider.isContinuous = true
@@ -85,29 +98,35 @@ final class FinishEditor: NSView {
       value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
       value.textColor = paperInk
       value.alignment = .right
-      value.frame = NSRect(x: 335, y: y, width: 49, height: 20)
+      value.frame = NSRect(x: width - 72, y: y, width: 52, height: 20)
       percentages.append(value)
       advanced.addSubview(value)
     }
 
+    let divider = NSBox(frame: NSRect(x: 20, y: 78, width: width - 40, height: 1))
+    divider.boxType = .separator
+    footer.addSubview(divider)
+    statusIcon.frame = NSRect(x: 20, y: 51, width: 16, height: 16)
+    statusIcon.setAccessibilityElement(false)
+    footer.addSubview(statusIcon)
     status.font = .systemFont(ofSize: 12)
-    status.frame = NSRect(x: 16, y: 49, width: 368, height: 20)
-    addSubview(status)
+    status.frame = NSRect(x: 42, y: 49, width: width - 62, height: 20)
+    footer.addSubview(status)
     func button(_ button: NSButton, _ title: String, _ action: Selector) {
       button.title = title
       button.bezelStyle = .rounded
       button.target = self
       button.action = action
       button.sizeToFit()
-      addSubview(button)
+      footer.addSubview(button)
     }
     button(reset, language.finishReset, #selector(restore))
     button(cancel, language.finishCancel, #selector(discard))
     button(save, language.finishSave, #selector(commit))
     save.keyEquivalent = "\r"
     save.bezelColor = paperInk
-    reset.setFrameOrigin(NSPoint(x: 16, y: 10))
-    save.setFrameOrigin(NSPoint(x: 384 - save.frame.width, y: 10))
+    reset.setFrameOrigin(NSPoint(x: 20, y: 10))
+    save.setFrameOrigin(NSPoint(x: width - 20 - save.frame.width, y: 10))
     cancel.setFrameOrigin(NSPoint(x: save.frame.minX - cancel.frame.width - 8, y: 10))
     reflect()
   }
@@ -134,9 +153,25 @@ final class FinishEditor: NSView {
     cancel.isEnabled = draft != saved
     reset.isEnabled =
       draft.preset != .original || draft.appearance != .auto || draft.custom != saved.custom
-    showingRenderFailure = false
-    status.textColor = .secondaryLabelColor
-    status.stringValue = draft == saved ? "" : language.finishPreview
+    failure = nil
+    if draft == saved {
+      show(language.finishHint, icon: "eye")
+    } else {
+      show(language.finishPreview, icon: "eye.fill", color: paperInk)
+    }
+  }
+
+  private func show(_ message: String, icon: String, color: NSColor = .secondaryLabelColor) {
+    guard status.stringValue != message else { return }
+    status.stringValue = message
+    status.textColor = color
+    statusIcon.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+    statusIcon.contentTintColor = failure == nil ? color : .systemRed
+    if let window, window.isVisible, message != language.finishHint {
+      NSAccessibility.post(
+        element: window, notification: .announcementRequested,
+        userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
   }
 
   private func preview() {
@@ -146,6 +181,7 @@ final class FinishEditor: NSView {
 
   @objc private func expand() {
     advanced.isHidden = disclosure.state != .on
+    disclosure.setAccessibilityExpanded(!advanced.isHidden)
     let delta = advanced.frame.height * (advanced.isHidden ? -1 : 1)
     setFrameSize(NSSize(width: frame.width, height: frame.height + delta))
     onExpand?(delta)
@@ -178,23 +214,26 @@ final class FinishEditor: NSView {
 
   @objc private func discard() {
     load(saved)
+    show(language.finishCancelled, icon: "arrow.uturn.backward")
     onCancel?()
   }
 
   func showSaveFailure() {
-    showingRenderFailure = false
-    status.textColor = .systemRed
-    status.stringValue = language.finishFailed
+    failure = .save
+    show(language.finishFailed, icon: "exclamationmark.triangle.fill", color: .labelColor)
+  }
+
+  func clearSaveFailure() {
+    if failure == .save { reflect() }
   }
 
   func showRenderFailure() {
-    showingRenderFailure = true
-    status.textColor = .systemRed
-    status.stringValue = language.finishRenderFailed
+    failure = .render
+    show(language.finishRenderFailed, icon: "exclamationmark.triangle.fill", color: .labelColor)
   }
 
   func clearRenderFailure() {
-    if showingRenderFailure { reflect() }
+    if failure == .render { reflect() }
   }
 
   @objc private func commit() {
@@ -205,8 +244,7 @@ final class FinishEditor: NSView {
     load(saved)
     if onSave?(confirmed) == true {
       load(confirmed)
-      status.textColor = paperInk
-      status.stringValue = language.finishSaved
+      show(language.finishSaved, icon: "checkmark.circle.fill", color: paperInk)
     }
   }
 }
