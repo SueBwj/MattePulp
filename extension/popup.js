@@ -279,7 +279,7 @@ export function initPopup(root = document, api = chrome) {
     render();
 
     const response = await send({type: 'apply', texture, intensity, tone, fields, persist: Boolean(fields),
-      ...(state.finish && {finish:state.finish})});
+      ...(!fields && state.finish && {finish:state.finish})});
     applying = false;
     if (seq !== uiSeq || response?.cancelled) return;
     pendingFields.clear();
@@ -432,8 +432,31 @@ export function initPopup(root = document, api = chrome) {
     });
   });
 
+  async function loadState() {
+    const seq = ++uiSeq;
+    const response = await send({type: 'get-state'});
+    if (seq !== uiSeq) return;
+    state.ready = true;
+    state.noticeMessage = '';
+    state.retry = null;
+    if (response?.ok) applyServerState(response);
+    if (!response?.ok || !state.supported) {
+      state.supported = false;
+      state.noticeMessage = message('blocked');
+    } else if (response.storageLoadFailed) {
+      state.noticeMessage = message('loadFailed');
+      state.retry = {type:'get-state'};
+    }
+    render();
+  }
+
   retryBtn.addEventListener('click', () => {
     if (!state.ready || !state.supported || !state.retry) return;
+    if (state.retry.type === 'get-state') {
+      retryBtn.disabled = true;
+      void loadState();
+      return;
+    }
     const {texture, intensity, fields, tone} = state.retry;
     void commitApply(texture, intensity, fields, tone);
   });
@@ -452,20 +475,7 @@ export function initPopup(root = document, api = chrome) {
         return;
       }
       state.tabId = tabId;
-      const response = await send({type: 'get-state'});
-      state.ready = true;
-      if (response?.ok) {
-        applyServerState(response);
-        if (!response.supported) {
-          state.noticeMessage = message('blocked');
-        } else if (response.storageLoadFailed) {
-          state.noticeMessage = message('loadFailed');
-        }
-      } else {
-        state.supported = false;
-        state.noticeMessage = message('blocked');
-      }
-      render();
+      await loadState();
     } catch {
       state.ready = true;
       state.supported = false;

@@ -45,7 +45,7 @@
     "message": "No se pudo actualizar la textura de papel."
   },
   "loadFailed": {
-    "message": "No se pudieron cargar los ajustes. Se usarán los valores predeterminados."
+    "message": "No se pudieron cargar los ajustes guardados."
   },
   "shown": {
     "message": "Textura de papel activada en esta página."

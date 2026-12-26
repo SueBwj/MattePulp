@@ -45,7 +45,7 @@
     "message": "Papierstruktur konnte nicht aktualisiert werden."
   },
   "loadFailed": {
-    "message": "Einstellungen nicht lesbar. Standardwerte werden verwendet."
+    "message": "Gespeicherte Einstellungen konnten nicht geladen werden."
   },
   "shown": {
     "message": "Papierstruktur auf dieser Seite aktiviert."

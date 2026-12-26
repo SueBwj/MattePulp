@@ -45,7 +45,7 @@
     "message": "未能更新当前网页纸层"
   },
   "loadFailed": {
-    "message": "未能读取已存偏好，已使用默认设置"
+    "message": "未能读取已存设置"
   },
   "shown": {
     "message": "已显示当前页纸层。"
