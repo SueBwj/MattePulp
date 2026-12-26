@@ -1379,13 +1379,22 @@ async function navigationRace(t, mode) {
     session, local, draws, complete, restart,
     loading: () => chromeHooks.updated(911, {status:'loading'}),
     send: (type, paper) => handleMessage({tabId:911, type, ...paper}),
-    finish(deny = false) {
-      if (deny) release.reject(Error('Access revoked'));
+    finish(error) {
+      if (error) release.reject(error);
       else release.resolve();
       return pending;
     },
   };
 }
+
+test('Chrome removing the old top frame before loading preserves the session for reload', async t => {
+  const race = await navigationRace(t, 'removed-frame');
+  await race.finish(Error('Frame with ID 0 was removed.'));
+  race.loading();
+  await race.complete();
+  assert.deepEqual(race.session['active-tab-911'], oldPaper);
+  assert.deepEqual(race.draws, [911]);
+});
 
 test('Late navigation injection cannot replace a successful close and reopen', async t => {
   const race = await navigationRace(t, 'reopen');
@@ -1408,7 +1417,7 @@ for (const mode of ['loading', 'overlapping complete', 'restart', 'no durable st
     }
     const next = mode === 'overlapping complete' ? race.complete() : undefined;
     await race.complete(912);
-    await race.finish(true);
+    await race.finish(Error('Access revoked'));
     await next;
     await race.complete();
     assert.deepEqual(race.draws, [912]);
@@ -1432,7 +1441,7 @@ for (const paper of [newPaper, oldPaper]) {
     const race = await navigationRace(t, paper.texture);
     race.loading();
     assert.ok((await race.send('apply', paper)).ok);
-    await race.finish(true);
+    await race.finish(Error('Access revoked'));
     await race.complete();
     assert.deepEqual(race.session['active-tab-911'], paper);
     assert.deepEqual(race.draws, [911,911]);
@@ -1497,7 +1506,7 @@ for (const succeeds of [true, false]) {
     };
     const apply = race.send('apply', newPaper);
     await writing.promise;
-    const denial = race.finish(true);
+    const denial = race.finish(Error('Access revoked'));
     release.resolve();
     const [result] = await Promise.all([apply, denial]);
     assert.equal(result.ok, succeeds);
