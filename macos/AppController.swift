@@ -7,7 +7,7 @@ enum StartupError: Error { case alreadyRunning, lockUnavailable }
 final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   let settingsURL: URL
   let textures: TextureStore
-  private lazy var renderer = TileRenderer(textures)
+  private let renderer: TileRenderer
   private var appearanceObservation: NSKeyValueObservation?
   private var previewFinish: PaperFinish?
   private var displayedKey: TileKey?
@@ -21,7 +21,9 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private(set) var visibility = Visibility()
   private(set) var overlays: [Overlay] = []
   private(set) var statusItem: NSStatusItem?
+  // Settings recovery must outlive independent display and preview failures.
   private(set) var lastError: MenuNotice?
+  private var displayError: MenuNotice?
   /// One full-strength tile per active paper. Dragging only changes the draw alpha.
   private(set) var paperImage: CGImage?
   private var strength: Double {
@@ -60,9 +62,13 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   private weak var toggleItem: NSMenuItem?
   private weak var visibilityItem: NSMenuItem?
 
-  init(settingsDirectory: URL, resources: URL, loginItem: LoginItem = .unavailable) throws {
+  init(
+    settingsDirectory: URL, resources: URL, loginItem: LoginItem = .unavailable,
+    renderTile: @escaping TileRenderer.Render = { try $0.render($1) }
+  ) throws {
     settingsURL = settingsDirectory.appendingPathComponent("settings.json")
     textures = try TextureStore(directory: resources.appendingPathComponent("Textures"))
+    renderer = TileRenderer(textures, render: renderTile)
     self.loginItem = loginItem
     super.init()
   }
@@ -183,6 +189,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     }
     let previous = overlays
     overlays = replacements
+    if displayError == .displaysFailed { displayError = nil }
     applyVisibility()
     for overlay in previous { overlay.close() }
   }
@@ -249,7 +256,13 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   }
 
   private func record(_ error: Error, notice: MenuNotice) {
-    lastError = notice
+    switch notice {
+    case .displaysFailed, .renderFailed:
+      displayError = notice
+      if notice == .renderFailed { intensityPanel?.editor.finishEditor.showRenderFailure() }
+    case .loadFailed, .partialSettings, .saveFailed:
+      lastError = notice
+    }
     // Avoid logging app identities, paths, or other desktop metadata.
     fputs("MattePulp: \(notice.logSummary) (\((error as NSError).code))\n", stderr)
   }
@@ -267,6 +280,10 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   }
 
   private func display(_ image: CGImage, key: TileKey, scale: CGFloat) {
+    if displayError == .renderFailed {
+      displayError = nil
+      intensityPanel?.editor.finishEditor.clearRenderFailure()
+    }
     displayedKey = key
     paperImage = image
     textureScale = scale
@@ -295,8 +312,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
         }
         self.display(image, key: renderedKey, scale: finish.scale)
       case .failure(let error):
-        self.record(error, notice: .displaysFailed)
-        self.intensityPanel?.editor.finishEditor.showFailure()
+        self.record(error, notice: .renderFailed)
       }
     }
   }
@@ -308,7 +324,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     do {
       display(try renderer.image(key), key: key, scale: settings.finish.scale)
     } catch {
-      record(error, notice: .displaysFailed)
+      record(error, notice: .renderFailed)
     }
   }
 
@@ -317,14 +333,22 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     let editor = intensityPanel?.editor
     defer { editor?.syncPaper(settings) }
     guard settingsFile != nil else {
+      if savingFinish { cancelFinish() }
       lastError = .loadFailed
-      editor?.finishEditor.showFailure()
+      editor?.finishEditor.showSaveFailure()
+      return false
+    }
+    let draft = savingFinish || updated.texture != settings.texture ? nil : previewFinish
+    let key = tileKey(updated, finish: draft)
+    let image: CGImage
+    do {
+      image = try renderer.image(key)
+    } catch {
+      if savingFinish { cancelFinish() }
+      record(error, notice: .renderFailed)
       return false
     }
     do {
-      let draft = savingFinish || updated.texture != settings.texture ? nil : previewFinish
-      let key = tileKey(updated, finish: draft)
-      let image = try renderer.image(key)
       try settingsFile?.save(updated)
       renderer.cancel()
       previewFinish = draft
@@ -337,8 +361,9 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       applyVisibility()
       return true
     } catch {
+      if savingFinish { cancelFinish() }
       record(error, notice: .saveFailed)
-      editor?.finishEditor.showFailure()
+      editor?.finishEditor.showSaveFailure()
       return false
     }
   }
@@ -416,9 +441,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
       guard let self else { return false }
       var updated = self.settings
       updated.finish = finish
-      if self.change(updated, savingFinish: true) { return true }
-      self.cancelFinish()
-      return false
+      return self.change(updated, savingFinish: true)
     }
     view.onPaperChange = { [weak self] texture, tone in
       guard let self else { return }
@@ -672,10 +695,9 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     }
     if let lastError {
       item(text.notice(lastError), nil)
-      if lastError != .displaysFailed {
-        item(text.showSettingsFolder, #selector(showSettingsFolder))
-      }
+      item(text.showSettingsFolder, #selector(showSettingsFolder))
     }
+    if let displayError { item(text.notice(displayError), nil) }
     menu.addItem(.separator())
     appendLoginItemMenu(to: menu, text: text)
     menu.addItem(.separator())

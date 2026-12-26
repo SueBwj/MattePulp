@@ -105,6 +105,7 @@ enum MenuNotice {
   case partialSettings
   case loadFailed
   case displaysFailed
+  case renderFailed
   case saveFailed
 
   var logSummary: String {
@@ -112,6 +113,7 @@ enum MenuNotice {
     case .partialSettings: "Partial settings recovery"
     case .loadFailed: "Could not load settings; using defaults"
     case .displaysFailed: "Could not update displays"
+    case .renderFailed: "Could not render paper finish"
     case .saveFailed: "Change not saved; check settings storage and app resources"
     }
   }
@@ -423,6 +425,7 @@ struct MenuText {
         de: "Teilweise wiederhergestellt. Beim Speichern wird das Original gesichert")
     case .loadFailed: loadFailed
     case .displaysFailed: displaysFailed
+    case .renderFailed: language.finishRenderFailed
     case .saveFailed: saveFailed
     }
   }
@@ -463,6 +466,14 @@ extension AppLanguage {
     text(
       "已保存质感", "Finish saved", hant: "已儲存質感", ja: "質感を保存しました", ko: "질감 저장됨", es: "Acabado guardado",
       fr: "Finition enregistrée", de: "Struktur gespeichert")
+  }
+  var finishRenderFailed: String {
+    text(
+      "无法渲染纸张质感", "Could not render the paper finish", hant: "無法算繪紙張質感",
+      ja: "紙の質感を描画できません", ko: "종이 질감을 렌더링할 수 없습니다",
+      es: "No se pudo mostrar el acabado del papel",
+      fr: "Impossible d’afficher la finition du papier",
+      de: "Papierstruktur konnte nicht dargestellt werden")
   }
   var finishFailed: String {
     text(

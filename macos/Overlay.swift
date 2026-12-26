@@ -123,13 +123,18 @@ struct TileKey: Equatable, Sendable {
 
 @MainActor
 final class TileRenderer {
+  typealias Render = @Sendable (TileKey, Data) throws -> CGImage
+  private let render: Render
   private let store: TextureStore
   private var neutral: (texture: String, data: Data)?
   private var recent: [(TileKey, CGImage)] = []
   private var requested: TileKey?
   private var running = false
 
-  init(_ store: TextureStore) { self.store = store }
+  init(_ store: TextureStore, render: @escaping Render) {
+    self.store = store
+    self.render = render
+  }
 
   private func source(_ texture: String) throws -> Data {
     if let neutral, neutral.texture == texture { return neutral.data }
@@ -145,7 +150,7 @@ final class TileRenderer {
 
   func image(_ key: TileKey) throws -> CGImage {
     if let cached = recent.first(where: { $0.0 == key }) { return cached.1 }
-    let image = try key.render(source(key.texture))
+    let image = try render(key, source(key.texture))
     remember(key, image)
     return image
   }
@@ -169,8 +174,8 @@ final class TileRenderer {
       while let next = requested {
         do {
           let data = try source(next.texture)
-          let image = try await Task.detached(priority: .userInitiated) {
-            try next.render(data)
+          let image = try await Task.detached(priority: .userInitiated) { [render] in
+            try render(next, data)
           }.value
           guard requested == next else { continue }
           requested = nil

@@ -14,6 +14,7 @@ final class FinishEditor: NSView {
   private let advanced = NSView(frame: NSRect(x: 0, y: 74, width: 400, height: 232))
   private let language: AppLanguage
   private var saved = PaperFinish()
+  private var showingRenderFailure = false
   private(set) var draft = PaperFinish()
   var onPreview: ((PaperFinish) -> Void)?
   var onSave: ((PaperFinish) -> Bool)?
@@ -133,6 +134,7 @@ final class FinishEditor: NSView {
     cancel.isEnabled = draft != saved
     reset.isEnabled =
       draft.preset != .original || draft.appearance != .auto || draft.custom != saved.custom
+    showingRenderFailure = false
     status.textColor = .secondaryLabelColor
     status.stringValue = draft == saved ? "" : language.finishPreview
   }
@@ -179,22 +181,32 @@ final class FinishEditor: NSView {
     onCancel?()
   }
 
-  func showFailure() {
+  func showSaveFailure() {
+    showingRenderFailure = false
     status.textColor = .systemRed
     status.stringValue = language.finishFailed
+  }
+
+  func showRenderFailure() {
+    showingRenderFailure = true
+    status.textColor = .systemRed
+    status.stringValue = language.finishRenderFailed
+  }
+
+  func clearRenderFailure() {
+    if showingRenderFailure { reflect() }
   }
 
   @objc private func commit() {
     // A preset save must not replace the last confirmed custom controls with a trial edit.
     var confirmed = draft
     if confirmed.preset != .custom { confirmed.custom = saved.custom }
+    // Roll back before the callback so its specific failure message stays visible.
+    load(saved)
     if onSave?(confirmed) == true {
       load(confirmed)
       status.textColor = paperInk
       status.stringValue = language.finishSaved
-    } else {
-      load(saved)
-      showFailure()
     }
   }
 }

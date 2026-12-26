@@ -641,8 +641,15 @@ func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throw
       try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
     }
 
+    // Keep the real preview queue and cache. Fail only the coarse finish.
+    let coarse = PaperFinish(entry: .object(["preset": .string("coarse")]))
     func launch() throws -> AppController {
-      let app = try AppController(settingsDirectory: directory, resources: resources)
+      let app = try AppController(settingsDirectory: directory, resources: resources) { key, data in
+        if key == TileKey(texture: key.texture, tone: key.tone, finish: coarse) {
+          throw NSError(domain: "Fixture", code: 3)
+        }
+        return try key.render(data)
+      }
       app.foregroundIdentityProvider = { "com.example.fixture" }
       if fixturesOnly { app.screensProvider = { [] } }
       try app.start()
@@ -651,7 +658,7 @@ func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throw
     let app = try launch()
     let menu = app.statusItem!.menu!
     let text = MenuText.resolved(saved: nil)
-    func check(enabled: Bool) {
+    func check(enabled: Bool, renderFailed: Bool = false) {
       require(
         menu.items[0].state == (enabled ? .on : .off),
         "the current menu reflects the manual switch immediately")
@@ -667,13 +674,45 @@ func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throw
         "\(scenario): manual switch, status, menu and overlays must agree on enabled=\(enabled)")
       require(
         app.lastError == .loadFailed && menu.item(withTitle: text.loadFailed) != nil
+          && menu.item(withTitle: text.showSettingsFolder)?.isEnabled == true
           && menu.item(withTitle: text.showSettingsFolder)?.action
             == #selector(AppController.showSettingsFolder),
         "session changes retain the recovery notice and settings folder action")
+      require(
+        (menu.item(withTitle: text.language.finishRenderFailed) != nil) == renderFailed,
+        "the menu reports rendering failures separately until rendering recovers")
     }
     check(enabled: true)
     menu.performActionForItem(at: 0)
     check(enabled: false)
+    func previewCoarse(_ controller: AppController) -> FinishEditor {
+      controller.presentIntensityPanel = { panel, _ in
+        panel.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        panel.orderBack(nil)
+      }
+      let menu = controller.statusItem!.menu!
+      let title = text.intensityTitle(controller.settings.intensity)
+      let index = menu.indexOfItem(withTitle: title)
+      require(index >= 0, "paper settings available while switched off")
+      menu.performActionForItem(at: index)
+      let editor = controller.intensityPanel!.editor.finishEditor
+      editor.presets.selectItem(at: PaperFinish.Preset.allCases.firstIndex(of: .coarse)!)
+      _ = editor.presets.sendAction(editor.presets.action, to: editor.presets.target)
+      return editor
+    }
+    let editor = previewCoarse(app)
+    let deadline = Date().addingTimeInterval(3)
+    while editor.status.stringValue == text.language.finishPreview && Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    require(
+      editor.status.stringValue == text.language.finishRenderFailed,
+      "the preview callback reports a render error, not a failed save")
+    check(enabled: false, renderFailed: true)
+    editor.cancel.performClick(nil)
+    require(editor.status.stringValue.isEmpty, "cancel clears the failed preview")
+    check(enabled: false)
+    app.intensityPanel?.close()
     app.previewIntensity(42)
     app.commitIntensity()
     require(app.settings.intensity == Settings().intensity, "other edits still roll back")
@@ -708,7 +747,9 @@ func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throw
 
     let restarted = try launch()
     require(
-      restarted.lastError == .loadFailed && restarted.settings.enabled,
+      restarted.lastError == .loadFailed && restarted.settings.enabled
+        && (fixturesOnly || !restarted.overlays.isEmpty)
+        && restarted.overlays.allSatisfy { $0.isVisible },
       "temporary off expires on relaunch")
     restarted.shutdown()
     if scenario == "denied" {
@@ -722,7 +763,18 @@ func readOnlyToggleTests(resources: URL, scratch: URL, fixturesOnly: Bool) throw
     recovered.toggle()
     saved.enabled = true
     require((try? Settings.load(from: url)) == saved, "repair restores normal persistence")
-    print("PASS: \(scenario) settings, temporary off, visibility refresh, restart and repair")
+    let writable = previewCoarse(recovered)
+    writable.save.performClick(nil)
+    let reopened = recovered.statusItem!.menu!
+    recovered.populateMenu(reopened, foreground: nil)
+    require(
+      writable.status.stringValue == text.language.finishRenderFailed
+        && reopened.item(withTitle: text.language.finishRenderFailed) != nil
+        && reopened.item(withTitle: text.showSettingsFolder) == nil
+        && recovered.lastError == nil && recovered.settings == saved
+        && (try? Settings.load(from: url)) == saved,
+      "rendering during save cannot be mistaken for a settings error")
+    print("PASS: \(scenario) settings, temporary off, failed render, recovery menu and restart")
   }
 }
 
