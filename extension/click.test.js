@@ -127,6 +127,7 @@ function documentHarness(t) {
   Object.defineProperty(globalThis, 'location', {get() { throw Error('unexpected location read'); }});
   t.after(() => {
     globalThis.__mattepulp_overlay_controller__?.remove?.();
+    delete globalThis.__mattepulp_order__;
     for (const [name, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete globalThis[name];
@@ -226,7 +227,15 @@ const chromeHooks = {
 
 function installChromeProxy(t, impl) {
   const saved = globalThis.chrome;
+  const db = globalThis.indexedDB;
+  // Browser tests cover actual transactions. The in-memory harness has no durable fallback.
+  globalThis.indexedDB = {
+    databases: async () => [],
+    open() { throw Error('IndexedDB unavailable'); },
+  };
   t.after(() => {
+    if (db === undefined) delete globalThis.indexedDB;
+    else globalThis.indexedDB = db;
     if (saved === undefined) delete globalThis.chrome;
     else globalThis.chrome = saved;
   });
@@ -1330,3 +1339,170 @@ test('An already dispatched navigation render cannot bring paper back after clos
   assert.equal(nodes.size, 0);
   assert.deepEqual(session, {});
 });
+
+const oldPaper = {texture:'Parchment', intensity:20.2, tone:'Original'};
+const newPaper = {texture:'ClassicMatte', intensity:15, tone:'Original'};
+
+async function navigationRace(t, mode) {
+  documentHarness(t);
+  const session = {'active-tab-911':oldPaper, 'active-tab-912':newPaper};
+  const local = {...newPaper};
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const draws = [];
+  let delay = true;
+  installChromeProxy(t, {
+    session: {
+      get: async key => ({[key]:session[key]}),
+      remove: async key => { delete session[key]; },
+      set: async values => Object.assign(session, values),
+    },
+    storageGet: async key => Array.isArray(key) ? {...local} : {[key]:local[key]},
+    storageSet: async values => Object.assign(local, values),
+    storageRemove: async key => { delete local[key]; },
+    executeScript: async ({func, args, target:{tabId}}) => {
+      if (func === applyOverlay && tabId === 911 && delay) {
+        delay = false;
+        started.resolve();
+        await release.promise;
+      }
+      if (func === applyOverlay) draws.push(tabId);
+      if (tabId === 912) return [{result:{status:'shown'}}];
+      return [{result:await func(...(args ?? []))}];
+    },
+  });
+  const restart = suffix => import(`./background.js?race=${mode}-${suffix}`);
+  const {handleMessage} = await restart('initial');
+  const complete = (id = 911) => chromeHooks.updated(id, {status:'complete'});
+  const pending = complete();
+  await started.promise;
+  return {
+    session, local, draws, complete, restart,
+    loading: () => chromeHooks.updated(911, {status:'loading'}),
+    send: (type, paper) => handleMessage({tabId:911, type, ...paper}),
+    finish(deny = false) {
+      if (deny) release.reject(Error('Access revoked'));
+      else release.resolve();
+      return pending;
+    },
+  };
+}
+
+test('Late navigation injection cannot replace a successful close and reopen', async t => {
+  const race = await navigationRace(t, 'reopen');
+  assert.ok((await race.send('close')).ok);
+  assert.ok((await race.send('apply', newPaper)).ok);
+  await race.finish();
+  assert.deepEqual(inspectOverlay(), {active:true, textureId:'ClassicMatte', intensity:15, tone:'Original'});
+  assert.deepEqual(race.session['active-tab-911'], newPaper);
+  assert.deepEqual(race.local, newPaper);
+});
+
+for (const mode of ['loading', 'overlapping complete', 'restart', 'no durable storage']) {
+  test(`Denied navigation after loading: ${mode}`, async t => {
+    const race = await navigationRace(t, mode);
+    race.loading();
+    if (mode === 'restart' || mode === 'no durable storage') {
+      const fail = async () => { throw Error('Read only'); };
+      chrome.storage.session.remove = chrome.storage.session.set = fail;
+      if (mode === 'no durable storage') chrome.storage.local.set = fail;
+    }
+    const next = mode === 'overlapping complete' ? race.complete() : undefined;
+    await race.complete(912);
+    await race.finish(true);
+    await next;
+    await race.complete();
+    assert.deepEqual(race.draws, [912]);
+    assert.deepEqual(race.session['active-tab-912'], newPaper);
+    if (mode === 'restart' || mode === 'no durable storage') {
+      await race.restart('reload');
+      await race.complete();
+      // Without any durable writes the next worker can only see the old session.
+      assert.deepEqual(race.draws, mode === 'restart' ? [912] : [912,911]);
+    } else {
+      assert.equal(race.session['active-tab-911'], undefined);
+      assert.ok((await race.send('apply', newPaper)).ok);
+      await race.complete();
+      assert.deepEqual(race.draws, [912,911,911]);
+    }
+  });
+}
+
+for (const paper of [newPaper, oldPaper]) {
+  test(`Old denial cannot revoke a new ${paper.texture} session`, async t => {
+    const race = await navigationRace(t, paper.texture);
+    race.loading();
+    assert.ok((await race.send('apply', paper)).ok);
+    await race.finish(true);
+    await race.complete();
+    assert.deepEqual(race.session['active-tab-911'], paper);
+    assert.deepEqual(race.draws, [911,911]);
+  });
+}
+
+for (const source of ['session', 'marker', 'fallback']) {
+  test(`Transient ${source} read failure pauses one restore without invalidation`, async t => {
+    const race = await navigationRace(t, source);
+    await race.finish();
+    closeOverlay();
+    const area = source === 'fallback' ? indexedDB : source === 'session' ? chrome.storage.session : chrome.storage.local;
+    const method = source === 'fallback' ? 'databases' : 'get';
+    const get = area[method];
+    area[method] = async key => {
+      area[method] = get;
+      throw Error('Read unavailable: ' + key);
+    };
+    await race.complete();
+    assert.deepEqual(race.draws, [911]);
+    assert.deepEqual(race.session['active-tab-911'], oldPaper);
+    assert.deepEqual(race.local, newPaper);
+    await race.complete();
+    assert.deepEqual(race.draws, [911,911]);
+  });
+}
+
+test('Delayed cleanup in a replacement document cannot close a newer enable', async t => {
+  const race = await navigationRace(t, 'cleanup');
+  assert.ok((await race.send('close')).ok);
+  // The old injection reaches a fresh isolated world that missed the close.
+  delete globalThis.__mattepulp_order__;
+  const execute = chrome.scripting.executeScript;
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  chrome.scripting.executeScript = async request => {
+    if (request.func === closeOverlay) {
+      started.resolve();
+      await release.promise;
+    }
+    return execute(request);
+  };
+  const pending = race.finish();
+  await started.promise;
+  assert.ok((await race.send('apply', newPaper)).ok);
+  release.resolve();
+  await pending;
+  assert.deepEqual(inspectOverlay(), {active:true, textureId:'ClassicMatte', intensity:15, tone:'Original'});
+  assert.deepEqual(race.session['active-tab-911'], newPaper);
+});
+
+for (const succeeds of [true, false]) {
+  test(`Denial queued during a ${succeeds ? 'successful' : 'failed'} replacement write`, async t => {
+    const race = await navigationRace(t, 'queued-' + succeeds);
+    race.loading();
+    const writing = Promise.withResolvers(), release = Promise.withResolvers();
+    const set = chrome.storage.session.set;
+    chrome.storage.session.set = async values => {
+      writing.resolve();
+      await release.promise;
+      if (!succeeds) throw Error('Session write failed');
+      return set(values);
+    };
+    const apply = race.send('apply', newPaper);
+    await writing.promise;
+    const denial = race.finish(true);
+    release.resolve();
+    const [result] = await Promise.all([apply, denial]);
+    assert.equal(result.ok, succeeds);
+    assert.deepEqual(race.session['active-tab-911'], succeeds ? newPaper : undefined);
+    await race.complete();
+    assert.deepEqual(race.draws, succeeds ? [911,911] : [911]);
+  });
+}

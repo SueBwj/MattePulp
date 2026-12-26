@@ -716,6 +716,111 @@ async function checkStudioSettings(page) {
   console.log('Studio settings import, invalid-file rollback, local storage, download and reset passed.');
 }
 
+async function checkNavigationRaces(extensionId, page, background) {
+  const tabId = await background('chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.id)');
+  const key = 'active-tab-' + tabId;
+  const session = () => background(`chrome.storage.session.get('${key}').then(data => data['${key}'] ?? null)`);
+  const reload = async () => {
+    const loaded = page.event('Page.loadEventFired');
+    await page.call('Page.reload');
+    await within(loaded, 'Navigation race reload');
+  };
+  async function delayRestore() {
+    await background(`(() => {
+      const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+      const started = Promise.withResolvers(), release = Promise.withResolvers(), done = Promise.withResolvers();
+      globalThis.restoreGate = {started:started.promise, release:release.resolve, deny:release.reject, done:done.promise};
+      chrome.scripting.executeScript = async request => {
+        if (request.target.tabId !== ${tabId} || request.func.name !== 'applyOverlay') return execute(request);
+        chrome.scripting.executeScript = execute;
+        started.resolve(request.args[0]);
+        await release.promise;
+        const result = await execute(request);
+        done.resolve(result[0]?.result);
+        return result;
+      };
+    })()`);
+    await reload();
+    return within(background('restoreGate.started'), 'Automatic injection');
+  }
+
+  await background("chrome.storage.local.set({texture:'Parchment',intensity:20.2,tone:'Original'})");
+  const popup = await openPopup(extensionId);
+  await evalIn(popup, `(() => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = msg => window.lastResponse = send(msg);
+  })()`);
+  const toggle = async () => {
+    await clickInPopup(popup, '#toggle-btn');
+    assert.equal(await evalIn(popup, 'lastResponse.then(response => response.ok)'), true);
+  };
+  await toggle();
+  await background("chrome.storage.local.set({texture:'ClassicMatte',intensity:15})");
+  assert.equal(await delayRestore(), 'Parchment');
+  await toggle();
+  assert.equal((await popupState(popup)).statusState, 'off');
+  await toggle();
+  const late = await within(background('restoreGate.release(); restoreGate.done'), 'Late injection');
+  assert.equal(late.status, 'cancelled');
+  assert.equal(await evalIn(page, overlay), true);
+  const open = await popupState(popup);
+  await closePopup(extensionId, popup);
+  const reopened = await openPopup(extensionId);
+  const live = await popupState(reopened);
+  await closePopup(extensionId, reopened);
+  const saved = await session();
+  for (const ui of [open, live]) {
+    assert.deepEqual([ui.statusState, ui.selectedTexture, ui.intensity], ['on', 'ClassicMatte', 50]);
+  }
+  assert.deepEqual(saved, {texture:'ClassicMatte', intensity:15, tone:'Original'});
+  assert.deepEqual(await background('chrome.storage.local.get(null)'), saved);
+  console.log('Late restore cancelled. Popup, reopened popup and storage agree:', saved);
+
+  await background(`(() => {
+    const local = chrome.storage.local, get = local.get.bind(local);
+    globalThis.markerRead = new Promise(resolve => {
+      local.get = async key => {
+        if (key !== 'revoked-tab-${tabId}') return get(key);
+        local.get = get;
+        resolve();
+        throw Error('Injected marker read failure');
+      };
+    });
+  })()`);
+  await reload();
+  await within(background('markerRead'), 'Failed marker read');
+  assert.equal(await evalIn(page, overlay), false);
+  await reload();
+  const retained = await session();
+  assert.deepEqual(retained, saved);
+  await waitOverlayState(page, true);
+  console.log('Session after transient marker read failure:', retained);
+
+  assert.equal(await delayRestore(), 'ClassicMatte');
+  await background(`(() => {
+    restoreGate.cleared = new Promise(resolve => {
+      const onChange = changes => {
+        if (!changes['${key}']) return;
+        chrome.storage.session.onChanged.removeListener(onChange);
+        resolve();
+      };
+      chrome.storage.session.onChanged.addListener(onChange);
+    });
+    const listener = (id, change) => {
+      if (id !== ${tabId} || change.status !== 'loading') return;
+      chrome.tabs.onUpdated.removeListener(listener);
+      restoreGate.deny(Error('Injected access denial'));
+    };
+    chrome.tabs.onUpdated.addListener(listener);
+  })()`);
+  await reload();
+  await within(background('restoreGate.cleared'), 'Clear denied session');
+  assert.equal(await session(), null);
+  assert.equal(await evalIn(page, overlay), false);
+  console.log('Denial during loading cleared the old session and left the page off.');
+  await background("chrome.storage.local.set({texture:'ClassicMatte',intensity:20,tone:'LightWarm'})");
+}
+
 async function checkCancellation(extensionId, url, worker) {
   const {page, id} = await pageFor(url);
   await browser.call('Target.activateTarget', {targetId:id});
@@ -823,46 +928,80 @@ async function checkCancellation(extensionId, url, worker) {
     assert.equal(await evalIn(page, overlay), false);
     console.log('Manual close won over reload during failed session removal.');
 
+    await checkNavigationRaces(extensionId, page, background);
+    await browser.call('Target.detachFromTarget', {sessionId});
     const enabled = await openPopup(extensionId);
     await clickInPopup(enabled, '#toggle-btn');
     await status(worker, 'shown');
     await closePopup(extensionId, enabled);
-    const tabId = await background(`(async () => {
-      const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
-      chrome.scripting.executeScript = async () => { throw Error('Injected access denial'); };
-      chrome.storage.session.remove = chrome.storage.session.set = async () => { throw Error('Session read only'); };
-      return tab.id;
-    })()`);
-    await page.call('Page.reload');
-    assert.equal((await status(worker, 'blocked')).badge, '!');
-    assert.ok(await background(`chrome.storage.session.get('active-tab-${tabId}').then(s => s['active-tab-${tabId}'])`));
-    await browser.call('Target.detachFromTarget', {sessionId});
-    await browser.call('Target.closeTarget', {targetId:sw.targetId});
-    await waitForWorker(extensionId, workers => !workers.some(w => w.targetId === sw.targetId), 'Stop denied worker');
-
-    // Re-grant access with the toolbar. Opening the popup alone must not revoke the block.
-    await closePopup(extensionId, await openPopup(extensionId));
-    const reloaded = page.event('Page.loadEventFired');
-    await page.call('Page.reload');
-    await within(reloaded, 'Reload with stale session after worker restart');
-    const manual = await openPopup(extensionId);
-    assert.equal((await popupState(manual)).statusState, 'off');
-    assert.equal(await evalIn(page, overlay), false);
-    await clickInPopup(manual, '#toggle-btn');
-    await status(worker, 'shown');
-    await closePopup(extensionId, manual);
-    const restored = page.event('Page.loadEventFired');
-    await page.call('Page.reload');
-    await within(restored, 'Reload after manual enable');
-    await waitOverlayState(page, true);
-    assert.deepEqual(await readStorage(worker), {texture:'ClassicMatte', intensity:20, tone:'LightWarm'});
+    for (const marker of ['local', 'IndexedDB', 'none']) {
+      await checkRevocationRestart(extensionId, worker, page, marker);
+    }
     await evalIn(worker, "chrome.storage.local.remove(['texture', 'intensity', 'tone'])");
-    console.log('Stale session blocked after worker restart until manual enable.');
   } finally {
     await browser.call('Target.detachFromTarget', {sessionId}).catch(() => {});
     page.close();
     await browser.call('Target.closeTarget', {targetId:id});
   }
+}
+
+async function checkRevocationRestart(extensionId, worker, page, marker) {
+  const {targetInfos} = await browser.call('Target.getTargets');
+  const sw = targetInfos.find(t => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
+  const {sessionId} = await browser.call('Target.attachToTarget', {targetId:sw.targetId, flatten:true});
+  const background = expression => browser.call('Runtime.evaluate',
+    {expression, awaitPromise:true, returnByValue:true}, sessionId).then(readValue);
+  const tabId = await background(`(async () => {
+    const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+    chrome.scripting.executeScript = async () => { throw Error('Injected access denial'); };
+    chrome.storage.session.remove = chrome.storage.session.set = async () => { throw Error('Session read only'); };
+    if ('${marker}' !== 'local') chrome.storage.local.set = async () => { throw Error('Local marker write failed'); };
+    if ('${marker}' === 'none') IDBObjectStore.prototype.put = () => { throw Error('IndexedDB write failed'); };
+    return tab.id;
+  })()`);
+  await page.call('Page.reload');
+  assert.equal((await status(worker, 'blocked')).badge, '!');
+  assert.ok(await background(`chrome.storage.session.get('active-tab-${tabId}').then(s => s['active-tab-${tabId}'])`));
+  assert.equal(Boolean((await readStorage(worker))['revoked-tab-' + tabId]), marker === 'local');
+  if (marker === 'IndexedDB') {
+    assert.equal(await background(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('mattepulp-revocations');
+      open.onsuccess = () => {
+        const get = open.result.transaction('tabs').objectStore('tabs').get(${tabId});
+        get.onsuccess = () => resolve(get.result);
+        get.onerror = () => reject(get.error);
+        open.result.close();
+      };
+      open.onerror = () => reject(open.error);
+    })`), true);
+  }
+  await browser.call('Target.detachFromTarget', {sessionId});
+  await browser.call('Target.closeTarget', {targetId:sw.targetId});
+  await waitForWorker(extensionId, workers => !workers.some(w => w.targetId === sw.targetId), 'Stop denied worker');
+
+  // Opening the popup grants access again but does not explicitly enable the tab.
+  await closePopup(extensionId, await openPopup(extensionId));
+  const reloaded = page.event('Page.loadEventFired');
+  await page.call('Page.reload');
+  await within(reloaded, 'Reload with stale session after worker restart');
+  if (marker === 'none') {
+    // No durable evidence of denial survived. Document the actual limit.
+    await waitOverlayState(page, true);
+    console.log('All writes failed: stale session restored after worker restart and renewed access.');
+    return;
+  }
+  const manual = await openPopup(extensionId);
+  assert.equal((await popupState(manual)).statusState, 'off');
+  assert.equal(await evalIn(page, overlay), false);
+  await clickInPopup(manual, '#toggle-btn');
+  await status(worker, 'shown');
+  await closePopup(extensionId, manual);
+  const restored = page.event('Page.loadEventFired');
+  await page.call('Page.reload');
+  await within(restored, 'Reload after manual enable');
+  await waitOverlayState(page, true);
+  assert.deepEqual(await readStorage(worker), {texture:'ClassicMatte', intensity:20, tone:'LightWarm'});
+  console.log(marker, 'blocked stale session after worker restart until manual enable.');
 }
 
 async function checkStudio(path) {
