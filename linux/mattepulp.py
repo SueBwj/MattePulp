@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """MattePulp on composited X11 or Wayland with the layer-shell protocol."""
+import ctypes
+import errno
+import hashlib
 import json
 import locale
 import math
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import time
@@ -60,41 +64,93 @@ def decode(document):
 
 
 def write_backup(path, original):
-    # An independent, exclusively created copy also survives in-place edits.
-    backup = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".bak", delete=False)
+    # Reuse the same independent copy across retries and restarts. Only publish
+    # a complete backup, and never overwrite an existing directory entry.
+    backup = path.with_name(f"{path.name}.{hashlib.sha256(original).hexdigest()}.bak")
+    if backup.exists():
+        if backup.is_symlink() or backup.samefile(path) or backup.read_bytes() != original:
+            raise FileExistsError(backup)
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent) as temp:
+        temp.write(original)
+        temp.flush()
+        os.fsync(temp.fileno())
+        os.link(temp.name, backup)
+
+
+CHANGED = "设置已更改，请重新打开。" if ZH else "Settings changed on disk. Reopen the app."
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
+RENAME_EXCHANGE = 2
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def renameat2(source, target, flags):
+    # Never fall back to a destructive rename on unsupported libc/kernel/filesystems.
+    if not hasattr(libc, "renameat2"):
+        raise OSError(errno.ENOSYS, "renameat2 unavailable")
+    if libc.renameat2(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(target), flags):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), target)
+
+
+def verify_exchange(path, staged, original, candidate, document):
+    # The exchange captured the actual previous entry, even if a writer won
+    # the race immediately after the last read. Never blindly unlink it.
     try:
-        with backup:
-            backup.write(original)
-            backup.flush()
-            os.fsync(backup.fileno())
+        if stat.S_ISREG(staged.lstat().st_mode) and staged.read_bytes() == original:
+            staged.unlink()
+            return
     except OSError:
-        Path(backup.name).unlink(missing_ok=True)
-        raise
+        # If we cannot verify the displaced entry, try to put it back too.
+        pass
+
+    def is_candidate(entry):
+        return os.path.samestat(entry.lstat(), candidate) and entry.read_bytes() == document
+
+    retained = True
+    try:
+        if is_candidate(path):
+            renameat2(staged, path, RENAME_EXCHANGE)
+            # A third writer may have replaced or edited our file during rollback.
+            if is_candidate(staged):
+                staged.unlink()
+                retained = False
+    except OSError:
+        pass
+    message = CHANGED
+    if retained:
+        message += f" 已保留冲突文件 {staged}" if ZH else f" Conflict file retained at {staged}"
+    raise ValueError(message)
 
 
 def save(path, values, original, damaged):
     document = json.dumps(values, indent=2, allow_nan=False).encode()
 
-    def check_original():
-        if read_document(path) != original:
-            raise ValueError("设置已更改，请重新打开。" if ZH else "Settings changed on disk. Reopen the app.")
-
-    # Atomic replacement only checks directory permissions. Respect the file
-    # itself too, and do not overwrite a repair made while the panel was open.
-    check_original()
+    if read_document(path) != original:
+        raise ValueError(CHANGED)
     if original is not None and not os.access(path, os.W_OK):
         raise PermissionError("设置文件只读。" if ZH else "Settings are read-only.")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".",
+                                     suffix=".conflict", delete=False) as temp:
+        staged = Path(temp.name)
+        candidate = os.fstat(temp.fileno())
         try:
             temp.write(document)
-            temp.close()
+            temp.flush()
             if damaged:
                 write_backup(path, original)
-            check_original()
-            os.replace(temp.name, path)
-        finally:
-            Path(temp.name).unlink(missing_ok=True)
+            if read_document(path) != original:
+                raise ValueError(CHANGED)
+            renameat2(staged, path, RENAME_NOREPLACE if original is None else RENAME_EXCHANGE)
+        except (OSError, ValueError):
+            if staged.exists() and os.path.samestat(staged.lstat(), candidate):
+                staged.unlink()
+            raise
+
+        if original is not None:
+            verify_exchange(path, staged, original, candidate, document)
     return document
 
 
