@@ -1,7 +1,10 @@
 //! Modeless Win32 picker. Native radio buttons own keyboard, accessibility
 //! and check state. Only their client area is painted by the app.
 use super::paper::{self, Button, Palette, Selection, Swatch};
-use super::{locale, show_choice, tex_idx, APP, ID_TEX_BASE, KINDS};
+use super::{
+    commit_paper, locale, preview_paper, tex_idx, Paper, Tone, ID_TEX_BASE, ID_TONE_BASE, KINDS,
+    MAX_STRENGTH,
+};
 use locale::Language;
 use std::cell::Cell;
 use std::sync::LazyLock;
@@ -19,14 +22,40 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TIMER: usize = 1;
 const FIRST: i32 = ID_TEX_BASE as i32;
+const FIRST_TONE: i32 = ID_TONE_BASE as i32;
+const TONE_LABEL: i32 = 2000;
+const INTENSITY_LABEL: i32 = 2001;
+const SLIDER: i32 = 2002;
+const PERCENT: i32 = 2003;
+
+// The Windows backend links comctl32 for its subclass helpers. Register the
+// native trackbar class and use its commctrl.h messages here as well.
+#[repr(C)]
+struct CommonControls {
+    size: u32,
+    classes: u32,
+}
+
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn InitCommonControlsEx(controls: *const CommonControls) -> BOOL;
+}
+
+const ICC_BAR_CLASSES: u32 = 4;
+const TBS_AUTOTICKS: u32 = 1;
+const TBM_GETPOS: u32 = WM_USER;
+const TBM_SETPOS: u32 = WM_USER + 5;
+const TBM_SETRANGEMAX: u32 = WM_USER + 8;
+const TBM_SETTICFREQ: u32 = WM_USER + 20;
+
 static SWATCHES: LazyLock<[Swatch; KINDS.len()]> = LazyLock::new(paper::swatches);
 
 #[derive(Clone, Copy)]
 struct Panel {
     hwnd: HWND,
-    language: Language,
     palette: Palette,
     selection: Selection,
+    draft: Paper,
 }
 
 thread_local! {
@@ -91,11 +120,17 @@ unsafe fn animations() -> bool {
         && enabled.as_bool()
 }
 
-pub unsafe fn open(owner: HWND, language: Language, index: usize) -> Result<()> {
+pub unsafe fn open(owner: HWND, language: Language, draft: Paper) -> Result<()> {
     if let Some(dialog) = handle() {
         let _ = SetForegroundWindow(dialog);
         return Ok(());
     }
+    InitCommonControlsEx(&CommonControls {
+        size: size_of::<CommonControls>() as u32,
+        classes: ICC_BAR_CLASSES,
+    })
+    .ok()?;
+    let index = tex_idx(draft.texture);
     LazyLock::force(&SWATCHES);
     let instance = HINSTANCE(GetModuleHandleW(PCWSTR::null())?.0);
     // DWORD-aligned DLGTEMPLATE with no menu, class override or template items.
@@ -111,11 +146,11 @@ pub unsafe fn open(owner: HWND, language: Language, index: usize) -> Result<()> 
     )?;
     PANEL.set(Some(Panel {
         hwnd,
-        language,
         palette: palette(),
         selection: Selection::restored(index),
+        draft,
     }));
-    if let Err(error) = populate(hwnd, instance, language, index) {
+    if let Err(error) = populate(hwnd, instance, language, draft) {
         let _ = DestroyWindow(hwnd);
         return Err(error);
     }
@@ -129,15 +164,16 @@ unsafe fn populate(
     hwnd: HWND,
     instance: HINSTANCE,
     language: Language,
-    index: usize,
+    draft: Paper,
 ) -> Result<()> {
     let _ = SetDialogDpiChangeBehavior(hwnd, DDC_DISABLE_ALL, DDC_DISABLE_ALL);
-    crate::tray::set_window_title(hwnd, locale::menu_copy(language).picker_title);
-    let add = |id: i32, title: &str, style: WINDOW_STYLE| -> Result<HWND> {
+    let copy = locale::menu_copy(language);
+    crate::tray::set_window_title(hwnd, copy.picker_title);
+    let add = |class: PCWSTR, id: i32, title: &str, style: WINDOW_STYLE| -> Result<HWND> {
         let text: Vec<_> = title.encode_utf16().chain(Some(0)).collect();
         let child = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
+            class,
             PCWSTR(text.as_ptr()),
             WS_CHILD | WS_VISIBLE | style,
             0,
@@ -149,28 +185,66 @@ unsafe fn populate(
             instance,
             None,
         )?;
-        SetWindowSubclass(child, Some(button_proc), 1, 0).ok()?;
+        if id != SLIDER {
+            SetWindowSubclass(child, Some(control_proc), 1, 0).ok()?;
+        }
         Ok(child)
     };
-    for i in 0..KINDS.len() {
+    let radio = |base, i: usize, title: &str, selected| -> Result<()> {
         let mut style = WINDOW_STYLE(BS_AUTORADIOBUTTON as u32);
         if i == 0 {
             style |= WS_GROUP;
         }
-        if i == index {
+        if selected {
             style |= WS_TABSTOP;
         }
-        let child = add(FIRST + i as i32, &locale::texture_label(language, i), style)?;
-        if i == index {
+        let child = add(w!("BUTTON"), base + i as i32, title, style)?;
+        if selected {
             SendMessageW(child, BM_SETCHECK, WPARAM(1), LPARAM(0));
         }
+        Ok(())
+    };
+    for (i, kind) in KINDS.iter().enumerate() {
+        radio(
+            FIRST,
+            i,
+            &locale::texture_label(language, i),
+            *kind == draft.texture,
+        )?;
     }
+    add(w!("STATIC"), TONE_LABEL, copy.tone_menu, WS_GROUP)?;
+    for (i, tone) in Tone::ALL.iter().enumerate() {
+        radio(FIRST_TONE, i, copy.tones[i], *tone == draft.tone)?;
+    }
+    add(w!("STATIC"), INTENSITY_LABEL, copy.intensity_menu, WS_GROUP)?;
+    let slider = add(
+        w!("msctls_trackbar32"),
+        SLIDER,
+        copy.intensity_menu,
+        WS_TABSTOP | WS_GROUP | WINDOW_STYLE(TBS_AUTOTICKS),
+    )?;
+    let percent = paper::percent(draft.opacity_tenths);
+    SendMessageW(
+        slider,
+        TBM_SETRANGEMAX,
+        WPARAM(0),
+        LPARAM(MAX_STRENGTH as isize),
+    );
+    SendMessageW(slider, TBM_SETTICFREQ, WPARAM(10), LPARAM(0));
+    SendMessageW(slider, TBM_SETPOS, WPARAM(1), LPARAM(percent as isize));
+    add(
+        w!("STATIC"),
+        PERCENT,
+        &format!("{percent}%"),
+        WINDOW_STYLE::default(),
+    )?;
     let (cancel, ok) = match language {
         Language::ZhHans => ("取消", "确定"),
         Language::En => ("Cancel", "OK"),
     };
-    add(IDCANCEL.0, cancel, WS_TABSTOP | WS_GROUP)?;
+    add(w!("BUTTON"), IDCANCEL.0, cancel, WS_TABSTOP | WS_GROUP)?;
     add(
+        w!("BUTTON"),
         IDOK.0,
         ok,
         WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
@@ -221,7 +295,7 @@ unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
         work.bottom - work.top - border_h,
     );
     let px = |n: i32| (n * scale + 48) / 96;
-    let (width, height) = (px(400) + border_w, px(336) + border_h);
+    let (width, height) = (px(400) + border_w, px(paper::HEIGHT) + border_h);
     let mut pt = suggested
         .map(|r| POINT {
             x: r.left,
@@ -253,8 +327,15 @@ unsafe fn layout(hwnd: HWND, dpi: u32, suggested: Option<RECT>) -> Result<()> {
     for i in 0..KINDS.len() as i32 {
         place(FIRST + i, 16 + i % 2 * 188, 16 + i / 2 * 66, 180, 58)?;
     }
-    place(IDCANCEL.0, 204, 288, 86, 32)?;
-    place(IDOK.0, 298, 288, 86, 32)
+    place(TONE_LABEL, 16, 288, 70, 32)?;
+    for i in 0..Tone::ALL.len() as i32 {
+        place(FIRST_TONE + i, 86 + i * 102, 288, 94, 32)?;
+    }
+    place(INTENSITY_LABEL, 16, 332, 70, 36)?;
+    place(SLIDER, 86, 332, 248, 36)?;
+    place(PERCENT, 338, 332, 46, 36)?;
+    place(IDCANCEL.0, 204, 384, 86, 32)?;
+    place(IDOK.0, 298, 384, 86, 32)
 }
 
 unsafe fn focus(hwnd: HWND, index: usize) {
@@ -266,7 +347,22 @@ unsafe fn focus(hwnd: HWND, index: usize) {
 pub unsafe fn translate(msg: &MSG) -> bool {
     let Some(hwnd) = handle() else { return false };
     if msg.message == WM_KEYDOWN && GetParent(msg.hwnd) == Ok(hwnd) {
-        let index = GetDlgCtrlID(msg.hwnd) - FIRST;
+        let id = GetDlgCtrlID(msg.hwnd);
+        if id == SLIDER {
+            let current = SendMessageW(msg.hwnd, TBM_GETPOS, WPARAM(0), LPARAM(0)).0;
+            let next = match msg.wParam.0 {
+                0x25 | 0x28 => Some(current - 1),
+                0x26 | 0x27 => Some(current + 1),
+                _ => None,
+            };
+            if let Some(next) = next {
+                let next = next.clamp(0, MAX_STRENGTH as isize);
+                SendMessageW(msg.hwnd, TBM_SETPOS, WPARAM(1), LPARAM(next));
+                update_strength(msg.hwnd);
+                return true;
+            }
+        }
+        let index = id - FIRST;
         if (0..KINDS.len() as i32).contains(&index) {
             // Left/right follow reading order. Up/down stay in the column.
             let delta = match msg.wParam.0 {
@@ -307,7 +403,8 @@ unsafe fn select(mut panel: Panel, index: usize) {
         return;
     }
     let _ = KillTimer(panel.hwnd, TIMER);
-    show_choice(ID_TEX_BASE + index as u16, false);
+    panel.draft.texture = KINDS[index];
+    preview(panel);
     // Start the clock after the synchronous overlay preview, not before it.
     let animate = animations() && SetTimer(panel.hwnd, TIMER, 16, None) != 0;
     panel.selection.select(index, animate, Instant::now());
@@ -316,18 +413,29 @@ unsafe fn select(mut panel: Panel, index: usize) {
     redraw(panel.hwnd, index);
 }
 
-unsafe fn confirm(panel: Panel) {
-    let index = panel.selection.index;
-    show_choice(ID_TEX_BASE + index as u16, true);
-    let saved = APP.with(|app| tex_idx(app.borrow().settings.texture));
-    let _ = DestroyWindow(panel.hwnd);
-    if saved != index {
-        let message = match panel.language {
-            Language::ZhHans => w!("未能保存纸张选择，已恢复原设置。"),
-            Language::En => w!("Could not save the paper. The previous setting was restored."),
-        };
-        let _ = MessageBoxW(None, message, w!("MattePulp"), MB_ICONERROR);
+fn preview(mut panel: Panel) {
+    panel.selection.confirming = false;
+    PANEL.set(Some(panel));
+    preview_paper(Some(panel.draft));
+}
+
+unsafe fn update_strength(slider: HWND) {
+    let Some(mut panel) = PANEL.get() else { return };
+    let percent = SendMessageW(slider, TBM_GETPOS, WPARAM(0), LPARAM(0)).0 as u32;
+    if !paper::move_slider(&mut panel.draft.opacity_tenths, percent) {
+        return;
     }
+    preview(panel);
+    if let Ok(label) = GetDlgItem(panel.hwnd, PERCENT) {
+        crate::tray::set_window_title(label, &format!("{percent}%"));
+        let _ = InvalidateRect(label, None, false);
+    }
+}
+
+unsafe fn confirm(panel: Panel) {
+    let result = commit_paper(Some(panel.draft));
+    let _ = DestroyWindow(panel.hwnd);
+    super::report_save(result);
 }
 
 unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -335,10 +443,21 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         return 0;
     };
     match msg {
+        WM_HSCROLL if GetDlgItem(hwnd, SLIDER) == Ok(HWND(lp.0 as _)) => {
+            update_strength(HWND(lp.0 as _));
+        }
         WM_COMMAND if wp.0 >> 16 == BN_CLICKED as usize => {
             let id = wp.0 as u16 as i32;
             if (FIRST..FIRST + KINDS.len() as i32).contains(&id) {
                 select(panel, (id - FIRST) as usize);
+            } else if let Some(&tone) = Tone::ALL.get((id - FIRST_TONE) as usize) {
+                panel.draft.tone = tone;
+                preview(panel);
+                for i in 0..Tone::ALL.len() as i32 {
+                    if let Ok(button) = GetDlgItem(hwnd, FIRST_TONE + i) {
+                        let _ = InvalidateRect(button, None, false);
+                    }
+                }
             } else if id == IDCANCEL.0 {
                 let _ = DestroyWindow(hwnd);
             } else if id == IDOK.0 {
@@ -370,7 +489,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_DESTROY => {
             PANEL.set(None);
             let _ = KillTimer(hwnd, TIMER);
-            show_choice(0, false);
+            preview_paper(None);
             return 0;
         }
         WM_DPICHANGED => {
@@ -397,7 +516,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             );
             return 0;
         }
-        WM_CTLCOLORDLG => {
+        WM_CTLCOLORDLG | WM_CTLCOLORSTATIC => {
             SetDCBrushColor(HDC(wp.0 as _), color_ref(panel.palette.background));
             return GetStockObject(DC_BRUSH).0 as isize;
         }
@@ -410,7 +529,7 @@ fn color_ref([r, g, b]: [u8; 3]) -> COLORREF {
     COLORREF(u32::from_le_bytes([r, g, b, 0]))
 }
 
-unsafe extern "system" fn button_proc(
+unsafe extern "system" fn control_proc(
     hwnd: HWND,
     msg: u32,
     wp: WPARAM,
@@ -439,7 +558,7 @@ unsafe extern "system" fn button_proc(
         }
     }
     if msg == WM_NCDESTROY {
-        let _ = RemoveWindowSubclass(hwnd, Some(button_proc), id);
+        let _ = RemoveWindowSubclass(hwnd, Some(control_proc), id);
     }
     DefSubclassProc(hwnd, msg, wp, lp)
 }
@@ -452,9 +571,17 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
     let (width, height) = (rect.right, rect.bottom);
     let id = GetDlgCtrlID(hwnd);
     let swatch = SWATCHES.get((id - FIRST) as usize);
-    let state = SendMessageW(hwnd, BM_GETSTATE, WPARAM(0), LPARAM(0)).0 as u32;
+    let caption = matches!(id, TONE_LABEL | INTENSITY_LABEL | PERCENT);
+    let tone = Tone::ALL.get((id - FIRST_TONE) as usize);
+    let state = if caption {
+        0
+    } else {
+        SendMessageW(hwnd, BM_GETSTATE, WPARAM(0), LPARAM(0)).0 as u32
+    };
     let selected = if swatch.is_some() {
         id == FIRST + panel.selection.index as i32
+    } else if let Some(tone) = tone {
+        *tone == panel.draft.tone
     } else {
         id == IDOK.0
     };
@@ -489,9 +616,20 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
         return;
     }
     let pixels = std::slice::from_raw_parts_mut(bits.cast(), width as usize * height as usize);
-    button.draw(pixels, width as usize, swatch);
+    if caption {
+        let [r, g, b] = panel.palette.background;
+        pixels.fill([b, g, r, 255]);
+    } else {
+        button.draw(pixels, width as usize, swatch);
+    }
     let old_bitmap = SelectObject(dc, bitmap);
-    let nominal = if swatch.is_some() { 180 } else { 86 };
+    let nominal = match id {
+        TONE_LABEL | INTENSITY_LABEL => 70,
+        PERCENT => 46,
+        _ if swatch.is_some() => 180,
+        _ if tone.is_some() => 94,
+        _ => 86,
+    };
     let px = |n: i32| (n * width + nominal / 2) / nominal;
     let font = CreateFontW(
         -px(13),
@@ -527,6 +665,10 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
             rect.left = px(60);
             rect.right -= px(24);
             DT_WORDBREAK
+        } else if id == PERCENT {
+            DT_RIGHT
+        } else if caption {
+            DT_LEFT
         } else {
             DT_CENTER
         };
@@ -559,6 +701,7 @@ unsafe fn paint(hwnd: HWND, target: HDC, panel: Panel) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::APP;
     use super::*;
 
     #[test]
@@ -566,13 +709,13 @@ mod tests {
         let saved = APP.with(|app| {
             let mut app = app.borrow_mut();
             app.settings.texture = KINDS[2];
-            app.settings.opacity_tenths = 170;
+            app.settings.opacity_tenths = 200;
             app.settings.tone = sue_paper::tone::Tone::WarmPaper;
             app.settings.clone()
         });
         for language in [Language::En, Language::ZhHans] {
             unsafe {
-                open(HWND::default(), language, 2).unwrap();
+                open(HWND::default(), language, Paper::from(&saved)).unwrap();
                 let hwnd = handle().unwrap();
                 let radio = |index| GetDlgItem(hwnd, FIRST + index).unwrap();
                 let checked = || {
@@ -625,7 +768,47 @@ mod tests {
                 assert!(key(5, 0x25)); // Left
                 assert_eq!(checked(), [4]);
                 assert!(!PANEL.get().unwrap().selection.confirming);
-                assert!(key(4, 0x1b)); // Escape
+                let slider = GetDlgItem(hwnd, SLIDER).unwrap();
+                let position = || SendMessageW(slider, TBM_GETPOS, WPARAM(0), LPARAM(0)).0;
+                let scroll = || {
+                    SendMessageW(hwnd, WM_HSCROLL, WPARAM(8), LPARAM(slider.0 as _));
+                };
+                assert_eq!(position(), 67);
+                scroll();
+                SendDlgItemMessageW(hwnd, FIRST_TONE + 1, BM_CLICK, WPARAM(0), LPARAM(0));
+                assert_eq!(checked(), [4]);
+                let draft = PANEL.get().unwrap().draft;
+                assert_eq!(draft.tone, Tone::LightWarm);
+                assert_eq!(draft.opacity_tenths, 200);
+                assert_eq!(draft.texture, KINDS[4]);
+                SendMessageW(hwnd, WM_NEXTDLGCTL, WPARAM(slider.0 as usize), LPARAM(1));
+                let slider_key = |code| {
+                    translate(&MSG {
+                        hwnd: slider,
+                        message: WM_KEYDOWN,
+                        wParam: WPARAM(code),
+                        ..Default::default()
+                    })
+                };
+                assert!(slider_key(0x27));
+                assert_eq!(position(), 68);
+                assert_eq!(PANEL.get().unwrap().draft.opacity_tenths, 204);
+                SendMessageW(slider, TBM_SETPOS, WPARAM(1), LPARAM(18));
+                scroll();
+                assert!(slider_key(0x25));
+                assert_eq!(position(), 17);
+                APP.with(|app| {
+                    let app = app.borrow();
+                    assert_eq!(
+                        app.preview,
+                        Some(Paper {
+                            opacity_tenths: 51,
+                            ..draft
+                        })
+                    );
+                    assert_eq!(app.settings, saved);
+                });
+                assert!(slider_key(0x1b)); // Escape
                 assert!(handle().is_none());
                 APP.with(|app| {
                     let app = app.borrow();

@@ -30,12 +30,27 @@ pub fn swatches() -> [Swatch; KINDS.len()] {
     })
 }
 
-// The client area is 400 x 336 at 96 DPI. Use a single scale for the
-// raster, text and input bounds, including on short high-DPI displays.
+pub fn percent(opacity_tenths: u32) -> u32 {
+    (opacity_tenths + 1) / 3
+}
+
+// Native focus and end-track notifications can repeat the initial position.
+// Keep the exact legacy opacity until the user moves to another step.
+pub fn move_slider(opacity_tenths: &mut u32, position: u32) -> bool {
+    if position > 100 || percent(*opacity_tenths) == position {
+        return false;
+    }
+    *opacity_tenths = position * 3;
+    true
+}
+
+pub const HEIGHT: i32 = 432;
+
+// Scale raster, text and input bounds together on short high-DPI displays.
 pub fn layout_dpi(dpi: i32, message_height: i32, width: i32, height: i32) -> i32 {
     dpi.max(message_height * 96 / 13)
         .min(width * 96 / 400)
-        .min(height * 96 / 336)
+        .min(height * 96 / HEIGHT)
         .max(1)
 }
 

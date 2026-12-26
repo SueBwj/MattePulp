@@ -257,10 +257,11 @@ mod tests {
         ] {
             for tone in Tone::ALL {
                 let nodes = menu_model(&MenuRequest {
-                    language,
+                    language: Some(language),
+                    schedule_visible: true,
                     enabled: true,
                     texture_index: 0,
-                    intensity_index: 1,
+                    opacity_tenths: 3,
                     tone,
                     foreground: None,
                     snoozed: false,

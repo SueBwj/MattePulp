@@ -1,4 +1,4 @@
-mod paper;
+pub(crate) mod paper;
 mod picker;
 
 use crate::{
@@ -26,6 +26,7 @@ use texture::{generate_tile, TextureKind, KINDS};
 pub const ID_TOGGLE: u16 = 1001;
 pub const ID_EXIT: u16 = 1002;
 pub const ID_PICKER: u16 = 1003;
+pub const ID_VISIBILITY: u16 = 1004;
 pub const ID_TEX_BASE: u16 = 1100; // 1100..1107
 pub const ID_INT_BASE: u16 = 1200; // 1200..1300
 pub const ID_SNOOZE_5: u16 = 1301;
@@ -34,6 +35,7 @@ pub const ID_RESUME: u16 = 1303;
 pub const ID_EXCLUDE: u16 = 1401;
 pub const ID_LANG_ZH: u16 = 1501;
 pub const ID_LANG_EN: u16 = 1502;
+pub const ID_LANG_SYSTEM: u16 = 1503;
 pub const ID_SCHEDULE: u16 = 1601;
 pub const ID_TONE_BASE: u16 = 1700; // 1700..1702
 pub const ID_LOGIN_ENABLE: u16 = 1801;
@@ -84,10 +86,41 @@ fn taskbar_created_message() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
 }
 
-fn save_settings(settings: &Settings) {
-    if let Err(error) = settings.save() {
-        eprintln!("save settings failed: {error}");
+fn settings_notice(language: locale::Language, zh: &str, en: &str) {
+    let message = if language == locale::Language::ZhHans {
+        zh
+    } else {
+        en
+    };
+    let text: Vec<_> = message.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            windows::core::w!("MattePulp"),
+            MB_ICONWARNING,
+        );
     }
+}
+
+// MessageBox runs a nested message loop. Release APP and roll back any
+// outstanding preview before showing it.
+fn report_save(result: std::io::Result<bool>) -> bool {
+    match result {
+        Ok(changed) => changed,
+        Err(error) => {
+            let language =
+                APP.with(|app| locale::effective_language(app.borrow().settings.language));
+            settings_notice(language,
+                &format!("无法保存设置，已恢复原设置。请检查设置目录的写入权限后重试。\n{}\n{error}", settings::settings_dir().display()),
+                &format!("Could not save settings. Previous settings restored. Check folder permissions and try again.\n{}\n{error}", settings::settings_dir().display()));
+            false
+        }
+    }
+}
+
+fn update_settings(edit: impl FnOnce(&mut Settings)) -> bool {
+    report_save(APP.with(|app| app.borrow_mut().settings.update(edit)))
 }
 
 fn shell_product() -> &'static str {
@@ -137,7 +170,7 @@ impl Paper {
         if let Some(&texture) = KINDS.get(choice(ID_TEX_BASE)) {
             self.texture = texture;
         } else if (ID_INT_BASE..=ID_INT_BASE + MAX_STRENGTH).contains(&command) {
-            self.opacity_tenths = u32::from(command - ID_INT_BASE) * 3;
+            paper::move_slider(&mut self.opacity_tenths, u32::from(command - ID_INT_BASE));
         } else if let Some(&tone) = Tone::ALL.get(choice(ID_TONE_BASE)) {
             self.tone = tone;
         } else {
@@ -150,29 +183,46 @@ impl Paper {
 // Highlighting a tray choice previews it. Only the returned command writes settings.
 // Each highlight starts from the committed paper, even when switching submenus.
 fn show_choice(command: u16, commit: bool) {
+    let choice = APP.with(|app| Paper::from(&app.borrow().settings).select(command));
+    if commit {
+        report_save(commit_paper(choice));
+    } else {
+        preview_paper(choice);
+    }
+}
+
+fn preview_paper(choice: Option<Paper>) {
     let (before, after) = APP.with(|app| {
         let mut app = app.borrow_mut();
         let saved = Paper::from(&app.settings);
         let before = app.preview.unwrap_or(saved);
-        let next = saved.select(command);
-        if commit {
-            app.preview = None;
-            if let Some(paper) = next {
-                if let Err(error) =
-                    app.settings
-                        .change_paper(paper.texture, paper.opacity_tenths, paper.tone)
-                {
-                    eprintln!("save paper failed: {error}");
-                }
-            }
-        } else {
-            app.preview = next.filter(|paper| *paper != saved);
-        }
-        (
-            before,
-            app.preview.unwrap_or_else(|| Paper::from(&app.settings)),
-        )
+        app.preview = choice.filter(|paper| *paper != saved);
+        (before, app.preview.unwrap_or(saved))
     });
+    refresh_paper(before, after);
+}
+
+fn commit_paper(choice: Option<Paper>) -> std::io::Result<bool> {
+    let (before, after, result) = APP.with(|app| {
+        let mut app = app.borrow_mut();
+        let before = app
+            .preview
+            .take()
+            .unwrap_or_else(|| Paper::from(&app.settings));
+        let result = choice.map_or(Ok(false), |paper| {
+            app.settings.update(|s| {
+                s.texture = paper.texture;
+                s.opacity_tenths = paper.opacity_tenths;
+                s.tone = paper.tone;
+            })
+        });
+        (before, Paper::from(&app.settings), result)
+    });
+    refresh_paper(before, after);
+    result
+}
+
+fn refresh_paper(before: Paper, after: Paper) {
     if before != after {
         refresh_textures(before.texture != after.texture || before.tone != after.tone);
     }
@@ -295,17 +345,10 @@ fn rebuild_overlays() {
 }
 
 pub(crate) fn save_schedule(rules: ScheduleSettings) -> bool {
-    let saved = APP.with(|app| {
-        let mut app = app.borrow_mut();
-        let mut updated = app.settings.clone();
-        updated.schedule = rules;
-        if let Err(error) = updated.save() {
-            eprintln!("save schedule failed: {error}");
-            return false;
-        }
-        app.settings = updated;
-        true
-    });
+    // The schedule dialog reports errors inline and keeps its draft.
+    let saved = APP
+        .with(|app| app.borrow_mut().settings.update(|s| s.schedule = rules))
+        .is_ok();
     if saved {
         poll_exclusion();
     }
@@ -316,26 +359,27 @@ fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
     let cmd = cmd as u16;
     match cmd {
         ID_TOGGLE => {
-            APP.with(|app| {
-                let mut app = app.borrow_mut();
-                app.settings.enabled = !app.settings.enabled;
-                save_settings(&app.settings);
-            });
-            apply_visibility();
+            if update_settings(|s| s.enabled = !s.enabled) {
+                apply_visibility();
+            }
         }
         ID_EXIT => unsafe {
             let _ = DestroyWindow(hwnd);
         },
         ID_PICKER => {
-            let (language, index) = APP.with(|app| {
+            let (language, paper) = APP.with(|app| {
                 let app = app.borrow();
                 (
                     locale::effective_language(app.settings.language),
-                    tex_idx(app.settings.texture),
+                    Paper::from(&app.settings),
                 )
             });
-            if let Err(error) = unsafe { picker::open(hwnd, language, index) } {
-                eprintln!("open paper picker failed: {error}");
+            if let Err(error) = unsafe { picker::open(hwnd, language, paper) } {
+                settings_notice(
+                    language,
+                    &format!("无法打开选纸器，请使用托盘快捷菜单。\n{error}"),
+                    &format!("Cannot open the paper picker. Use the tray shortcuts.\n{error}"),
+                );
             }
         }
         ID_LOGIN_ENABLE | ID_LOGIN_DISABLE => {
@@ -382,37 +426,25 @@ fn handle_command(hwnd: HWND, cmd: u32, fg_name: Option<String>) {
                 let own = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_lowercase()));
-                let changed = APP.with(|app| {
-                    let mut app = app.borrow_mut();
-                    if !app.settings.toggle_exclusion(&name, own.as_deref()) {
-                        return false;
-                    }
-                    save_settings(&app.settings);
-                    app.hidden_by_exclusion =
-                        foreground_is_excluded(&app.settings.exclusions, Some(&name));
-                    true
-                });
-                if changed {
+                if update_settings(|s| {
+                    s.toggle_exclusion(&name, own.as_deref());
+                }) {
+                    APP.with(|app| {
+                        let mut app = app.borrow_mut();
+                        app.hidden_by_exclusion =
+                            foreground_is_excluded(&app.settings.exclusions, Some(&name));
+                    });
                     apply_visibility();
                 }
             }
         }
-        ID_LANG_ZH | ID_LANG_EN => {
-            let selected = if cmd == ID_LANG_ZH {
-                locale::Language::ZhHans
-            } else {
-                locale::Language::En
+        ID_LANG_SYSTEM | ID_LANG_ZH | ID_LANG_EN => {
+            let selected = match cmd {
+                ID_LANG_ZH => Some(locale::Language::ZhHans),
+                ID_LANG_EN => Some(locale::Language::En),
+                _ => None,
             };
-            let changed = APP.with(|app| {
-                let mut app = app.borrow_mut();
-                if app.settings.language == Some(selected) {
-                    return false;
-                }
-                app.settings.language = Some(selected);
-                save_settings(&app.settings);
-                true
-            });
-            if changed {
+            if update_settings(|s| s.language = selected) {
                 apply_shell_language(hwnd);
             }
         }
@@ -462,10 +494,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let request = APP.with(|app| {
                     let app = app.borrow();
                     locale::MenuRequest {
-                        language: locale::effective_language(app.settings.language),
+                        language: app.settings.language,
+                        schedule_visible: app
+                            .settings
+                            .schedule
+                            .evaluate(&Clock::now(), true, false, false)
+                            .visible
+                            != 0,
                         enabled: app.settings.enabled,
                         texture_index: tex_idx(app.settings.texture),
-                        intensity_index: ((app.settings.opacity_tenths + 1) / 3) as usize,
+                        opacity_tenths: app.settings.opacity_tenths,
                         tone: app.settings.tone,
                         foreground: fg.as_deref(),
                         snoozed: app.snoozed,
@@ -504,6 +542,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_TIMECHANGE | WM_SETTINGCHANGE => {
+            if msg == WM_SETTINGCHANGE && APP.with(|app| app.borrow().settings.language.is_none()) {
+                apply_shell_language(hwnd);
+            }
             poll_exclusion();
             LRESULT(0)
         }
@@ -535,16 +576,43 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 pub(crate) fn run() -> windows::core::Result<()> {
     // 单实例身份 = 现有设置目录：同目录已有实例时安静退出，其余锁错误
     // 按启动失败处理。锁持有到 run() 结束，早期初始化失败同样释放。
-    let _instance_lock = match instance::acquire(&settings::settings_dir())? {
-        instance::Acquired::Held(lock) => lock,
-        instance::Acquired::AlreadyRunning => return Ok(()),
-    };
+    let _instance_lock =
+        match instance::acquire(&settings::settings_dir()).inspect_err(|error| {
+            settings_notice(
+                locale::system_language(),
+                &format!(
+                    "无法锁定设置目录。请检查权限后重新启动。\n{}\n{error}",
+                    settings::settings_dir().display()
+                ),
+                &format!(
+                    "Cannot lock the settings folder. Check permissions and restart.\n{}\n{error}",
+                    settings::settings_dir().display()
+                ),
+            );
+        })? {
+            instance::Acquired::Held(lock) => lock,
+            instance::Acquired::AlreadyRunning => return Ok(()),
+        };
 
     unsafe {
         // 多显示器不同 DPI 时保证拿到物理像素坐标
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        APP.with(|app| app.borrow_mut().settings = Settings::load());
+        let (loaded, repaired) = match Settings::load() {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                settings_notice(locale::system_language(),
+                    &format!("无法读取或迁移设置。请检查目录权限后重新启动。\n{}\n{error}", settings::settings_dir().display()),
+                    &format!("Cannot read or migrate settings. Check folder permissions and restart.\n{}\n{error}", settings::settings_dir().display()));
+                return Ok(());
+            }
+        };
+        if repaired {
+            settings_notice(locale::effective_language(loaded.language),
+                "部分设置无法读取。有效设置已保留，其他项使用默认值。保存前会保留原文件（settings.recovery-*.json 或原迁移文件）。",
+                "Some settings could not be read. Valid values were kept and others reset. The original will be preserved before saving (settings.recovery-*.json or the legacy file).");
+        }
+        APP.with(|app| app.borrow_mut().settings = loaded);
         let _ = taskbar_created_message();
 
         let hinst = HINSTANCE(GetModuleHandleW(PCWSTR::null())?.0);
@@ -653,6 +721,8 @@ mod tests {
         for (percent, alpha) in [(0, 0), (1, 3), (50, 128), (100, 255)] {
             assert_eq!(paper.select(ID_INT_BASE + percent).unwrap().alpha(), alpha);
         }
+        assert_eq!(paper.opacity_tenths, 200);
+        assert_eq!(paper.select(ID_INT_BASE + 67), Some(paper));
         assert_eq!(paper.select(ID_SNOOZE_5), None);
     }
 

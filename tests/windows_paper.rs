@@ -98,7 +98,7 @@ fn layout_fits_short_work_areas_and_follows_larger_system_text() {
     // 1280x720 at 200%, excluding the taskbar and window frame.
     let dpi = paper::layout_dpi(192, 26, 1248, 562);
     assert!(dpi < 192);
-    assert!((336 * dpi + 48) / 96 <= 562);
+    assert!((paper::HEIGHT * dpi + 48) / 96 <= 562);
     assert!((400 * dpi + 48) / 96 <= 1248);
 }
 
@@ -118,4 +118,25 @@ fn early_enter_waits_and_reselection_cancels_pending_save() {
     assert!(choice.request_confirm(now));
     choice.select(3, true, now);
     assert!(choice.request_confirm(now + Duration::from_millis(340)));
+}
+
+#[test]
+fn legacy_opacity_rounds_for_display_and_each_slider_step_round_trips() {
+    assert_eq!([150, 200, 300].map(paper::percent), [50, 67, 100]);
+    for step in 0..=100 {
+        assert_eq!(paper::percent(step * 3), step);
+    }
+}
+
+#[test]
+fn unchanged_slider_events_keep_every_legacy_tenth() {
+    for saved in 0..=300 {
+        let mut value = saved;
+        let position = paper::percent(saved);
+        assert!(!paper::move_slider(&mut value, position));
+        assert_eq!(value, saved);
+        let next = if position < 100 { position + 1 } else { 99 };
+        assert!(paper::move_slider(&mut value, next));
+        assert_eq!(value, next * 3);
+    }
 }
