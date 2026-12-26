@@ -2,16 +2,18 @@
 
 这是独立于桌面程序的 Chrome 扩展。点击工具栏图标打开面板，可在当前网页选择八种纸纹，并在 0%–100% 范围内实时调节纸纹强度，无需配置站点规则或运行桌面程序。
 
+公开预览版 0.1.5 提供四种纸纹和强度调节，源码候选版 0.1.6 提供八种纸纹。
+
 从 0.1.6 起，扩展自动跟随 Chrome 界面语言，支持简体中文、繁體中文、English、日本語、한국어、Español、Français 和 Deutsch。Chrome 跟随系统时，扩展也跟随系统。其他语言回退至英语。
 
 ## Installation and use
 
-Starting with 0.1.6, the extension follows Chrome’s interface language, including when Chrome follows the operating system. Unsupported languages fall back to English. On Windows, Linux or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
+The public 0.1.5 preview includes four papers and an intensity slider. The 0.1.6 source candidate includes eight papers. Starting with 0.1.6, the extension follows Chrome’s interface language, including when Chrome follows the operating system. Unsupported languages fall back to English. On Windows, Linux or macOS desktop Chrome, developer mode must be available. No desktop app or build tools are required.
 
 1. Download the public preview [matte-pulp-chrome-v0.1.5.zip](https://github.com/SueBwj/MattePulp/releases/download/chrome-extension-v0.1.5/matte-pulp-chrome-v0.1.5.zip). For the unpublished multilingual 0.1.6 candidate, run `python3 extension/package_upload.py WORKTREE` from the repository root to create `matte-pulp-chrome-v0.1.6.zip`.
 2. Extract the ZIP to a folder you will keep. Chrome cannot load the ZIP directly; keep the extracted folder in place.
 3. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder directly containing `manifest.json`. If Chrome cannot find the manifest, check which folder you selected.
-4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. In the source build, click its icon to open the control panel without modifying the page; pick one of the eight papers, drag the 0%–100% intensity slider, or click **Enable paper overlay** / **Disable paper overlay**. Your chosen texture and intensity are remembered locally on this device for other tabs. Each tab still turns on only when you activate it; the layer stays on through same-document navigation and returns after a reload or navigation while Chrome still grants access. It does not return after you turn it off, access is revoked, or the browser restarts. The released 0.1.3 and the 0.1.4 candidate with the Canvas fix instead toggle Classic Matte on and off.
+4. Open a regular webpage. If needed, pin MattePulp from the toolbar's extensions menu. In the source build, click its icon to open the control panel without modifying the page; pick one of the eight papers, drag the 0%–100% intensity slider, or click **Enable paper overlay** / **Disable paper overlay**. Your chosen texture and intensity are remembered locally on this device for other tabs. Each tab still turns on only when you activate it; the layer stays on through same-document navigation and returns after a reload or navigation while Chrome still grants access. It does not return after you turn it off, access is revoked, or the browser restarts.
 5. An exclamation mark on the icon (or an unavailable notice inside the panel) means the layer cannot be shown on that page.
 
 The extension does not update automatically: download, extract, and manually load each new version. If you installed an older source version, remove it and completely restart Chrome before installing the new one. The extension ID and old settings may not be retained. If a managed browser disables developer mode, contact its administrator rather than bypassing the restriction.
@@ -50,4 +52,4 @@ python3 extension/package_upload.py "$(git rev-parse HEAD)"
 
 使用 Node.js 22+、Python 3 和 Git 运行 `npm --prefix extension test`。Linux 解码图标需 Pillow。测试分别打包当前提交和工作区。只在本地体验时可运行 `python3 extension/package_upload.py WORKTREE target/matte-pulp-chrome-preview.zip`（先创建 target 目录），解压后加载；正式发布仍须使用提交 ID 构建。
 
-纸纹使用原色。0% 完全透明，50% 对应原来的 15%，100% 对应原来的 30%。画布随显示密度和网页缩放更新，每个标签页最多使用约 1600 万个画布像素。生成源文件和隔离浏览器的端到端测试见[验证指南](../tests/README.md)。
+纸纹使用原色。0% 完全透明，50% 对应原来的 15%，100% 对应原来的 30%。纸纹随网页主文档横向或纵向滚动，滚回同一位置时纹理保持一致。页内独立滚动的区域不会带动整页纸纹。画布随显示密度和网页缩放更新，每个标签页最多使用约 1600 万个画布像素。生成源文件和隔离浏览器的端到端测试见[验证指南](../tests/README.md)。

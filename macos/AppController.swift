@@ -7,6 +7,7 @@ enum StartupError: Error { case alreadyRunning, lockUnavailable }
 final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
   let settingsURL: URL
   let textures: TextureStore
+  private lazy var swatches = textures.swatches()
   private let loginItem: LoginItem
   private var loginItemChangeFailed = false
   private(set) var settings = Settings()
@@ -297,7 +298,7 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
     guard let screen else { return }
     let text = MenuText.resolved(saved: settings.language)
     let view = IntensitySliderView(
-      intensity: previewIntensity ?? settings.intensity, text: text)
+      intensity: previewIntensity ?? settings.intensity, swatches: swatches, text: text)
     view.syncPaper(settings)
     view.onPaperChange = { [weak self] texture, tone in
       guard let self else { return }
@@ -519,6 +520,10 @@ final class AppController: NSObject, NSMenuDelegate, NSWindowDelegate {
         MenuText.textureTitle(id: texture.id, language: text.language),
         #selector(selectTexture(_:)), tag: index,
         checked: texture.id == settings.texture, parent: textureMenu)
+      if let swatch = swatches[texture.id] {
+        textureMenu.items.last?.image = NSImage(
+          cgImage: swatch, size: NSSize(width: 18, height: 18))
+      }
     }
     submenu(text.textureMenu, textureMenu)
     item(text.intensityTitle(settings.intensity), #selector(openIntensity(_:)))
