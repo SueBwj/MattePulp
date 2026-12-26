@@ -16,7 +16,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("PangoCairo", "1.0")
 gi.require_foreign("cairo")
-from gi.repository import Gdk, Gio, Gtk, Pango, PangoCairo
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, PangoCairo
 
 ROOT = Path(__file__).resolve().parent
 TILES = ROOT / "Textures"
@@ -233,6 +233,7 @@ class Paper(Gtk.Application):
         self.read_settings()
         self.layers = []
         self.panel = None
+        self.timer = None
 
     def read_settings(self):
         self.unreadable = self.damaged = False
@@ -253,7 +254,7 @@ class Paper(Gtk.Application):
             return
         self.panel = Gtk.ApplicationWindow(application=self, title="MattePulp")
         self.panel.set_icon_from_file(str(ROOT / "app-icon.png"))
-        self.panel.connect("destroy", lambda *_: self.clear_layers())
+        self.panel.connect("destroy", self.close_panel)
         # Request both columns by default, but allow scrolling when the
         # monitor is narrower than the labels at the user's text scale.
         scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True)
@@ -262,6 +263,18 @@ class Paper(Gtk.Application):
         scroll.add(box)
         self.enabled = Gtk.CheckButton(label="启用屏幕纸纹" if ZH else "Enable paper overlay")
         box.add(self.enabled)
+        self.pause_controls = Gtk.Stack()
+        self.durations = Gtk.Box(spacing=8, homogeneous=True)
+        for minutes in (5, 15):
+            title = f"暂停 {minutes} 分钟" if ZH else f"Pause {minutes} minutes"
+            button = Gtk.Button(label=title)
+            button.connect("clicked", self.pause, minutes * 60)
+            self.durations.add(button)
+        self.resume = Gtk.Button()
+        self.resume.connect("clicked", self.end_pause)
+        self.pause_controls.add_named(self.durations, "durations")
+        self.pause_controls.add_named(self.resume, "resume")
+        box.add(self.pause_controls)
         self.notice = Gtk.Label(wrap=True, max_width_chars=36, xalign=0)
         self.retry = Gtk.Button(label=label("Retry 重试"))
         self.retry.connect("clicked", self.retry_settings)
@@ -300,8 +313,8 @@ class Paper(Gtk.Application):
         self.settings_notice()
         self.panel.show_all()
         screen = self.panel.get_screen()
-        screen.connect("monitors-changed", self.rebuild)
-        screen.connect("composited-changed", self.rebuild)
+        self.screen_handlers = [screen.connect(signal, self.rebuild)
+                                for signal in ("monitors-changed", "composited-changed")]
         self.rebuild(screen)
 
     def settings_notice(self, error=None):
@@ -379,9 +392,56 @@ class Paper(Gtk.Application):
         if paper_changed:
             self.papers[texture].animate()
 
+    def close_panel(self, panel):
+        for handler in self.screen_handlers:
+            panel.get_screen().disconnect(handler)
+        self.cancel_timer()
+        self.clear_layers()
+        self.panel = None
+
+    def cancel_timer(self):
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+
+    def pause(self, _, seconds):
+        self.cancel_timer()
+        # Count suspend time too, without depending on wall-clock changes.
+        self.deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + seconds
+        self.timer = GLib.timeout_add(1000, self.tick_pause)
+        self.refresh()
+
+    def end_pause(self, _):
+        self.cancel_timer()
+        self.refresh()
+
+    def remaining(self):
+        return max(0, math.ceil(self.deadline - time.clock_gettime(time.CLOCK_BOOTTIME)))
+
+    def tick_pause(self):
+        remaining = self.remaining()
+        if remaining <= 0:
+            self.timer = None
+            self.refresh()
+            return False
+        self.show_countdown(remaining)
+        return True
+
+    def show_countdown(self, remaining):
+        if self.settings["enabled"] and self.settings["intensity"]:
+            action = "立即恢复" if ZH else "Resume now"
+        else:
+            action = "结束暂停" if ZH else "End pause"
+        self.resume.set_label(f"{action} ({remaining // 60}:{remaining % 60:02d})")
+
     def refresh(self):
+        active = self.settings["enabled"] and self.settings["intensity"] > 0 and not self.unreadable
+        self.durations.set_sensitive(active)
+        self.pause_controls.set_visible_child(self.resume if self.timer is not None else self.durations)
+        if self.timer is not None:
+            self.show_countdown(self.remaining())
         for layer in self.layers:
-            layer.set_visible(self.settings["enabled"] and not self.unreadable)
+            layer.set_visible(active and self.timer is None)
             layer.queue_draw()
 
     def clear_layers(self):
@@ -392,7 +452,7 @@ class Paper(Gtk.Application):
     def rebuild(self, screen):
         self.clear_layers()
         shell = backend(screen)
-        for widget in [self.enabled, self.slider, self.grid, self.tone]:
+        for widget in [self.enabled, self.pause_controls, self.slider, self.grid, self.tone]:
             widget.set_sensitive(shell is not None and not self.unreadable)
         if not shell:
             self.unsupported.set_text("请开启 X11 合成或使用支持图层协议的 Wayland 桌面。" if ZH else
